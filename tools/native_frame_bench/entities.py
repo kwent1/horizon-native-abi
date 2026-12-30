@@ -1,6 +1,7 @@
 """Replay an identical saved mob population with zero mods or one listener."""
 
 import argparse
+from contextlib import contextmanager
 import json
 from pathlib import Path
 import shutil
@@ -46,14 +47,18 @@ def populate(base, exe):
     play(base, exe, folder, {}, commands)
 
 
-def verify(data, width, ids):
+def verify(data, width, ids, *, reuse=False):
     b = data["native_frame"]
     frames = data["frames"]
     if not (b["counting"] and b["client_alloc"][0] > 0 and b["client_alloc"][1] > 0):
         raise ValueError("inactive allocation meter")
     # Game::render_frame skips the dispatch site when no listener is registered.
     calls = frames if width else 0
-    if len(data["frame_ms"]) != frames or frames <= 0 or not (len(b["queries"]) == len(b["hooks"]) == calls):
+    if (
+        len(data["frame_ms"]) != frames
+        or frames <= 0
+        or not (len(b["queries"]) == len(b["hooks"]) == calls)
+    ):
         raise ValueError("incomplete samples")
     if not b["ticks_ns"] or min(b["ticks_ns"]) <= 0 or min(data["frame_ms"]) <= 0:
         raise ValueError("missing tick or frame timing")
@@ -63,15 +68,28 @@ def verify(data, width, ids):
     for hook, row in zip(b["hooks"], b["queries"]):
         if hook[1:] != [0, 0, 0] or row[:4] != expected:
             raise ValueError(f"unexpected hook {hook}, query {row}, expected {expected}")
-        if min(row[4:]) < 0 or (width and row[4] < expected[0]):
+        if len(row) != 6 or min(row[4:]) < 0 or (width and not reuse and row[4] < expected[0]):
             raise ValueError(f"missing allocations {row}")
+    if reuse or "batch_meter" in b:
+        meter = b["batch_meter"]
+        if len(meter) != calls:
+            raise ValueError("missing query meter")
+        for row, (n, a, size) in zip(b["queries"], meter):
+            if n != (expected[0] if reuse else 0) or not (0 <= a <= row[4] and 0 <= size <= row[5]):
+                raise ValueError("wrong query path or bad counter")
+            if not n and (a or size):
+                raise ValueError("allocations without a batch call")
+            if (a == 0) != (size == 0) or (row[4] == 0) != (row[5] == 0):
+                raise ValueError("inconsistent allocation counters")
 
 
-def session(base, target, root, number, route, width, pilot):
+def session(base, target, root, number, route, width, pilot, *, reuse=False, monitor=False):
     folder = root / f"{number:02}-{route}-{width}"
     original = target / "frame-exe/horizon-client.exe"
     exe = original
     env = {}
+    if not reuse and width:
+        env["HORIZON_ENTITY_LEGACY"] = "1"
     if width:
         env["HORIZON_ENTITY_BATCH"] = str(width)
     if route == "rust":
@@ -93,6 +111,7 @@ def session(base, target, root, number, route, width, pilot):
     rust = target / "frame-rust/fixture.dll"
     meta = dict(
         number=number,
+        reuse=reuse,
         route=route,
         width=width,
         inputs=inputs,
@@ -107,7 +126,12 @@ def session(base, target, root, number, route, width, pilot):
     def commands(call, status):
         meta["start"] = status["player"]["position"]
         for lap in range(3 if pilot else 5):
+            if monitor:
+                from system_load import snapshot
+
+                before = snapshot()
             data = call(PATH)
+            load = [before, snapshot()] if monitor else None
             (folder / f"flight-{lap}.json").write_text(json.dumps(data))
             b = data["native_frame"]
             s = call("status")
@@ -138,10 +162,19 @@ def session(base, target, root, number, route, width, pilot):
                 render["drawn_sections"],
                 flush=True,
             )
+            if monitor and width:
+                print(
+                    "batch",
+                    b["batch_meter"][-1:],
+                    "allocating hooks",
+                    sum(r[4] > 0 for r in b["queries"]),
+                    flush=True,
+                )
             ids = herd(call)
             meta["laps"].append(
                 dict(
                     warmup=lap < 2,
+                    load=load,
                     ids=ids,
                     end=s["player"]["position"],
                     day=s["day_time"],
@@ -152,7 +185,7 @@ def session(base, target, root, number, route, width, pilot):
             )
             (folder / "progress.json").write_text(json.dumps(meta))
             if lap >= 2:
-                verify(data, width, ids)
+                verify(data, width, ids, reuse=reuse)
                 if (
                     s["terrain_loading"]
                     or not render["drawn_sections"]
@@ -202,7 +235,13 @@ def main():
     if args.populate:
         populate(base, args.populate.resolve())
         return
-    root = base / args.series
+    with series_directory(base, args.series) as root:
+        run_all(base, root, args)
+
+
+@contextmanager
+def series_directory(base, name):
+    root = base / name
     root.mkdir()
     # Reuse derived tables only. Never copy the junctions into the asset tree.
     cache = base / "herd/game/.horizon-cache"
@@ -210,7 +249,7 @@ def main():
     if cache.exists():
         cache.rename(derived)
     try:
-        run_all(base, root, args)
+        yield root
     finally:
         if derived.is_dir() and not cache.exists():
             derived.rename(cache)

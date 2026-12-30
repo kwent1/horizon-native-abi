@@ -90,7 +90,7 @@ the survey region. Missing or duplicated residents cancel that frame and invalid
 Use this example in the supplied test scene only. The normal frame example remains available.
 
 `HORIZON_ENTITY_BATCH=1` queries eight separate three-block columns. `HORIZON_ENTITY_BATCH=8` merges the same volume into
-one 24-block query. Both check the same eight groups of four stationary cows. The host performs
+one 24-block query. Both check the same eight groups of four stationary cows. For this legacy study the host performs
 `level("minecraft:overworld")` once, then `LevelRef::entities_in` per box. The C transport caches
 the resolved level for this callback. Its single contracted projection includes both underlying
 vocabulary declarations. The table adds a synchronous query function. The caller supplies the output buffer
@@ -139,5 +139,56 @@ are blank. Do not add the hook counters to the whole-flight values.
 The opt-in system allocator wrapper counts successful Rust alloc, alloc_zeroed and realloc requests.
 A resize contributes one request and the full new size. Figures exclude other threads, driver allocations,
 guest-private heaps and Wasm linear-memory operations. The guests use bounded scratch storage. The engine
-owns and drops its returned vectors on C and Wasm paths. The pinned native guest consumes the owned Vec
+owns and drops its returned vectors on the legacy C and Wasm paths. The pinned native guest consumes the owned Vec
 directly. None of these counters measures live memory or memory leaks.
+
+## Reusable entity batches
+
+The experimental C transport now answers the existing caller-owned query via the generated
+`ClientHost::client_entity_batch` method. Callers receive the full hit count and up to 64 ordered
+IDs. They belong to the supplied level epoch. Slots beyond the count are zero. A larger count signals
+overflow. The C entry returns `TOO_MANY` before writing any rows if the caller lacks capacity.
+Use `LevelRef::entities_in` to obtain an arbitrary-length list. Other native packages still require a
+matching build. The original C entity package can be reused as-is.
+
+The host takes a thread-local ID vector for a query, copies the bounded result, clears the vector
+and returns it to the same thread. Nested calls get independent storage. Capacity above 4,096 IDs
+is released. Short item and TNT lists use the direct walk. A live mob in this client level with
+a tracking record can be checked locally. Other candidates still use the general handle lookup.
+Initial growth, larger populations, index maintenance or grid candidates can allocate. No result
+references the scratch vector. The WASM fixture looks up the current client level and exchanges
+tuple bounds and inline IDs using generated imports and fixed guest memory. The native routes
+look up the overworld by name once. Both lookups must identify the same level in this scene.
+
+Use the entity setup above with `$out = "$work\reuse-final"` and `$env:CARGO_BUILD_JOBS = '1'`.
+Keep the saved herd and staged C package from the earlier study when available. For a new save,
+run the seed and populate commands once. Always build the Rust comparator from this client's events.
+Use a Windows machine on AC power with battery saver off. Run the series serially without concurrent
+builds. The script leaves system settings unchanged. Use an unused folder name for each series.
+
+```powershell
+python -S -B tools/native_frame_bench/test_reuse.py -v
+rustc --edition=2024 --test crates/horizon-client/src/game/modding/native_entity_refs/batch.rs -o ..\reuse-batch-test.exe
+if ($LASTEXITCODE) { throw 'batch test build failed' }
+..\reuse-batch-test.exe
+python -S -B -u tools/native_frame_bench/reuse.py .. --pilot --series reuse-pilot
+if ($LASTEXITCODE) { throw 'check the pilot logs' }
+python -S -B -u tools/native_frame_bench/reuse.py .. --series reuse-series
+if ($LASTEXITCODE) { throw 'check the session logs' }
+python -S -B tools/native_frame_bench/analyze_reuse.py ..\reuse-series
+```
+
+The pilot is separate. The measured order is unmodded, Rust legacy, Rust reuse, C reuse, C legacy,
+WASM legacy, WASM reuse, unmodded, then the six modded launches in reverse and a final unmodded
+launch. The bench feature recognizes the presence of `HORIZON_ENTITY_LEGACY` for positive controls.
+Each modded frame checks all 32 IDs after one merged query. Each process gets two warmups and three
+measured flights. The controller records system-wide CPU counters, available memory and counts of rustc and linker processes before and after
+each flight, outside the timed intervals. The CPU metric includes the game and other processes.
+
+The three columns of `native_frame.batch_meter` are completed bounded queries, successful host allocation
+requests inside them and requested bytes. This narrower scope includes scratch acquisition, traversal,
+projection and release. Level lookup, validation before acquisition and guest marshaling fall within the
+outer hook. Legacy cases never enter the bounded method, so their inner counters are inactive. Compare
+whole-hook counts across modes and inspect `frames_with_hook_allocs` for rare requests. The no-mod control
+uses the same instrumented client without any test listener. No client-wide allocation claim follows
+from a zero in a nested scope.

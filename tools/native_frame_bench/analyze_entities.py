@@ -24,6 +24,21 @@ def summarize(flights):
     return row
 
 
+def check_route(path, meta, route, width):
+    log = (path / "client.log").read_text(encoding="utf8", errors="replace")
+    require(("native-c build=" in log) == (route == "c"), path)
+    require(("content from 1 mod(s)" in log) == (route == "rust"), path)
+    require(("entity-bench wasm width=" in log) == (route == "wasm"), path)
+    require("stopped its group" not in log and "panicked at" not in log, path)
+    before_wasm = 1 if route in ("rust", "c") else 0
+    require(f"flight listeners before WASM: {before_wasm}" in log, path)
+    require(("frame-bench wasm" in log) == (route == "wasm"), path)
+    if route == "wasm":
+        require(f"entity-bench wasm width={width}" in log, path)
+    if route == "c":
+        require(f"native-c build={meta['revision']} " in log, path)
+
+
 def analyze(root):
     pools = {k: [] for k in FIRST}
     flights, sessions, summary = [], [], []
@@ -33,18 +48,7 @@ def analyze(root):
         meta = json.loads((path / "session.json").read_bytes())
         require((meta["number"], meta["route"], meta["width"]) == (i, route, width), path)
         require(len(meta["laps"]) == 5 and meta["command"] == PATH, path)
-        log = (path / "client.log").read_text(encoding="utf8", errors="replace")
-        require(("native-c build=" in log) == (route == "c"), path)
-        require(("content from 1 mod(s)" in log) == (route == "rust"), path)
-        require(("entity-bench wasm width=" in log) == (route == "wasm"), path)
-        require("stopped its group" not in log and "panicked at" not in log, path)
-        before_wasm = 1 if route in ("rust", "c") else 0
-        require(f"flight listeners before WASM: {before_wasm}" in log, path)
-        require(("frame-bench wasm" in log) == (route == "wasm"), path)
-        if route == "wasm":
-            require(f"entity-bench wasm width={width}" in log, path)
-        if route == "c":
-            require(f"native-c build={meta['revision']} " in log, path)
+        check_route(path, meta, route, width)
         group = []
         for j, lap in enumerate(meta["laps"]):
             sample = path / f"flight-{j}.json"
