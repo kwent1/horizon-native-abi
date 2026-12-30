@@ -7,6 +7,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = env::args_os().skip(1);
     let dll = args.next().ok_or("expected path to compiled probe")?;
     let folder = PathBuf::from(args.next().ok_or("expected new output directory")?);
+    let (hook, manifest): (abi::Item, &[u8]) = match args.next().as_deref() {
+        None => (abi::HOOK, include_bytes!("native-c.toml")),
+        Some(arg) if arg == "--render-frame" => {
+            (abi::FRAME_HOOK, include_bytes!("frame/manifest.toml"))
+        }
+        _ => return Err("expected optional --render-frame".into()),
+    };
     let bytes = fs::read(dll)?;
     let record = abi::Record {
         target: abi::TARGET.to_owned(),
@@ -14,7 +21,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         major: abi::MAJOR,
         minor: abi::MINOR,
         core: abi::CORE,
-        hook: abi::HOOK,
+        hook,
         call: abi::CALL,
     };
     fs::create_dir(&folder)?;
@@ -22,10 +29,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         folder.join("native-c.json"),
         serde_json::to_vec_pretty(&record)?,
     )?;
-    fs::write(
-        folder.join("native-c.toml"),
-        include_bytes!("native-c.toml"),
-    )?;
+    fs::write(folder.join("native-c.toml"), manifest)?;
     fs::write(folder.join("mod.dll"), bytes)?;
     Ok(())
 }

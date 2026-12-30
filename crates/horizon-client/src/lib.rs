@@ -18,7 +18,8 @@ mod frame_bench;
 // dylib, and the allocator must be the one its code and the mods' executable share. The Windows and macOS archives
 // build with `system-allocator`: their loaders bind each library to std's own allocator, which everything then
 // shares (arismoko/horizon#2394, arismoko/horizon#3877).
-#[cfg(not(feature = "system-allocator"))]
+// The benchmark loads a Rust dylib built against the system allocator too.
+#[cfg(not(any(feature = "system-allocator", feature = "native-frame-bench")))]
 #[global_allocator]
 static ALLOCATOR: horizon_threads::GameAllocator = horizon_threads::GAME_ALLOCATOR;
 pub mod game;

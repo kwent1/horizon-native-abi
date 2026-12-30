@@ -23,5 +23,9 @@ serde_json = "1"
 name = "hud_probe"
 crate-type = ["cdylib"]
 
+[[example]]
+name = "frame_probe"
+crate-type = ["cdylib"]
+
 [lints]
 workspace = true
