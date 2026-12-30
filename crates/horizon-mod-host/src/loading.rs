@@ -172,6 +172,13 @@ pub fn main_with(
             }
         }
     }
+    #[cfg(feature = "experimental-native-c")]
+    let experimental =
+        crate::native_c::install(startup.launch().installation_side(), &mut native, &mut mods)
+            .unwrap_or_else(|error| {
+                eprintln!("Horizon: refusing native-c startup: {error}");
+                std::process::exit(1);
+            });
     mod_render::render::install();
     horizon_antidupe::install();
     // The chat filter's word list, before the engine seals its lists: every executable that
@@ -413,6 +420,10 @@ pub fn main_with(
                 .collect();
             native.refuse(&refused_native);
             mod_api::__private::install(mods.into());
+            #[cfg(feature = "experimental-native-c")]
+            if let Some(started) = experimental {
+                eprintln!("native-c registry_us={}", started.elapsed().as_micros());
+            }
             (packages, ())
         },
         horizon_client::entry::CodeRuntime {

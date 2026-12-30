@@ -1,0 +1,57 @@
+"""Exercise the real generator against private copies of the vocabulary, never the game tree."""
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+
+
+def main():
+    root = Path(__file__).resolve().parents[1]
+    with tempfile.TemporaryDirectory() as scratch:
+        path = Path(scratch)
+        (path / "Cargo.toml").write_text(
+            '[workspace]\nmembers=["crates/horizon-mod-native-c"]\nresolver="2"\n'
+            '[workspace.package]\nedition="2024"\nrust-version="1.95"\n'
+            'license="LGPL-3.0-or-later"\n[workspace.lints.clippy]\ntoo_many_arguments="allow"\n'
+        )
+        shutil.copy(root / "Cargo.lock", path)
+        crate = Path("crates/horizon-mod-native-c")
+        shutil.copytree(root / crate, path / crate)
+        vocab = Path("crates/horizon-mod-vocab/src")
+        for name in ("hooks/client_setup.rs", "host/client_view.rs", "client/hud_mode.rs"):
+            dest = path / vocab / name
+            dest.parent.mkdir(parents=True)
+            shutil.copy(root / vocab / name, dest)
+
+        def contract(case):
+            # Only metadata is staged. No binary is built or opened as a library.
+            subprocess.run(["cargo", "run", "--offline", "--release", "--example", "stage",
+                            "--", "Cargo.toml", case], cwd=path, check=True)
+            data = json.loads((path / case / "native-c.json").read_text())
+            print(case, data)
+            return data
+
+        original = contract("initial")
+        host = path / vocab / "host/client_view.rs"
+        methods = host.read_text(encoding="utf-8")
+        start = "pub trait ClientViewClientHost {"
+        assert start in methods
+        host.write_text(methods.replace(start, start + "\n    fn another_read(&self) -> bool;"),
+                        encoding="utf-8")
+        assert contract("unrelated") == original
+        host.write_text(methods.replace("fn hud_mode(&self)", "fn hud_mode(&mut self)"), encoding="utf-8")
+        changed = contract("receiver")
+        assert changed["call"]["signature"] != original["call"]["signature"]
+        host.write_text(methods, encoding="utf-8")
+        mode = path / vocab / "client/hud_mode.rs"
+        text = mode.read_text(encoding="utf-8")
+        mode.write_text(text.replace("NoHud,", "NewTag,\n    NoHud,"), encoding="utf-8")
+        changed = contract("enum")
+        assert changed["call"]["signature"] != original["call"]["signature"]
+        assert changed["call"]["id"] == original["call"]["id"]
+        assert changed["core"] == original["core"] and changed["hook"] == original["hook"]
+
+
+if __name__ == "__main__":
+    main()

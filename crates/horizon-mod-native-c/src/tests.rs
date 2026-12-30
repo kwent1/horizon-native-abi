@@ -1,0 +1,94 @@
+use super::*;
+
+fn record() -> Record {
+    Record {
+        target: TARGET.into(),
+        sha256: String::new(),
+        major: MAJOR,
+        minor: MINOR,
+        core: CORE,
+        hook: HOOK,
+        call: CALL,
+    }
+}
+
+struct Check;
+impl Hooks for Check {
+    fn client_setup(&self, host: &mut dyn ClientHost, _: &mut ClientSetupEvent) {
+        assert_eq!(host.hud_mode(), HudMode::NoHud);
+    }
+}
+export!(Check, b"fixture");
+
+fn descriptor() -> Descriptor {
+    let mut out = Descriptor::default();
+    // SAFETY: storage is valid even for the short-capacity probe.
+    unsafe {
+        let bytes = size_of::<Descriptor>() as u32;
+        assert_eq!(horizon_native_c_v1(&mut out, bytes - 1), BAD_ABI);
+        assert_eq!(horizon_native_c_v1(&mut out, bytes), 0);
+    }
+    out
+}
+
+#[test]
+fn reject_changed_requirements_before_registration() {
+    let manifest = manifest_id(b"fixture");
+    let check = |mutate: fn(&mut Descriptor), why| {
+        let mut d = descriptor();
+        mutate(&mut d);
+        assert_eq!(d.validate(&record(), manifest).unwrap_err(), why);
+    };
+    check(|d| d.header.size -= 1, "descriptor size");
+    check(|d| d.header.major += 1, "unsupported ABI version");
+    check(|d| d.header.minor += 1, "unsupported ABI version");
+    check(|d| d.header.core ^= 1, "core fingerprint");
+    check(|d| d.header.target ^= 1, "descriptor target");
+    check(|d| d.hook.id ^= 1, "descriptor Hooks::client_setup");
+    check(|d| d.hook.signature ^= 1, "descriptor Hooks::client_setup");
+    check(|d| d.call.id ^= 1, "descriptor ClientHost::hud_mode");
+    check(|d| d.call.signature ^= 1, "descriptor ClientHost::hud_mode");
+    check(|d| d.callback = None, "missing client_setup callback");
+    check(|d| d.manifest ^= 1, "descriptor/record mismatch");
+}
+
+#[test]
+fn ignores_an_appended_call_but_checks_the_required_prefix() {
+    #[repr(C)]
+    struct Extended {
+        host: Host,
+        unrelated: Read,
+    }
+    extern "C" fn no_hud(_: u64) -> i32 {
+        1
+    }
+    extern "C" fn other(_: u64) -> i32 {
+        42
+    }
+    let mut host = Extended {
+        host: Host {
+            header: Header::for_type::<Extended>(),
+            call: CALL,
+            read: Some(no_hud),
+        },
+        unrelated: other,
+    };
+    host.host.header.minor += 1;
+    let cb = descriptor()
+        .validate(&record(), manifest_id(b"fixture"))
+        .unwrap();
+    let bytes = size_of::<Extended>() as u32;
+    // SAFETY: every invocation has a complete allocation and valid function pointers.
+    unsafe {
+        assert_eq!(cb(&host.host, bytes, 1), 0);
+        assert_eq!(cb(&host.host, 0, 1), BAD_ABI);
+        host.host.header.size = 4;
+        assert_eq!(cb(&host.host, bytes, 1), BAD_ABI);
+        host.host.header.size = bytes;
+        host.host.call.signature ^= 1;
+        assert_eq!(cb(&host.host, bytes, 1), BAD_ABI);
+        host.host.call = CALL;
+        host.host.read = Some(other);
+        assert_eq!(cb(&host.host, bytes, 1), PANIC);
+    }
+}

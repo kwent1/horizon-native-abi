@@ -1,0 +1,6 @@
+id = "hud_probe"
+name = "Native C HUD probe"
+version = "1.0.0"
+api = "0.2"
+side = "client"
+capabilities = []

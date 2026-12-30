@@ -1,0 +1,209 @@
+//! Experimental API-only route. No legacy native record is interpreted here.
+use horizon_mod_native_c as abi;
+use horizon_mod_package::{Manifest, runtime::Runtime};
+use mod_api::{__private::native::BuiltMod, ClientHost, ClientSetupEvent, Hooks, ModEntry, Side};
+use object::Object;
+use sha2::{Digest, Sha256};
+use std::{
+    cell::Cell,
+    error::Error,
+    fs,
+    io::Read,
+    mem::size_of,
+    path::Path,
+    ptr,
+    sync::atomic::{AtomicU64, Ordering},
+    time::Instant,
+};
+
+type Result<T> = std::result::Result<T, Box<dyn Error>>;
+
+struct Frame<'a> {
+    id: u64,
+    host: &'a dyn ClientHost,
+}
+
+thread_local! {
+    static ACTIVE: Cell<*const ()> = const { Cell::new(ptr::null()) };
+}
+
+fn scoped(host: &dyn ClientHost, callback: impl FnOnce(u64) -> i32) -> i32 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    if !ACTIVE.get().is_null() {
+        return abi::INVALID_HANDLE;
+    }
+    let Ok(id) = NEXT.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+    else {
+        return abi::INVALID_HANDLE;
+    };
+    let frame = Frame { id, host };
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            ACTIVE.set(ptr::null());
+        }
+    }
+    let _reset = Reset;
+    ACTIVE.set(ptr::from_ref(&frame).cast());
+    callback(id)
+}
+
+extern "C" fn hud_mode(handle: u64) -> i32 {
+    abi::contain(|| {
+        let current = ACTIVE.get();
+        if current.is_null() {
+            return abi::INVALID_HANDLE;
+        }
+        // SAFETY: only scoped writes this thread's cell. Reset clears it before the
+        // stack frame expires, including on unwind. No pointer comes from the mod.
+        let frame = unsafe { &*current.cast::<Frame<'_>>() };
+        if handle != frame.id {
+            return abi::INVALID_HANDLE;
+        }
+        abi::encode_hud_mode!(frame.host.hud_mode())
+    })
+}
+
+const TABLE: abi::Host = abi::Host {
+    header: abi::Header::for_type::<abi::Host>(),
+    call: abi::CALL,
+    read: Some(hud_mode),
+};
+
+struct Listener {
+    callback: abi::Callback,
+    started: Instant,
+}
+
+#[mod_api::__subscriptions]
+impl Hooks for Listener {
+    fn client_setup(&self, host: &mut dyn ClientHost, _: &mut ClientSetupEvent) {
+        let first = self.started.elapsed();
+        let status = scoped(host, |id| {
+            // SAFETY: this trusted DLL stays loaded, the table is immutable and the
+            // handle grants a read only on this thread during the current callback.
+            unsafe { (self.callback)(&TABLE, size_of::<abi::Host>() as u32, id) }
+        });
+        eprintln!(
+            "native-c client_setup status={status} first_us={}",
+            first.as_micros()
+        );
+        assert_eq!(status, 0, "native-c client_setup refused");
+    }
+}
+
+fn manifest(text: &str) -> Result<Manifest> {
+    let m = Manifest::parse(text)?;
+    if m.side != Side::Client
+        || m.builtin
+        || m.native.is_some()
+        || m.wasm.is_some()
+        || !m.internals.is_empty()
+        || !m.jar.is_empty()
+        || !m.capabilities.is_empty()
+    {
+        return Err("expected API-only client manifest without native patches or internals".into());
+    }
+    Ok(m)
+}
+
+fn open(folder: &Path, manifest: u64) -> Result<abi::Callback> {
+    let record: abi::Record = serde_json::from_slice(&fs::read(folder.join("native-c.json"))?)?;
+    record.check()?;
+    if abi::TARGET != "x86_64-pc-windows-msvc" {
+        return Err("native-c v1 currently supports Windows x64 MSVC only".into());
+    }
+    let path = folder.join("mod.dll");
+    if !fs::symlink_metadata(&path)?.is_file() {
+        return Err("expected regular mod.dll".into());
+    }
+    let mut options = fs::File::options();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.share_mode(1); // FILE_SHARE_READ only, through LoadLibraryExW.
+    }
+    let mut file = options.open(&path)?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    if format!("{:x}", Sha256::digest(&bytes)) != record.sha256 {
+        return Err("mod.dll SHA-256 mismatch".into());
+    }
+    let image = object::read::pe::PeFile64::parse(&*bytes).map_err(|_| "invalid PE64")?;
+    if image.architecture() != object::Architecture::X86_64
+        || image.kind() != object::ObjectKind::Dynamic
+    {
+        return Err("expected AMD64 DLL".into());
+    }
+    // SAFETY: the explicit directory opts into trusted native code. Constructors
+    // can already run here. Retain even rejected modules for process lifetime.
+    let library: libloading::Library = unsafe {
+        #[cfg(windows)]
+        {
+            libloading::os::windows::Library::load_with_flags(&path, 0x100 | 0x1000)?.into()
+        }
+        #[cfg(not(windows))]
+        {
+            libloading::Library::new(&path)?
+        }
+    };
+    let library = Box::leak(Box::new(library));
+    let mut descriptor = abi::Descriptor::default();
+    // SAFETY: v1 promises the C entry signature and the caller supplies storage.
+    let status = unsafe {
+        let entry = library
+            .get::<abi::Entry>(b"horizon_native_c_v1\0")
+            .map_err(|e| format!("missing horizon_native_c_v1: {e}"))?;
+        entry(&mut descriptor, size_of::<abi::Descriptor>() as u32)
+    };
+    if status != 0 {
+        return Err(format!("horizon_native_c_v1 returned {status}").into());
+    }
+    Ok(descriptor.validate(&record, manifest)?)
+}
+
+pub(super) fn install(
+    side: Side,
+    native: &mut Runtime,
+    mods: &mut Vec<ModEntry>,
+) -> Result<Option<Instant>> {
+    let Some(folder) = std::env::var_os("HORIZON_EXPERIMENTAL_NATIVE_C") else {
+        return Ok(None);
+    };
+    if side != Side::Client || !Path::new(&folder).is_absolute() {
+        return Err("expected a client launch and an absolute native-c package directory".into());
+    }
+    let started = Instant::now();
+    let folder = fs::canonicalize(folder)?;
+    let text = fs::read_to_string(folder.join("horizon-mod.toml"))?;
+    let manifest = manifest(&text)?;
+    if native.built().iter().any(|m| m.id == manifest.id) {
+        return Err("duplicate native-c mod id".into());
+    }
+    let callback = open(&folder, abi::manifest_id(text.as_bytes()))?;
+    let loaded = started.elapsed();
+    let built = BuiltMod {
+        id: manifest.id.clone().leak(),
+        version: manifest.version.clone().leak(),
+        side: manifest.side,
+    };
+    // Same in-memory inventory as builtins, with builtin=false. No source package.
+    native.push_builtin(built, manifest);
+    mods.push(ModEntry::new(
+        built.id,
+        Box::new(Listener { callback, started }),
+    ));
+    eprintln!(
+        "native-c build={} rustc={} id={} load_us={} entry_us={}",
+        crate::GAME_BUILD_ID,
+        crate::RUSTC_VERSION,
+        built.id,
+        loaded.as_micros(),
+        started.elapsed().as_micros()
+    );
+    Ok(Some(started))
+}
+
+#[cfg(test)]
+mod tests;
