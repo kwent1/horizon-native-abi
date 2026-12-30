@@ -23,8 +23,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         serde_json::to_vec_pretty(&record)?,
     )?;
     fs::write(
-        folder.join("horizon-mod.toml"),
-        include_bytes!("horizon-mod.toml"),
+        folder.join("native-c.toml"),
+        include_bytes!("native-c.toml"),
     )?;
     fs::write(folder.join("mod.dll"), bytes)?;
     Ok(())

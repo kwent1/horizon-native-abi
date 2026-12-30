@@ -45,7 +45,7 @@ def main():
             data[machine:machine + 2] = (0xAA64).to_bytes(2, "little")
             dll.write_bytes(data)
         if name in ("manifest", "mixin"):
-            with (folder / "horizon-mod.toml").open("a", encoding="utf-8") as stream:
+            with (folder / "native-c.toml").open("a", encoding="utf-8") as stream:
                 stream.write("\n# altered manifest\n")
                 if name == "mixin":
                     stream.write("[native]\ngame='26.4.1'\nhorizon='" + "a" * 40 +

@@ -18,7 +18,9 @@ Get-FileHash ../package/mod.dll
 ```
 
 Ship the same three files together. The author tool writes `native-c.json` for the
-author SDK and copies the DLL and compiled-in manifest. Preserve the manifest's
+author SDK and copies the DLL and compiled-in `native-c.toml`. The declaration has
+no capabilities. Only the in-memory inventory carries the mandatory API 0.2
+`registries` marker. No data directory is installed. Preserve the declaration's
 line endings. This directory is a local test fixture, outside the launcher and
 the source .hmod pipeline. There is no mod build step on the player path.
 
