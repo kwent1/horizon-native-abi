@@ -34,6 +34,18 @@ def main():
 
         original = contract("initial")
         frame = contract("frame", "--render-frame")
+        entity = contract("entity", "--entities")
+        assert entity["hook"] == frame["hook"]
+        assert entity["call"]["id"] != frame["call"]["id"]
+        levels = path / vocab / "host/levels.rs"
+        methods = levels.read_text(encoding="utf-8")
+        levels.write_text(methods.replace("fn level_entities_in(", "#[changed]\n    fn level_entities_in("),
+                          encoding="utf-8")
+        changed = contract("entity_changed", "--entities")
+        assert changed["call"]["signature"] != entity["call"]["signature"]
+        assert changed["call"]["id"] == entity["call"]["id"]
+        assert contract("hud_unchanged") == original
+        levels.write_text(methods, encoding="utf-8")
         assert frame["hook"]["id"] != original["hook"]["id"]
         assert frame["call"] == original["call"] and frame["core"] == original["core"]
         render = path / vocab / "hooks/render_frame.rs"

@@ -122,7 +122,7 @@ unsafe extern "C" fn entities(
     })
 }
 
-const ENTITIES: abi::EntityHost = abi::EntityHost {
+static ENTITIES: abi::EntityHost = abi::EntityHost {
     base: abi::Host {
         header: abi::Header::for_type::<abi::EntityHost>(),
         call: abi::ENTITY_CALL,
@@ -144,13 +144,13 @@ impl Hooks for RenderListener {
         _: &mut mod_api::RenderFrameEvent,
     ) -> mod_api::Flow {
         let status = scoped(host, |id| {
-            let table = if self.entity_query {
-                &ENTITIES.base
+            let (table, size) = if self.entity_query {
+                (ptr::from_ref(&ENTITIES).cast(), ENTITIES.base.header.size)
             } else {
-                &TABLE
+                (ptr::from_ref(&TABLE), TABLE.header.size)
             };
-            // SAFETY: the base is the first field of the complete static C table.
-            unsafe { (self.callback)(table, table.header.size, id) }
+            // SAFETY: pointer and size describe the complete table, beginning with the Host prefix.
+            unsafe { (self.callback)(table, size, id) }
         });
         match status {
             0 => mod_api::Flow::Continue,

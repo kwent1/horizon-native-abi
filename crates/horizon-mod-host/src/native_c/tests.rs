@@ -64,3 +64,28 @@ fn source_mixins_are_not_a_transport() {
             .contains("API-only")
     );
 }
+
+#[test]
+fn entity_writer_checks_scope_and_capacity_before_reading_the_world() {
+    let host = TestHost(mod_api::HudMode::AllVisible);
+    let mut rows = [abi::EntityRow::default(); 64];
+    let bounds = abi::Bounds {
+        min: [0.0; 3],
+        max: [1.0; 3],
+    };
+    let mut request = |id, capacity| {
+        // SAFETY: all successful paths have space for 64 rows. An oversized
+        // capacity must be rejected before world access or writes.
+        unsafe { entities(id, &bounds, rows.as_mut_ptr(), capacity) }
+    };
+    assert_eq!(request(0, 64), abi::INVALID_HANDLE);
+    let mut stale = 0;
+    scoped(&host, |id| {
+        stale = id;
+        assert_eq!(request(id + 1, 64), abi::INVALID_HANDLE);
+        assert_eq!(request(id, 65), abi::BAD_ABI);
+        0
+    });
+    assert_eq!(request(stale, 64), abi::INVALID_HANDLE);
+    assert!(rows.iter().all(|r| r.id == 0));
+}

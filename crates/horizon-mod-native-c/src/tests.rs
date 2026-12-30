@@ -149,3 +149,70 @@ fn frame_maps_flow_and_event_cancellation_without_crossing_rust_layouts() {
     unknown.id ^= 1;
     assert_eq!(invoke(1, unknown), BAD_ABI);
 }
+
+#[test]
+fn owned_batches_are_independent_and_counts_are_checked() {
+    unsafe extern "C" fn reply(id: u64, _: *const Bounds, out: *mut EntityRow, _: u32) -> i32 {
+        if id > 64 {
+            return id as i32;
+        }
+        for i in 0..id {
+            // SAFETY: the test client provides 64 writable rows.
+            unsafe {
+                out.add(i as usize).write(EntityRow {
+                    epoch: 1,
+                    id: 100 + i as u32,
+                    reserved: 0,
+                });
+            }
+        }
+        id as i32
+    }
+    let query = |n| {
+        Client {
+            read: None,
+            entities: Some(reply),
+            handle: n,
+        }
+        .overworld_entities_in([0.; 3], [1.; 3])
+    };
+    let first = query(64).unwrap();
+    assert!(query(0).unwrap().rows().is_empty());
+    assert!(query(65).is_none());
+    assert!(query(TOO_MANY as u64).is_none());
+    assert_eq!(first.rows().len(), 64);
+    assert_eq!(first.rows()[63].id, 163);
+}
+
+#[test]
+fn entity_contract_rejects_wrong_hook_signature_and_missing_table_suffix() {
+    let mut r = record();
+    r.call = ENTITY_CALL;
+    assert!(r.check().is_err());
+    r.hook = FRAME_HOOK;
+    assert!(r.check().is_ok());
+    let mut d = descriptor();
+    d.hook = FRAME_HOOK;
+    assert_eq!(
+        d.validate(&r, manifest_id(b"fixture")).unwrap_err(),
+        "descriptor LevelRef::entities_in"
+    );
+    r.call.signature ^= 1;
+    assert!(r.check().is_err());
+    let table = EntityHost {
+        base: Host {
+            header: Header::for_type::<EntityHost>(),
+            call: ENTITY_CALL,
+            read: None,
+        },
+        query: None,
+    };
+    for size in [size_of::<Host>(), size_of::<EntityHost>()] {
+        // SAFETY: pointer originates from a complete table even in the truncated test.
+        let ptr = std::ptr::from_ref(&table).cast();
+        assert_eq!(
+            unsafe { dispatch(ptr, size as u32, 1, &Frame, FRAME_HOOK) },
+            BAD_ABI
+        );
+    }
+}
