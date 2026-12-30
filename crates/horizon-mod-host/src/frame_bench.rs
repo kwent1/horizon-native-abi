@@ -2,7 +2,22 @@
 //! production wire codecs and named import on the same real frame as both native mods.
 use horizon_mod_package::{Manifest, runtime::Runtime};
 use horizon_mod_wasm::fixture;
-use mod_api::{__private::native::BuiltMod, HookId, ModEntry, Side};
+use mod_api::{__private::native::BuiltMod, Hooks, ModEntry, Side};
+
+// The fixture has no registration or configuration exports. Only forward its
+// subscribed frame, through Horizon's generated WasmMod guest proxy.
+struct Guest(horizon_mod_wasm::WasmMod);
+
+#[mod_api::__subscriptions]
+impl Hooks for Guest {
+    fn render_frame(
+        &self,
+        host: &dyn mod_api::ClientHost,
+        event: &mut mod_api::RenderFrameEvent,
+    ) -> mod_api::Flow {
+        self.0.render_frame(host, event)
+    }
+}
 
 pub(super) fn install(native: &mut Runtime, mods: &mut Vec<ModEntry>) {
     if std::env::var_os("HORIZON_FRAME_WASM").is_none() {
@@ -54,8 +69,8 @@ pub(super) fn install(native: &mut Runtime, mods: &mut Vec<ModEntry>) {
     )"#
     ))
     .unwrap();
-    let mut module = fixture::module(&bytes).expect("frame guest");
-    module.subscribed = &[Some(HookId::RenderFrame)];
+    let module = fixture::module(&bytes).expect("frame guest");
+
     let manifest = Manifest::parse(
         "id='fixture'\nname='Frame probe'\nversion='1.0.0'\napi='0.2'\nside='client'\ncapabilities=['registries']",
     ).unwrap();
@@ -67,7 +82,7 @@ pub(super) fn install(native: &mut Runtime, mods: &mut Vec<ModEntry>) {
         },
         manifest,
     );
-    mods.push(ModEntry::wasm("fixture", Box::new(module)));
+    mods.push(ModEntry::wasm("fixture", Box::new(Guest(module))));
     eprintln!(
         "frame-bench wasm reads={reads} module_bytes={}",
         bytes.len()
