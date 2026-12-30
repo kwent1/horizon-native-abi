@@ -38,7 +38,7 @@ fn main() {
     let hook = method("hooks/client_setup", "Hooks", "client_setup");
     let frame = method("hooks/render_frame", "Hooks", "render_frame");
     let level = method("host/entities", "EntitiesHost", "level");
-    let entities = method("host/levels", "LevelsHost", "level_entities_in");
+    let entities = method("host/levels", "LevelsBackend", "level_entities_in");
     let entity_id = fingerprint("LevelRef::entities_in@overworld");
     let entity_hash = fingerprint(&format!(
         "{}|{}|minecraft:overworld|C(u64,*Box6f64,*Row(u64,u32,u32),u32)->i32|owned:64|negative:error",
