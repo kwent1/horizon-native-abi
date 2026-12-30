@@ -88,9 +88,12 @@ def main():
             raise RuntimeError(f"{tool} available")
     count = process_counter()
     start = time.perf_counter_ns()
+    # CREATE_NO_WINDOW allocates a private console helper. Detach instead, while
+    # keeping stdout and stderr in the trace.
+    detached_process = 0x00000008
     with (root / "client.log").open("wb") as output:
         result = subprocess.run(cmd, env=env, cwd=root, stdout=output, stderr=subprocess.STDOUT,
-                                timeout=240, creationflags=subprocess.CREATE_NO_WINDOW)
+                                timeout=240, creationflags=detached_process)
     elapsed = (time.perf_counter_ns() - start) / 1e6
     text = (root / "client.log").read_text(encoding="utf-8", errors="replace")
     total, refused = count()
