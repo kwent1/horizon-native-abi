@@ -38,6 +38,13 @@ use mod_api::{
     DimensionKey, EntityRayHit, EntityRef, LevelRef, NeighbourUpdate,
 };
 
+fn bounded_entity_ids(ids: &[u32]) -> (u32, [u32; 64]) {
+    let mut out = [0; 64];
+    let n = out.len().min(ids.len());
+    out[..n].copy_from_slice(&ids[..n]);
+    (u32::try_from(ids.len()).unwrap_or(u32::MAX), out)
+}
+
 /// The engine's direction of a mod API block face.
 pub(super) fn block_face_direction(face: BlockFace) -> horizon_core::geometry::Direction {
     use horizon_core::geometry::Direction;
@@ -415,7 +422,7 @@ impl Game<'_> {
         if level.dimension() != self.dim.key() {
             return None;
         }
-        let mut ids = self.listed_entities_in(bounds);
+        let mut ids = self.listed_entities_in(bounds, Vec::new());
         self.append_hanging_query_ids(bounds, &mut ids);
         ids.extend(self.others.iter().filter_map(|entity| {
             (entity.id != 0 && bounds.intersects(entity.display_bounds()?)).then_some(entity.id)
@@ -459,7 +466,7 @@ impl Game<'_> {
         )
     }
     /// The entity lists' entities whose boxes meet `bounds`, in list order.
-    fn listed_entities_in(&self, bounds: Aabb) -> Vec<u32> {
+    fn listed_entities_in(&self, bounds: Aabb, mut ids: Vec<u32>) -> Vec<u32> {
         macro_rules! scan {
             ($lists:expr, $ids:expr) => {
                 for_each_entity!($lists, entity => {
@@ -487,7 +494,6 @@ impl Game<'_> {
             ))
         };
         let candidates = grid(bounds.min_position(), bounds.max_position());
-        let mut ids = Vec::new();
         let Some((items, tnts)) = candidates else {
             scan!(all, ids);
             return ids;
@@ -542,13 +548,62 @@ impl Game<'_> {
     /// item frames and paintings, displays by id, the dragon, local player
     /// (unless spectating), and dragon parts. None before login or wrong level.
     fn client_entities_in(&self, level: LevelRef, bounds: Aabb) -> Option<Vec<EntityRef>> {
+        let ids = self.client_entity_ids(level, bounds, Vec::new())?;
+        Some(
+            ids.into_iter()
+                .map(|id| EntityRef::new(level.epoch(), id))
+                .collect(),
+        )
+    }
+
+    pub(in crate::game) fn native_client_entity_batch(
+        &self,
+        level: LevelRef,
+        min: (f64, f64, f64),
+        max: (f64, f64, f64),
+    ) -> Option<(u32, [u32; 64])> {
+        if self.is_logical_server()
+            || !self.level_handle_current(level)
+            || ![min.0, min.1, min.2, max.0, max.1, max.2]
+                .into_iter()
+                .all(f64::is_finite)
+        {
+            return None;
+        }
+        let bounds = Aabb::new(
+            Vec3::new(min.0, min.1, min.2),
+            Vec3::new(max.0, max.1, max.2),
+        );
+        // Take the scratch vector out of TLS while walking the level. Nested
+        // queries cannot alias it and only owned IDs escape the callback.
+        thread_local! {
+            static SCRATCH: std::cell::Cell<Vec<u32>> = const { std::cell::Cell::new(Vec::new()) };
+        }
+        #[cfg(feature = "native-frame-bench")]
+        let before = crate::frame_bench::counts();
+        let mut ids = self.client_entity_ids(level, bounds, SCRATCH.take())?;
+        let result = bounded_entity_ids(&ids);
+        #[cfg(feature = "native-frame-bench")]
+        crate::frame_bench::batch(before, &ids);
+        if ids.capacity() <= 4096 {
+            ids.clear();
+            SCRATCH.set(ids);
+        }
+        Some(result)
+    }
+
+    fn client_entity_ids(
+        &self,
+        level: LevelRef,
+        bounds: Aabb,
+        mut ids: Vec<u32>,
+    ) -> Option<Vec<u32>> {
         let remote = self.remote.as_ref().filter(|r| r.logged_in)?;
         if level.dimension() != self.native_level_key() {
             return None;
         }
-        let mut ids = if remote.entities.values().any(|t| t.size_answer.is_some()) {
+        if remote.entities.values().any(|t| t.size_answer.is_some()) {
             let all = entity_lists_of!(self);
-            let mut ids = Vec::new();
             for_each_entity!(all, entity => {
                 if entity.id() != 0 && !entity.is_removed() {
                     let entity_bounds = self
@@ -559,10 +614,9 @@ impl Game<'_> {
                     }
                 }
             });
-            ids
         } else {
-            self.listed_entities_in(bounds)
-        };
+            ids = self.listed_entities_in(bounds, ids);
+        }
         self.append_hanging_query_ids(bounds, &mut ids);
         let first_display = ids.len();
         ids.extend(self.text_displays.keys().filter_map(|&id| {
@@ -584,15 +638,12 @@ impl Game<'_> {
             ids.push(super::wire_entity_id_to_u32(remote.entity_id));
         }
         self.append_dragon_query_ids(bounds, true, &mut ids);
-        Some(
-            ids.into_iter()
-                .map(|id| EntityRef::new(level.epoch(), id))
-                .filter(|handle| {
-                    self.native_entity_read_target(*handle).is_some()
-                        || self.native_client_display_position(*handle).is_some()
-                })
-                .collect(),
-        )
+        ids.retain(|&id| {
+            let handle = EntityRef::new(level.epoch(), id);
+            self.native_entity_read_target(handle).is_some()
+                || self.native_client_display_position(handle).is_some()
+        });
+        Some(ids)
     }
     /// Every entity the segment `from`..`to` passes through, nearest first, each box grown by
     /// `margin` (`ProjectileUtil.getEntityHitResult`'s test, without its filter: the caller

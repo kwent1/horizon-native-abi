@@ -7,7 +7,7 @@ use std::{
 };
 
 pub static COUNTERS: OnceLock<fn() -> [u64; 2]> = OnceLock::new();
-fn counts() -> [u64; 2] {
+pub(crate) fn counts() -> [u64; 2] {
     COUNTERS.get().map_or([0; 2], |f| f())
 }
 
@@ -21,6 +21,8 @@ fn since(before: [u64; 2]) -> [u64; 2] {
 
 thread_local! {
     static FLIGHT_START: Cell<[u64;2]> = const { Cell::new([0;2]) };
+    static BATCH: Cell<[u64;3]> = const {Cell::new([0;3])};
+    static METER: RefCell<Option<Vec<[u64;3]>>> = const { RefCell::new(None) };
     static QUERY: Cell<[u64;4]> = const { Cell::new([0;4]) };
     static SAMPLES: RefCell<Option<Vec<[u64;6]>>> = const { RefCell::new(None) };
     static FRAMES: RefCell<Option<Vec<[u64; 4]>>> = const { RefCell::new(None) };
@@ -29,6 +31,7 @@ thread_local! {
 static TICKS: Mutex<Option<Vec<u64>>> = Mutex::new(None);
 
 pub(crate) fn begin(raw: bool) {
+    METER.with_borrow_mut(|rows| *rows = raw.then(|| Vec::with_capacity(4096)));
     SAMPLES.with_borrow_mut(|rows| *rows = raw.then(|| Vec::with_capacity(4096)));
     FRAMES.with_borrow_mut(|rows| *rows = raw.then(|| Vec::with_capacity(4096)));
     *TICKS.lock().unwrap() = raw.then(|| Vec::with_capacity(256));
@@ -41,7 +44,21 @@ pub(crate) fn tick(elapsed: Duration) {
     }
 }
 
+pub(crate) fn batch(before: [u64; 2], ids: &[u32]) {
+    if READS.get().is_none() {
+        return;
+    }
+    let [allocs, bytes] = since(before);
+    let [n, a, b] = BATCH.get();
+    BATCH.set([n + 1, a + allocs, b + bytes]);
+    observe(Some(ids.iter().copied()));
+}
+
 pub(crate) fn query(entities: Option<&[mod_api::EntityRef]>) {
+    observe(entities.map(|rows| rows.iter().map(|row| row.id())));
+}
+
+fn observe(entities: Option<impl ExactSizeIterator<Item = u32>>) {
     if READS.get().is_none() {
         return;
     }
@@ -50,7 +67,7 @@ pub(crate) fn query(entities: Option<&[mod_api::EntityRef]>) {
     if let Some(rows) = entities {
         stats[1] += rows.len() as u64;
         for row in rows {
-            let id = u64::from(row.id());
+            let id = u64::from(row);
             stats[2] = stats[2].wrapping_add(id);
             stats[3] = stats[3].wrapping_add(id * id);
         }
@@ -64,6 +81,7 @@ pub(crate) fn enter() -> Option<(Instant, [u64; 2])> {
     FRAMES.with_borrow(Option::is_some).then(|| {
         READS.set(Some((0, 0)));
         QUERY.set([0; 4]);
+        BATCH.set([0; 3]);
         (Instant::now(), counts())
     })
 }
@@ -85,6 +103,7 @@ pub(crate) fn leave(start: Option<(Instant, [u64; 2])>, cancelled: bool) {
         let ns = start.elapsed().as_nanos() as u64;
         let [allocs, bytes] = since(before);
         let [queries, entities, sum, squares] = QUERY.get();
+        METER.with_borrow_mut(|rows| rows.as_mut().unwrap().push(BATCH.get()));
         SAMPLES.with_borrow_mut(|rows| {
             rows.as_mut()
                 .unwrap()
@@ -102,7 +121,8 @@ pub(crate) fn leave(start: Option<(Instant, [u64; 2])>, cancelled: bool) {
 pub(crate) fn finish() -> serde_json::Value {
     let totals = since(FLIGHT_START.get());
     let samples = SAMPLES.with_borrow_mut(Option::take);
+    let batch = METER.with_borrow_mut(Option::take);
     let ticks = TICKS.lock().unwrap().take();
     let frames = FRAMES.with_borrow_mut(Option::take);
-    serde_json::json!({ "ticks_ns": ticks, "hooks": frames, "queries":samples, "client_alloc":totals, "counting":COUNTERS.get().is_some() })
+    serde_json::json!({ "ticks_ns": ticks, "hooks": frames, "batch_meter":batch,"queries":samples, "client_alloc":totals, "counting":COUNTERS.get().is_some() })
 }

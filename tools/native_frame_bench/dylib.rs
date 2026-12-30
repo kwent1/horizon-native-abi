@@ -20,7 +20,22 @@ impl Hooks for Probe {
         let Some(level) = host.level("minecraft:overworld") else {
             return Flow::Cancel;
         };
+        static LEGACY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let legacy = *LEGACY.get_or_init(|| std::env::var_os("HORIZON_ENTITY_LEGACY").is_some());
         proximity::watch(|min, max, emit| {
+            if !legacy {
+                let Some((count, ids)) = host.client_entity_batch(level, min.into(), max.into())
+                else {
+                    return false;
+                };
+                let Some(rows) = ids.get(..count as usize) else {
+                    return false;
+                };
+                for &id in rows {
+                    emit(id);
+                }
+                return true;
+            }
             let Some(rows) = level.entities_in(host, min, max) else {
                 return false;
             };

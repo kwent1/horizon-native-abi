@@ -431,4 +431,19 @@ pub trait ClientViewClientHost {
     /// (`ClientWaypointManager.hasWaypoints`). False outside a client world.
     #[access(ClientSetup)]
     fn has_waypoints(&self) -> bool;
+
+    /// Side: client.
+    /// The count and first 64 network IDs of the displayed level's entities
+    /// intersecting this box, in LevelRef::entities_in order. Unused slots are zero.
+    /// A count above 64 means overflow. Use entities_in for the full list.
+    /// The IDs belong to this level's epoch. None for stale or foreign levels,
+    /// outside a world or for non-finite bounds. Reads only client-tracked data.
+    #[access(WorldOnly)]
+    #[game_method(native_client_entity_batch)]
+    fn client_entity_batch(
+        &self,
+        level: LevelRef,
+        min: (f64, f64, f64),
+        max: (f64, f64, f64),
+    ) -> Option<(u32, [u32; 64])>;
 }

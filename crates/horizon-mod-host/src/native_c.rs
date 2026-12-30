@@ -74,6 +74,16 @@ const TABLE: abi::Host = abi::Host {
     read: Some(hud_mode),
 };
 
+fn reuse_batches() -> bool {
+    #[cfg(feature = "native-frame-bench")]
+    {
+        static REUSE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *REUSE.get_or_init(|| std::env::var_os("HORIZON_ENTITY_LEGACY").is_none())
+    }
+    #[cfg(not(feature = "native-frame-bench"))]
+    true
+}
+
 unsafe extern "C" fn entities(
     handle: u64,
     bounds: *const abi::Bounds,
@@ -103,6 +113,30 @@ unsafe extern "C" fn entities(
         frame.level.set(Some(level));
         // SAFETY: the trusted guest supplies readable bounds for this call.
         let region = unsafe { bounds.read_unaligned() };
+        if reuse_batches() {
+            let Some((count, ids)) =
+                frame
+                    .host
+                    .client_entity_batch(level, region.min.into(), region.max.into())
+            else {
+                return abi::INVALID_HANDLE;
+            };
+            if count > capacity {
+                return abi::TOO_MANY;
+            }
+            let epoch = level.epoch().get();
+            for (index, &id) in ids[..count as usize].iter().enumerate() {
+                // SAFETY: count <= capacity <= 64 and the guest supplied this writable array.
+                unsafe {
+                    output.add(index).write_unaligned(abi::EntityRow {
+                        epoch,
+                        id,
+                        reserved: 0,
+                    })
+                };
+            }
+            return count as i32;
+        }
         let Some(rows) = level.entities_in(frame.host, region.min, region.max) else {
             return abi::INVALID_HANDLE;
         };
