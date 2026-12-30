@@ -20,6 +20,10 @@ impl Hooks for Guest {
 }
 
 pub(super) fn install(native: &mut Runtime, mods: &mut Vec<ModEntry>) {
+    horizon_client::frame_bench::COUNTERS
+        .set(crate::flight_alloc::snapshot)
+        .expect("one counter");
+    eprintln!("flight listeners before WASM: {}", mods.len());
     if std::env::var_os("HORIZON_FRAME_WASM").is_none() {
         return;
     }

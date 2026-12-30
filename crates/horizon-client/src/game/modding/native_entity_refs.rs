@@ -407,7 +407,10 @@ impl Game<'_> {
             Vec3::new(max[0], max[1], max[2]),
         );
         if !self.is_logical_server() {
-            return self.client_entities_in(level, bounds);
+            let result = self.client_entities_in(level, bounds);
+            #[cfg(feature = "native-frame-bench")]
+            crate::frame_bench::query(result.as_deref());
+            return result;
         }
         if level.dimension() != self.dim.key() {
             return None;

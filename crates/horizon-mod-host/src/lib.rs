@@ -3,6 +3,9 @@
 #![deny(unsafe_code)]
 
 #[cfg(feature = "native-frame-bench")]
+#[allow(unsafe_code)]
+mod flight_alloc;
+#[cfg(feature = "native-frame-bench")]
 mod frame_bench;
 #[cfg(feature = "experimental-native-c")]
 #[allow(unsafe_code)]
