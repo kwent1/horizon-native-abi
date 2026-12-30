@@ -92,15 +92,32 @@ impl Hooks for Listener {
     }
 }
 
+fn inventory(text: &str) -> Result<Manifest> {
+    let mut fields: toml::Table = toml::from_str(text)?;
+    if !fields
+        .get("capabilities")
+        .and_then(toml::Value::as_array)
+        .is_some_and(Vec::is_empty)
+    {
+        return Err("native-c v1 supports no extra capabilities".into());
+    }
+    // API 0.2 requires this marker on every inventory entry. No content
+    // directory, registry service or registration hook is exposed to this DLL.
+    fields.insert(
+        "capabilities".into(),
+        toml::Value::Array(vec!["registries".into()]),
+    );
+    Ok(Manifest::parse(&toml::to_string(&fields)?)?)
+}
+
 fn manifest(text: &str) -> Result<Manifest> {
-    let m = Manifest::parse(text)?;
+    let m = inventory(text)?;
     if m.side != Side::Client
         || m.builtin
         || m.native.is_some()
         || m.wasm.is_some()
         || !m.internals.is_empty()
         || !m.jar.is_empty()
-        || !m.capabilities.is_empty()
     {
         return Err("expected API-only client manifest without native patches or internals".into());
     }
@@ -176,7 +193,7 @@ pub(super) fn install(
     }
     let started = Instant::now();
     let folder = fs::canonicalize(folder)?;
-    let text = fs::read_to_string(folder.join("horizon-mod.toml"))?;
+    let text = fs::read_to_string(folder.join("native-c.toml"))?;
     let manifest = manifest(&text)?;
     if native.built().iter().any(|m| m.id == manifest.id) {
         return Err("duplicate native-c mod id".into());

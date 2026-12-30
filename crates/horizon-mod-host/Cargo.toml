@@ -32,6 +32,7 @@ log = "0.4"
 libloading = "0.8"
 horizon-mod-native-c = { path = "../horizon-mod-native-c", optional = true }
 object = { version = "0.39", default-features = false, features = ["read_core", "pe"], optional = true }
+toml = { version = "1.1", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
@@ -40,7 +41,7 @@ sha2 = "0.10"
 workspace = true
 
 [features]
-experimental-native-c = ["dep:horizon-mod-native-c", "dep:object"]
+experimental-native-c = ["dep:horizon-mod-native-c", "dep:object", "dep:toml"]
 default = ["audio", "controllers", "horizon-extras"]
 audio = ["horizon-client/audio"]
 controllers = ["horizon-client/controllers"]

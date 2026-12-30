@@ -200,8 +200,9 @@ macro_rules! export {
         ) -> i32 {
             unsafe extern "C" fn setup(table: *const $crate::Host, bytes: u32, handle: u64) -> i32 {
                 $crate::contain(|| {
+                    let hooks = &$hooks;
                     // SAFETY: only called by the trusted host for the duration of setup.
-                    unsafe { $crate::dispatch(table, bytes, handle, &$hooks) }
+                    unsafe { $crate::dispatch(table, bytes, handle, hooks) }
                 })
             }
             if out.is_null() || capacity < std::mem::size_of::<$crate::Descriptor>() as u32 {

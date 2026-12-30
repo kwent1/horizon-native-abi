@@ -19,4 +19,4 @@ impl Hooks for Probe {
     }
 }
 
-mod_api::export!(Probe, include_bytes!("horizon-mod.toml"));
+mod_api::export!(Probe, include_bytes!("native-c.toml"));

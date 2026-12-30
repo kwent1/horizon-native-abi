@@ -49,16 +49,14 @@ fn refusal_or_panic_clears_the_frame() {
 
 #[test]
 fn source_mixins_are_not_a_transport() {
-    let base = include_str!("../../../horizon-mod-native-c/examples/horizon-mod.toml");
+    let base = include_str!("../../../horizon-mod-native-c/examples/native-c.toml");
     assert!(manifest(base).is_ok());
     let patched = format!(
         "{base}\n[native]\ngame='26.4.1'\nhorizon='{}'\nmixins='{}'\n[[native.mixin]]\nid='patch'\ntarget='game::tick'\nkind='HEAD'\nhelper='src/patch.rs'\n",
         "a".repeat(40),
         "b".repeat(40)
     );
-    assert!(crate::loading::patches_game(
-        &Manifest::parse(&patched).unwrap()
-    ));
+    assert!(crate::loading::patches_game(&inventory(&patched).unwrap()));
     assert!(
         manifest(&patched)
             .unwrap_err()
