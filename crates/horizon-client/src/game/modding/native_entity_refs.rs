@@ -8,6 +8,8 @@
 //! copy: the local player and the entities the server told it of, in the level
 //! it shows. The entities are those of the level in place (the one a hook runs
 //! in) and the server's players, whatever their level.
+#[path = "native_entity_refs/batch.rs"]
+mod batch;
 #[path = "native_entity_refs/death_loot.rs"]
 mod death_loot;
 #[cfg(test)]
@@ -37,13 +39,6 @@ use mod_api::{
     BlockFace, BlockShapeKind, BlockUpdateFlags, ClipBlock, ClipFluid, ClipHit, CollisionContext,
     DimensionKey, EntityRayHit, EntityRef, LevelRef, NeighbourUpdate,
 };
-
-fn bounded_entity_ids(ids: &[u32]) -> (u32, [u32; 64]) {
-    let mut out = [0; 64];
-    let n = out.len().min(ids.len());
-    out[..n].copy_from_slice(&ids[..n]);
-    (u32::try_from(ids.len()).unwrap_or(u32::MAX), out)
-}
 
 /// The engine's direction of a mod API block face.
 pub(super) fn block_face_direction(face: BlockFace) -> horizon_core::geometry::Direction {
@@ -422,7 +417,7 @@ impl Game<'_> {
         if level.dimension() != self.dim.key() {
             return None;
         }
-        let mut ids = self.listed_entities_in(bounds, Vec::new());
+        let mut ids = self.listed_entities_in(bounds, Vec::new(), false);
         self.append_hanging_query_ids(bounds, &mut ids);
         ids.extend(self.others.iter().filter_map(|entity| {
             (entity.id != 0 && bounds.intersects(entity.display_bounds()?)).then_some(entity.id)
@@ -466,7 +461,7 @@ impl Game<'_> {
         )
     }
     /// The entity lists' entities whose boxes meet `bounds`, in list order.
-    fn listed_entities_in(&self, bounds: Aabb, mut ids: Vec<u32>) -> Vec<u32> {
+    fn listed_entities_in(&self, bounds: Aabb, mut ids: Vec<u32>, batch: bool) -> Vec<u32> {
         macro_rules! scan {
             ($lists:expr, $ids:expr) => {
                 for_each_entity!($lists, entity => {
@@ -493,7 +488,12 @@ impl Game<'_> {
                     .grid_indices(lo, hi, horizon_gameplay::tnt::PrimedTnt::SIZE + 0.02)?,
             ))
         };
-        let candidates = grid(bounds.min_position(), bounds.max_position());
+        // For a short list the direct walk needs no temporary grid index vectors.
+        let candidates = if batch && self.dropped.len() + self.tnts.len() <= 64 {
+            None
+        } else {
+            grid(bounds.min_position(), bounds.max_position())
+        };
         let Some((items, tnts)) = candidates else {
             scan!(all, ids);
             return ids;
@@ -548,7 +548,7 @@ impl Game<'_> {
     /// item frames and paintings, displays by id, the dragon, local player
     /// (unless spectating), and dragon parts. None before login or wrong level.
     fn client_entities_in(&self, level: LevelRef, bounds: Aabb) -> Option<Vec<EntityRef>> {
-        let ids = self.client_entity_ids(level, bounds, Vec::new())?;
+        let ids = self.client_entity_ids(level, bounds, Vec::new(), false)?;
         Some(
             ids.into_iter()
                 .map(|id| EntityRef::new(level.epoch(), id))
@@ -574,21 +574,11 @@ impl Game<'_> {
             Vec3::new(min.0, min.1, min.2),
             Vec3::new(max.0, max.1, max.2),
         );
-        // Take the scratch vector out of TLS while walking the level. Nested
-        // queries cannot alias it and only owned IDs escape the callback.
-        thread_local! {
-            static SCRATCH: std::cell::Cell<Vec<u32>> = const { std::cell::Cell::new(Vec::new()) };
-        }
         #[cfg(feature = "native-frame-bench")]
         let before = crate::frame_bench::counts();
-        let mut ids = self.client_entity_ids(level, bounds, SCRATCH.take())?;
-        let result = bounded_entity_ids(&ids);
+        let result = batch::collect(|ids| self.client_entity_ids(level, bounds, ids, true))?;
         #[cfg(feature = "native-frame-bench")]
-        crate::frame_bench::batch(before, &ids);
-        if ids.capacity() <= 4096 {
-            ids.clear();
-            SCRATCH.set(ids);
-        }
+        crate::frame_bench::batch(before, &result.1[..result.1.len().min(result.0 as usize)]);
         Some(result)
     }
 
@@ -597,6 +587,7 @@ impl Game<'_> {
         level: LevelRef,
         bounds: Aabb,
         mut ids: Vec<u32>,
+        batch: bool,
     ) -> Option<Vec<u32>> {
         let remote = self.remote.as_ref().filter(|r| r.logged_in)?;
         if level.dimension() != self.native_level_key() {
@@ -615,7 +606,7 @@ impl Game<'_> {
                 }
             });
         } else {
-            ids = self.listed_entities_in(bounds, ids);
+            ids = self.listed_entities_in(bounds, ids, batch);
         }
         self.append_hanging_query_ids(bounds, &mut ids);
         let first_display = ids.len();
@@ -639,6 +630,15 @@ impl Game<'_> {
         }
         self.append_dragon_query_ids(bounds, true, &mut ids);
         ids.retain(|&id| {
+            // A live copy in this level's mob list and its tracking record
+            // establish membership without draining the general residency
+            // journal on the render thread. Other handles need full resolution.
+            if batch
+                && remote.tracked(super::entity_id_to_wire(id)).is_some()
+                && self.mobs.iter().any(|m| m.id == id && !m.removed)
+            {
+                return true;
+            }
             let handle = EntityRef::new(level.epoch(), id);
             self.native_entity_read_target(handle).is_some()
                 || self.native_client_display_position(handle).is_some()
@@ -6257,6 +6257,25 @@ pub(super) mod tests {
                     .entities_in(host, min, max)
                     .map(|found| found.into_iter().map(|e| e.id()).collect::<Vec<_>>())
             };
+            let batch_ids = |game: &Game<'_>, level, min, max| {
+                game.native_client_entity_batch(level, min, max)
+                    .map(|(n, ids)| ids[..n as usize].to_vec())
+            };
+            let lo = (-1.0, -1.0, -1.0);
+            let hi = (3.0, 2.0, 1.0);
+            assert_eq!(
+                batch_ids(game, level, lo, hi),
+                ids(game, level, lo.into(), hi.into())
+            );
+            assert_eq!(
+                batch_ids(game, level, (39.0, -1.0, -1.0), (41.0, 2.0, 1.0)),
+                Some(vec![16])
+            );
+            assert_eq!(batch_ids(game, level, (f64::NAN, 0.0, 0.0), hi), None);
+            let other = LevelRef::new(level.epoch(), mod_api::DimensionKey::NETHER);
+            assert_eq!(batch_ids(game, other, lo, hi), None);
+            let old = LevelRef::new(WorldEpoch::new(level.epoch().get() + 1), level.dimension());
+            assert_eq!(batch_ids(game, old, lo, hi), None);
             // The tracked pig, then the window's own player; the other pig is far away.
             assert_eq!(
                 ids(game, level, [-1.0, -1.0, -1.0], [3.0, 2.0, 1.0]),
