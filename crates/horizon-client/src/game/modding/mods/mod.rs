@@ -41,9 +41,7 @@ fn read_contents(
                         let Some((path, manifest, declared)) = requests.get(index) else {
                             return done;
                         };
-                        // In-memory code entries (builtins and API-only listeners) have
-                        // no package on disk. An empty path must never be opened as a zip.
-                        let content = if path.as_os_str().is_empty() {
+                        let content = if manifest.builtin && path.as_os_str().is_empty() {
                             Ok(horizon_mod_package::Content::declared(&manifest.id))
                         } else {
                             horizon_mod_package::Content::read_declaring(path, manifest, declared)
@@ -910,7 +908,13 @@ pub(super) fn content_overlay(
         &overrides,
     )
     .map_err(|error| error.to_string())?;
-    let order = resolution.order;
+    // In-memory API-only listeners participate in dependency resolution, but
+    // have no content to overlay. Builtins can still declare content in code.
+    let mut order = resolution.order;
+    order.retain(|&index| {
+        let source = &packages[index];
+        source.manifest.builtin || !source.path.as_os_str().is_empty()
+    });
     // Hooks are queried on the calling thread, never from a content reader.
     let native = native_declared();
     let requests: Vec<_> = order
