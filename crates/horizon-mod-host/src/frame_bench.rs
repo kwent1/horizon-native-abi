@@ -19,22 +19,21 @@ impl Hooks for Guest {
     }
 }
 
-fn entity_guest(width: u32,legacy:bool) -> String {
+fn entity_guest(width: u32, legacy: bool) -> String {
     assert!(matches!(width, 1 | 8));
     let mut bytes = mod_api::wire::Writer::new();
     bytes.put(&"minecraft:overworld".to_string());
     assert_eq!(bytes.bytes().len(), 23);
     let mut body = String::new();
-    if legacy {for (i, byte) in bytes.bytes().iter().enumerate() {
+    if legacy {
+        for (i, byte) in bytes.bytes().iter().enumerate() {
+            body.push_str(&format!(
+                "i32.const {} i32.const {byte} i32.store8 ",
+                3072 + i
+            ));
         }
-    let legacy=u32::from(legacy);
-    body.push_str(&format!(
-            "i32.const {} i32.const {byte} i32.store8 ",
-            3072 + i
-        ));
     }
-    }
-    let legacy=u32::from(legacy);
+    let legacy = u32::from(legacy);
     body.push_str(&format!(
         r#"
         i32.const 2048 i32.const {width} i32.const {legacy} call $survey i32.store
@@ -62,9 +61,12 @@ pub(super) fn install(native: &mut Runtime, mods: &mut Vec<ModEntry>) {
         .parse()
         .unwrap();
     assert!(matches!(reads, 1 | 4096));
-    let legacy=std::env::var_os("HORIZON_ENTITY_LEGACY").is_some();
+    let legacy = std::env::var_os("HORIZON_ENTITY_LEGACY").is_some();
     let calls: &[(&str, &str)] = if width.is_some() && !legacy {
-        &[("ClientSession","client_level"), ("ClientHost","client_entity_batch")]
+        &[
+            ("ClientSession", "client_level"),
+            ("ClientHost", "client_entity_batch"),
+        ]
     } else if width.is_some() {
         &[("Host", "level"), ("Backend", "level_entities_in")]
     } else {
@@ -82,7 +84,7 @@ pub(super) fn install(native: &mut Runtime, mods: &mut Vec<ModEntry>) {
     // frame on a checksum mismatch. The controller refuses any such flight.
     let body = if let Some(width) = width {
         eprintln!("entity-bench wasm width={width}");
-        fixture::answering(&keys, &entity_guest(width,legacy))
+        fixture::answering(&keys, &entity_guest(width, legacy))
     } else {
         fixture::answering(
             &keys,
