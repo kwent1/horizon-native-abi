@@ -37,6 +37,14 @@ fn fingerprint(text: &str) -> u64 {
 fn main() {
     let hook = method("hooks/client_setup", "Hooks", "client_setup");
     let frame = method("hooks/render_frame", "Hooks", "render_frame");
+    let level = method("host/entities", "EntitiesHost", "level");
+    let entities = method("host/levels", "LevelsHost", "level_entities_in");
+    let entity_id = fingerprint("LevelRef::entities_in@overworld");
+    let entity_hash = fingerprint(&format!(
+        "{}|{}|minecraft:overworld|C(u64,*Box6f64,*Row(u64,u32,u32),u32)->i32|owned:64|negative:error",
+        level.to_token_stream(),
+        entities.to_token_stream()
+    ));
     let frame_name = &frame.sig.ident;
     let frame_id = fingerprint(&format!("Hooks::{frame_name}"));
     let frame_hash = fingerprint(&format!(
@@ -84,6 +92,7 @@ fn main() {
         pub const TARGET_HASH: u64 = #target_hash;
         pub const CORE: u64 = #core;
         pub const HOOK: Item = Item { id: #hook_id, signature: #hook_hash };
+        pub const ENTITY_CALL: Item = Item { id: #entity_id, signature: #entity_hash };
         pub const FRAME_HOOK: Item = Item { id: #frame_id, signature: #frame_hash };
         pub const CALL: Item = Item { id: #call_id, signature: #call_hash };
         #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -101,10 +110,17 @@ fn main() {
                 match $value { #(HudMode::#variants => #tags,)* _ => $crate::BAD_TAG }
             }};
         }
-        pub trait ClientHost { #call_sig; }
+        pub trait ClientHost {
+            #call_sig;
+            /// Scoped projection of LevelRef::entities_in for the current overworld.
+            fn overworld_entities_in(&self, _min:[f64;3], _max:[f64;3]) -> Option<EntityBatch> { None }
+        }
         impl ClientHost for Client {
             #call_sig {
-                HudMode::decode((self.read)(self.handle)).expect("native-c: hud_mode failed")
+                HudMode::decode((self.read.expect("undeclared hud_mode"))(self.handle)).expect("native-c: hud_mode failed")
+            }
+            fn overworld_entities_in(&self,min:[f64;3],max:[f64;3])->Option<EntityBatch>{
+                self.query(min,max)
             }
         }
         pub struct ClientSetupEvent;

@@ -21,6 +21,7 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 struct Frame<'a> {
     id: u64,
     host: &'a dyn ClientHost,
+    level: Cell<Option<mod_api::LevelRef>>,
 }
 
 thread_local! {
@@ -35,7 +36,11 @@ fn scoped(host: &dyn ClientHost, callback: impl FnOnce(u64) -> i32) -> i32 {
     let Ok(id) = NEXT.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1)) else {
         return abi::INVALID_HANDLE;
     };
-    let frame = Frame { id, host };
+    let frame = Frame {
+        id,
+        host,
+        level: Cell::new(None),
+    };
     struct Reset;
     impl Drop for Reset {
         fn drop(&mut self) {
@@ -69,7 +74,67 @@ const TABLE: abi::Host = abi::Host {
     read: Some(hud_mode),
 };
 
-struct RenderListener(abi::Callback);
+unsafe extern "C" fn entities(
+    handle: u64,
+    bounds: *const abi::Bounds,
+    output: *mut abi::EntityRow,
+    capacity: u32,
+) -> i32 {
+    abi::contain(|| {
+        let current = ACTIVE.get();
+        if current.is_null() {
+            return abi::INVALID_HANDLE;
+        }
+        // SAFETY: scoped owns this thread's active frame until the callback returns.
+        let frame = unsafe { &*current.cast::<Frame<'_>>() };
+        if handle != frame.id {
+            return abi::INVALID_HANDLE;
+        }
+        if bounds.is_null() || output.is_null() || capacity > 64 {
+            return abi::BAD_ABI;
+        }
+        let Some(level) = frame
+            .level
+            .get()
+            .or_else(|| frame.host.level("minecraft:overworld"))
+        else {
+            return abi::INVALID_HANDLE;
+        };
+        frame.level.set(Some(level));
+        // SAFETY: the trusted guest supplies readable bounds for this call.
+        let region = unsafe { bounds.read_unaligned() };
+        let Some(rows) = level.entities_in(frame.host, region.min, region.max) else {
+            return abi::INVALID_HANDLE;
+        };
+        if rows.len() > capacity as usize {
+            return abi::TOO_MANY;
+        }
+        for (index, row) in rows.iter().enumerate() {
+            let value = abi::EntityRow {
+                epoch: row.epoch().get(),
+                id: row.id(),
+                reserved: 0,
+            };
+            // SAFETY: the checked result fits the caller's writable array.
+            unsafe { output.add(index).write_unaligned(value) };
+        }
+        rows.len() as i32
+    })
+}
+
+const ENTITIES: abi::EntityHost = abi::EntityHost {
+    base: abi::Host {
+        header: abi::Header::for_type::<abi::EntityHost>(),
+        call: abi::ENTITY_CALL,
+        read: None,
+    },
+    query: Some(entities),
+};
+
+struct RenderListener {
+    callback: abi::Callback,
+    entity_query: bool,
+}
 
 #[mod_api::__subscriptions]
 impl Hooks for RenderListener {
@@ -79,8 +144,13 @@ impl Hooks for RenderListener {
         _: &mut mod_api::RenderFrameEvent,
     ) -> mod_api::Flow {
         let status = scoped(host, |id| {
-            // SAFETY: validated and pinned guest, immutable table, synchronous scope.
-            unsafe { (self.0)(&TABLE, size_of::<abi::Host>() as u32, id) }
+            let table = if self.entity_query {
+                &ENTITIES.base
+            } else {
+                &TABLE
+            };
+            // SAFETY: the base is the first field of the complete static C table.
+            unsafe { (self.callback)(table, table.header.size, id) }
         });
         match status {
             0 => mod_api::Flow::Continue,
@@ -144,7 +214,7 @@ fn manifest(text: &str) -> Result<Manifest> {
     Ok(m)
 }
 
-fn open(folder: &Path, manifest: u64) -> Result<(abi::Item, abi::Callback)> {
+fn open(folder: &Path, manifest: u64) -> Result<(abi::Item, abi::Item, abi::Callback)> {
     let record: abi::Record = serde_json::from_slice(&fs::read(folder.join("native-c.json"))?)?;
     record.check()?;
     if abi::TARGET != "x86_64-pc-windows-msvc" {
@@ -197,7 +267,11 @@ fn open(folder: &Path, manifest: u64) -> Result<(abi::Item, abi::Callback)> {
     if status != 0 {
         return Err(format!("horizon_native_c_v1 returned {status}").into());
     }
-    Ok((record.hook, descriptor.validate(&record, manifest)?))
+    Ok((
+        record.hook,
+        record.call,
+        descriptor.validate(&record, manifest)?,
+    ))
 }
 
 pub(super) fn install(
@@ -218,7 +292,7 @@ pub(super) fn install(
     if native.built().iter().any(|m| m.id == manifest.id) {
         return Err("duplicate native-c mod id".into());
     }
-    let (hook, callback) = open(&folder, abi::manifest_id(text.as_bytes()))?;
+    let (hook, call, callback) = open(&folder, abi::manifest_id(text.as_bytes()))?;
     let loaded = started.elapsed();
     let built = BuiltMod {
         id: manifest.id.clone().leak(),
@@ -228,7 +302,10 @@ pub(super) fn install(
     // Same in-memory inventory as builtins, with builtin=false. No source package.
     native.push_builtin(built, manifest);
     let listener: Box<dyn Hooks> = if hook == abi::FRAME_HOOK {
-        Box::new(RenderListener(callback))
+        Box::new(RenderListener {
+            callback,
+            entity_query: call == abi::ENTITY_CALL,
+        })
     } else {
         Box::new(Listener { callback, started })
     };

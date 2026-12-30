@@ -19,6 +19,28 @@ impl Hooks for Guest {
     }
 }
 
+fn entity_guest(width: u32) -> String {
+    assert!(matches!(width, 1 | 8));
+    let mut bytes = mod_api::wire::Writer::new();
+    bytes.put(&"minecraft:overworld".to_string());
+    assert_eq!(bytes.bytes().len(), 23);
+    let mut body = String::new();
+    for (i, byte) in bytes.bytes().iter().enumerate() {
+        body.push_str(&format!(
+            "i32.const {} i32.const {byte} i32.store8 ",
+            3072 + i
+        ));
+    }
+    body.push_str(&format!(
+        r#"
+        i32.const 2048 i32.const {width} call $survey i32.store
+        i32.const 2052 i32.const 512 global.get $length memory.copy
+        i64.const 8796093022212 global.get $length i64.extend_i32_u i64.add
+    "#
+    ));
+    body
+}
+
 pub(super) fn install(native: &mut Runtime, mods: &mut Vec<ModEntry>) {
     horizon_client::frame_bench::COUNTERS
         .set(crate::flight_alloc::snapshot)
@@ -28,21 +50,37 @@ pub(super) fn install(native: &mut Runtime, mods: &mut Vec<ModEntry>) {
         return;
     }
     assert!(native.built().iter().all(|m| m.id != "fixture"));
+    let width = std::env::var("HORIZON_ENTITY_BATCH")
+        .ok()
+        .map(|s| s.parse::<u32>().unwrap());
     let reads: u32 = std::env::var("HORIZON_FRAME_READS")
-        .unwrap()
+        .unwrap_or_else(|_| "1".into())
         .parse()
         .unwrap();
     assert!(matches!(reads, 1 | 4096));
-    let calls = &[("ClientHost", "hud_mode")];
+    let calls: &[(&str, &str)] = if width.is_some() {
+        &[("Host", "level"), ("Backend", "level_entities_in")]
+    } else {
+        &[("ClientHost", "hud_mode")]
+    };
+    let survey = if width.is_some() {
+        include_str!("entities.wat")
+    } else {
+        ""
+    };
     let (imports, shim) = fixture::host_shim(calls);
     let mut keys = fixture::shim_keys(calls);
     keys.push("Hooks::render_frame");
     // Return Flow, followed by the unchanged event. The real game cancels the
     // frame on a checksum mismatch. The controller refuses any such flight.
-    let body = fixture::answering(
-        &keys,
-        &format!(
-            r#"
+    let body = if let Some(width) = width {
+        eprintln!("entity-bench wasm width={width}");
+        fixture::answering(&keys, &entity_guest(width))
+    } else {
+        fixture::answering(
+            &keys,
+            &format!(
+                r#"
         i32.const {reads} local.set 1
         loop
           i32.const 0 i32.const 0 i32.const 2048 i32.const 4 call $call0
@@ -54,8 +92,9 @@ pub(super) fn install(native: &mut Runtime, mods: &mut Vec<ModEntry>) {
         i32.const 2052 i32.const 512 global.get $length memory.copy
         i64.const 8796093022212 global.get $length i64.extend_i32_u i64.add
     "#
-        ),
-    );
+            ),
+        )
+    };
     let layout = *mod_api::wire::LAYOUT;
     let bytes = wat::parse_str(format!(
         r#"(module
@@ -66,6 +105,7 @@ pub(super) fn install(native: &mut Runtime, mods: &mut Vec<ModEntry>) {
         (import "horizon" "host_reply" (func $reply (param i32)))
         (global $length (mut i32) (i32.const 0))
         {shim}
+        {survey}
         (func (export "horizon_layout") (result i64) i64.const {layout})
         (func (export "horizon_in") (param i32) (result i32)
           local.get 0 global.set $length i32.const 512)

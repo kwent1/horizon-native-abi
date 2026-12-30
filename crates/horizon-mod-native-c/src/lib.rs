@@ -2,6 +2,9 @@
 use serde::{Deserialize, Serialize};
 use std::{mem::size_of, panic::AssertUnwindSafe};
 
+mod entities;
+pub use entities::{Bounds, EntityBatch, EntityHost, EntityRow, Query, TOO_MANY};
+
 include!(concat!(env!("OUT_DIR"), "/api.rs"));
 
 pub const MAJOR: u16 = 1;
@@ -83,6 +86,13 @@ impl Record {
             }
             return Err("Hooks::client_setup contract");
         }
+        if self.call.id == ENTITY_CALL.id {
+            return if self.hook == FRAME_HOOK && self.call == ENTITY_CALL {
+                Ok(())
+            } else {
+                Err("LevelRef::entities_in contract")
+            };
+        }
         if self.call != CALL {
             return Err("ClientHost::hud_mode contract");
         }
@@ -122,7 +132,11 @@ impl Descriptor {
             });
         }
         if self.call != record.call {
-            return Err("descriptor ClientHost::hud_mode");
+            return Err(if record.call == ENTITY_CALL {
+                "descriptor LevelRef::entities_in"
+            } else {
+                "descriptor ClientHost::hud_mode"
+            });
         }
         self.callback.ok_or(if record.hook == FRAME_HOOK {
             "missing render_frame callback"
@@ -150,7 +164,8 @@ const _: () = {
 };
 
 struct Client {
-    read: Read,
+    read: Option<Read>,
+    entities: Option<Query>,
     handle: u64,
 }
 
@@ -193,14 +208,33 @@ pub unsafe fn dispatch(
     if host.header.size < size_of::<Host>() as u32
         || host.header.size > bytes
         || host.header.check(MINOR, host.header.minor).is_err()
-        || host.call != CALL
+        || (host.call != CALL && host.call != ENTITY_CALL)
     {
         return BAD_ABI;
     }
-    let Some(read) = host.read else {
-        return BAD_ABI;
+    let entities = if host.call == ENTITY_CALL {
+        if hook != FRAME_HOOK
+            || host.header.size < size_of::<EntityHost>() as u32
+            || host.read.is_some()
+        {
+            return BAD_ABI;
+        }
+        // SAFETY: header and available bytes cover the checked extension.
+        let Some(query) = (unsafe { table.cast::<EntityHost>().read_unaligned() }).query else {
+            return BAD_ABI;
+        };
+        Some(query)
+    } else {
+        if host.read.is_none() {
+            return BAD_ABI;
+        }
+        None
     };
-    let mut client = Client { read, handle };
+    let mut client = Client {
+        read: host.read,
+        entities,
+        handle,
+    };
     if hook == FRAME_HOOK {
         let mut event = RenderFrameEvent { cancelled: false };
         let flow = hooks.render_frame(&client, &mut event);
@@ -221,12 +255,15 @@ pub unsafe fn dispatch(
 #[macro_export]
 macro_rules! export {
     ($hooks:expr, $manifest:expr) => {
-        $crate::export!(@entry HOOK, $hooks, $manifest);
+        $crate::export!(@entry HOOK, CALL, $hooks, $manifest);
     };
     (render_frame, $hooks:expr, $manifest:expr) => {
-        $crate::export!(@entry FRAME_HOOK, $hooks, $manifest);
+        $crate::export!(@entry FRAME_HOOK, CALL, $hooks, $manifest);
     };
-    (@entry $hook:ident, $hooks:expr, $manifest:expr) => {
+    (entities, $hooks:expr, $manifest:expr) => {
+        $crate::export!(@entry FRAME_HOOK, ENTITY_CALL, $hooks, $manifest);
+    };
+    (@entry $hook:ident, $call:ident, $hooks:expr, $manifest:expr) => {
         #[unsafe(no_mangle)]
         /// # Safety
         /// The host supplies writable descriptor storage of the given capacity.
@@ -250,7 +287,7 @@ macro_rules! export {
                 out.write_unaligned($crate::Descriptor {
                     header: $crate::Header::for_type::<$crate::Descriptor>(),
                     hook: $crate::$hook,
-                    call: $crate::CALL,
+                    call: $crate::$call,
                     manifest: MANIFEST,
                     callback: Some(invoke),
                 })

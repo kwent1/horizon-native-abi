@@ -27,5 +27,9 @@ crate-type = ["cdylib"]
 name = "frame_probe"
 crate-type = ["cdylib"]
 
+[[example]]
+name = "entity_probe"
+crate-type = ["cdylib"]
+
 [lints]
 workspace = true
