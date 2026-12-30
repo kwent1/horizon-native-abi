@@ -124,8 +124,8 @@ def sha(path):
         return hashlib.file_digest(file, "sha256").hexdigest()
 
 
-def scene(base, directory):
-    source = base / "frame-seed/game"
+def scene(base, directory, source=None):
+    source = source or base / "frame-seed/game"
     directory.mkdir(parents=True)
     shutil.copytree(
         source / "saves/FrameTrial",

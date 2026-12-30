@@ -80,3 +80,64 @@ sum and cancellation bit. Ignore the older smoothed `tick_ms` field for this com
 from the raw arrays. FPS is frames divided by elapsed frame seconds, percentiles use nearest rank and
 MSPT is the arithmetic mean of individual active ticks. When sharing samples, omit control endpoints,
 user profiles, resources, world saves and caches.
+
+
+## Owned entity batches and the unmodded control
+
+The additional scenario uses a separate package. `entity_probe` owns a bounded result array and
+retains the network IDs across queries. Each frame it ensures exactly 32 distinct nonzero IDs occupy
+the survey region. Missing or duplicated residents cancel that frame and invalidate a measured lap.
+Use this example in the supplied test scene only. The normal frame example remains available.
+
+`HORIZON_ENTITY_BATCH=1` queries eight separate three-block columns. `HORIZON_ENTITY_BATCH=8` merges the same volume into
+one 24-block query. Both check the same eight groups of four stationary cows. The host performs
+`level("minecraft:overworld")` once, then `LevelRef::entities_in` per box. The C transport caches
+the resolved level for this callback. Its single contracted projection includes both underlying
+vocabulary declarations. The table adds a synchronous query function. The caller supplies the output buffer
+and its capacity in rows. The host never exports a Rust vector or retains a guest pointer.
+
+Follow the environment and release settings above in a fresh workspace with the same resources.
+Set `CARGO_TARGET_DIR` to `"$work\entity-author"` for the author step. Replace the author build and
+staging commands with the following.
+
+```powershell
+cargo build --release --locked --offline -p horizon-mod-native-c --example entity_probe --example stage -v
+if ($LASTEXITCODE) { throw 'author build failed' }
+$examples = "$work\entity-author\release\examples"
+& "$examples\stage.exe" "$examples\entity_probe.dll" "$work\entity-package" --entities
+if ($LASTEXITCODE) { throw 'staging failed' }
+cargo test --release --locked --offline -p horizon-mod-native-c --lib
+```
+
+For the client step set `$out = "$work\entity-final"` in place of `flight-run`. Use the same client
+command, save the events and revision and run `build_rust.py` as above. The scripts below use the
+resulting executable without any listener to prepare the saves. A previously prepared `frame-seed`
+can be reused by skipping the first command.
+
+```powershell
+$exe = "$out\frame-exe\horizon-client.exe"
+python -S -B tools/native_frame_bench/run.py .. --seed-with $exe
+python -S -B tools/native_frame_bench/entities.py .. --populate $exe
+python -S -B -u tools/native_frame_bench/entities.py .. --pilot --series entity-pilot
+if ($LASTEXITCODE) { throw 'check the pilot logs' }
+python -S -B -u tools/native_frame_bench/entities.py ..
+if ($LASTEXITCODE) { throw 'check the session logs' }
+python -S -B tools/native_frame_bench/analyze_entities.py ..\entity-series
+cargo test --release --locked --offline -p horizon-mod-host --lib --no-default-features --features native-frame-bench,horizon-client/native-frame-bench @cfg
+$env:RUSTC_BOOTSTRAP = '1'
+python -S -B tools/native_c_schema.py
+```
+
+The controller records a server roster after each lap, outside the timed interval. IDs can be
+reassigned when reopening a save. The same 32 coordinates and species are required in every client,
+including the no-mod control. Each measured callback must agree with the server on count, ID sum and
+sum of squared IDs. Raw `native_frame.queries` rows contain query count, handle count, the two sums,
+successful allocation requests and requested bytes. `client_alloc` counts requests and bytes on the
+client thread for the entire flight, including the instrumented hook. The no-mod client skips hook dispatch entirely. Its hook times
+are blank. Do not add the hook counters to the whole-flight values.
+
+The opt-in system allocator wrapper counts successful Rust alloc, alloc_zeroed and realloc requests.
+A resize contributes one request and the full new size. Figures exclude other threads, driver allocations,
+guest-private heaps and Wasm linear-memory operations. The guests use bounded scratch storage. The engine
+owns and drops its returned vectors on C and Wasm paths. The pinned native guest consumes the owned Vec
+directly. None of these counters measures live memory or memory leaks.

@@ -38,8 +38,8 @@ def stats(flights):
         reads_total=sum(h[1] for h in hooks),
         checksum=sum(h[2] for h in hooks),
         cancelled=sum(h[3] for h in hooks),
-        hook_p50_us=percentile(usec, 50),
-        hook_p95_us=percentile(usec, 95),
+        hook_p50_us=percentile(usec, 50) if usec else None,
+        hook_p95_us=percentile(usec, 95) if usec else None,
     )
 
 
