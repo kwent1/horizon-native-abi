@@ -56,7 +56,7 @@ fn source_mixins_are_not_a_transport() {
         "a".repeat(40),
         "b".repeat(40)
     );
-    assert!(crate::loading::patches_game(&inventory(&patched).unwrap()));
+    assert_eq!(inventory(&patched).unwrap().native.unwrap().mixin.len(), 1);
     assert!(
         manifest(&patched)
             .unwrap_err()
