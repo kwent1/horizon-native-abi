@@ -3,7 +3,9 @@ use serde::{Deserialize, Serialize};
 use std::{mem::size_of, panic::AssertUnwindSafe};
 
 mod entities;
-pub use entities::{Bounds, EntityBatch, EntityHost, EntityRow, Query, TOO_MANY};
+pub use entities::{
+    Bounds, EntityBatch, EntityHost, EntityIds, EntityRow, IdHost, Query, QueryIds, TOO_MANY,
+};
 
 include!(concat!(env!("OUT_DIR"), "/api.rs"));
 
@@ -166,6 +168,7 @@ const _: () = {
 struct Client {
     read: Option<Read>,
     entities: Option<Query>,
+    ids: Option<QueryIds>,
     handle: u64,
 }
 
@@ -230,9 +233,31 @@ pub unsafe fn dispatch(
         }
         None
     };
+    let ids = if entities.is_some() && host.header.size >= size_of::<IdHost>() as u32 {
+        let ext = table.cast::<IdHost>();
+        // SAFETY: size covers the suffix. Read only its item before treating
+        // the following bytes as a pointer with a known signature.
+        let call = unsafe { std::ptr::addr_of!((*ext).call).read_unaligned() };
+        if call.id == ENTITY_IDS_CALL.id {
+            if call != ENTITY_IDS_CALL {
+                return BAD_ABI;
+            }
+            // SAFETY: the trusted table declares the checked query signature.
+            let Some(query) = (unsafe { std::ptr::addr_of!((*ext).query_ids).read_unaligned() })
+            else {
+                return BAD_ABI;
+            };
+            Some(query)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
     let mut client = Client {
         read: host.read,
         entities,
+        ids,
         handle,
     };
     if hook == FRAME_HOOK {

@@ -16,6 +16,9 @@ use std::{
     time::Instant,
 };
 
+#[cfg(feature = "native-frame-bench")]
+mod profile;
+
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 struct Frame<'a> {
@@ -84,12 +87,33 @@ fn reuse_batches() -> bool {
     true
 }
 
+enum Output {
+    Rows(*mut abi::EntityRow),
+    Ids(*mut u32),
+}
+
+unsafe extern "C" fn entity_ids(
+    handle: u64,
+    bounds: *const abi::Bounds,
+    output: *mut u32,
+    capacity: u32,
+) -> i32 {
+    // SAFETY: the caller supplies capacity writable IDs for this invocation.
+    unsafe { query(handle, bounds, Output::Ids(output), capacity) }
+}
+
 unsafe extern "C" fn entities(
     handle: u64,
     bounds: *const abi::Bounds,
     output: *mut abi::EntityRow,
     capacity: u32,
 ) -> i32 {
+    // SAFETY: the caller supplies capacity writable rows for this invocation.
+    unsafe { query(handle, bounds, Output::Rows(output), capacity) }
+}
+
+#[inline]
+unsafe fn query(handle: u64, bounds: *const abi::Bounds, output: Output, capacity: u32) -> i32 {
     abi::contain(|| {
         let current = ACTIVE.get();
         if current.is_null() {
@@ -100,7 +124,11 @@ unsafe extern "C" fn entities(
         if handle != frame.id {
             return abi::INVALID_HANDLE;
         }
-        if bounds.is_null() || output.is_null() || capacity > 64 {
+        let null = match output {
+            Output::Rows(p) => p.is_null(),
+            Output::Ids(p) => p.is_null(),
+        };
+        if bounds.is_null() || null || capacity > 64 {
             return abi::BAD_ABI;
         }
         let Some(level) = frame
@@ -113,7 +141,9 @@ unsafe extern "C" fn entities(
         frame.level.set(Some(level));
         // SAFETY: the trusted guest supplies readable bounds for this call.
         let region = unsafe { bounds.read_unaligned() };
-        if reuse_batches() {
+        if matches!(output, Output::Ids(_)) || reuse_batches() {
+            #[cfg(feature = "native-frame-bench")]
+            let begin = profile::start();
             let Some((count, ids)) =
                 frame
                     .host
@@ -121,22 +151,17 @@ unsafe extern "C" fn entities(
             else {
                 return abi::INVALID_HANDLE;
             };
-            if count > capacity {
-                return abi::TOO_MANY;
-            }
-            let epoch = level.epoch().get();
-            for (index, &id) in ids[..count as usize].iter().enumerate() {
-                // SAFETY: count <= capacity <= 64 and the guest supplied this writable array.
-                unsafe {
-                    output.add(index).write_unaligned(abi::EntityRow {
-                        epoch,
-                        id,
-                        reserved: 0,
-                    })
-                };
-            }
-            return count as i32;
+            #[cfg(feature = "native-frame-bench")]
+            let end = begin.map(|_| Instant::now());
+            // SAFETY: the checked capacity is at most 64 and the result is a local array.
+            let result = unsafe { write_batch(output, capacity, level.epoch().get(), count, &ids) };
+            #[cfg(feature = "native-frame-bench")]
+            profile::query(begin, end, count);
+            return result;
         }
+        let Output::Rows(output) = output else {
+            return abi::BAD_ABI;
+        };
         let Some(rows) = level.entities_in(frame.host, region.min, region.max) else {
             return abi::INVALID_HANDLE;
         };
@@ -156,7 +181,46 @@ unsafe extern "C" fn entities(
     })
 }
 
-static ENTITIES: abi::EntityHost = abi::EntityHost {
+#[inline]
+unsafe fn write_batch(
+    output: Output,
+    capacity: u32,
+    epoch: u64,
+    count: u32,
+    ids: &[u32; 64],
+) -> i32 {
+    if count > capacity || count > 64 {
+        return abi::TOO_MANY;
+    }
+    let ids = &ids[..count as usize];
+    match output {
+        Output::Ids(out) => {
+            // SAFETY: copy as bytes so the C output need not have Rust alignment.
+            unsafe {
+                ptr::copy_nonoverlapping(
+                    ids.as_ptr().cast::<u8>(),
+                    out.cast::<u8>(),
+                    std::mem::size_of_val(ids),
+                )
+            };
+        }
+        Output::Rows(out) => {
+            for (index, &id) in ids.iter().enumerate() {
+                // SAFETY: count <= capacity and the caller supplied this writable array.
+                unsafe {
+                    out.add(index).write_unaligned(abi::EntityRow {
+                        epoch,
+                        id,
+                        reserved: 0,
+                    })
+                };
+            }
+        }
+    }
+    count as i32
+}
+
+const ENTITIES: abi::EntityHost = abi::EntityHost {
     base: abi::Host {
         header: abi::Header::for_type::<abi::EntityHost>(),
         call: abi::ENTITY_CALL,
@@ -165,9 +229,27 @@ static ENTITIES: abi::EntityHost = abi::EntityHost {
     query: Some(entities),
 };
 
+static IDS: abi::IdHost = abi::IdHost {
+    rows: abi::EntityHost {
+        base: abi::Host {
+            header: abi::Header::for_type::<abi::IdHost>(),
+            ..ENTITIES.base
+        },
+        ..ENTITIES
+    },
+    call: abi::ENTITY_IDS_CALL,
+    query_ids: Some(entity_ids),
+};
+
+enum Table {
+    Hud,
+    Rows,
+    Ids,
+}
+
 struct RenderListener {
     callback: abi::Callback,
-    entity_query: bool,
+    table: Table,
 }
 
 #[mod_api::__subscriptions]
@@ -177,15 +259,21 @@ impl Hooks for RenderListener {
         host: &dyn ClientHost,
         _: &mut mod_api::RenderFrameEvent,
     ) -> mod_api::Flow {
+        #[cfg(feature = "native-frame-bench")]
+        let start = profile::start();
         let status = scoped(host, |id| {
-            let (table, size) = if self.entity_query {
-                (ptr::from_ref(&ENTITIES).cast(), ENTITIES.base.header.size)
-            } else {
-                (ptr::from_ref(&TABLE), TABLE.header.size)
+            let (table, size) = match self.table {
+                Table::Hud => (ptr::from_ref(&TABLE), TABLE.header.size),
+                Table::Rows => (ptr::from_ref(&ENTITIES).cast(), ENTITIES.base.header.size),
+                Table::Ids => (ptr::from_ref(&IDS).cast(), IDS.rows.base.header.size),
             };
             // SAFETY: pointer and size describe the complete table, beginning with the Host prefix.
             unsafe { (self.callback)(table, size, id) }
         });
+        #[cfg(feature = "native-frame-bench")]
+        if let Some(start) = start {
+            profile::finish(start, status);
+        }
         match status {
             0 => mod_api::Flow::Continue,
             1 => mod_api::Flow::Cancel,
@@ -336,10 +424,19 @@ pub(super) fn install(
     // Same in-memory inventory as builtins, with builtin=false. No source package.
     native.push_builtin(built, manifest);
     let listener: Box<dyn Hooks> = if hook == abi::FRAME_HOOK {
-        Box::new(RenderListener {
-            callback,
-            entity_query: call == abi::ENTITY_CALL,
-        })
+        let table = if call != abi::ENTITY_CALL {
+            Table::Hud
+        } else if !reuse_batches()
+            || (cfg!(feature = "native-frame-bench")
+                && std::env::var_os("HORIZON_ENTITY_ROWS").is_some())
+        {
+            eprintln!("native-c entity table=rows");
+            Table::Rows
+        } else {
+            eprintln!("native-c entity table=ids");
+            Table::Ids
+        };
+        Box::new(RenderListener { callback, table })
     } else {
         Box::new(Listener { callback, started })
     };

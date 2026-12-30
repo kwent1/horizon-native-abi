@@ -45,6 +45,17 @@ fn main() {
         level.to_token_stream(),
         entities.to_token_stream()
     ));
+    let ids = method(
+        "host/client_view",
+        "ClientViewClientHost",
+        "client_entity_batch",
+    );
+    let ids_id = fingerprint("ClientHost::client_entity_batch@overworld_ids");
+    let ids_hash = fingerprint(&format!(
+        "{}|{}|minecraft:overworld|C(u64,*Box6f64,*u32,u32)->i32|owned:64|negative:error",
+        level.to_token_stream(),
+        ids.to_token_stream()
+    ));
     let frame_name = &frame.sig.ident;
     let frame_id = fingerprint(&format!("Hooks::{frame_name}"));
     let frame_hash = fingerprint(&format!(
@@ -93,6 +104,7 @@ fn main() {
         pub const CORE: u64 = #core;
         pub const HOOK: Item = Item { id: #hook_id, signature: #hook_hash };
         pub const ENTITY_CALL: Item = Item { id: #entity_id, signature: #entity_hash };
+        pub const ENTITY_IDS_CALL: Item = Item { id: #ids_id, signature: #ids_hash };
         pub const FRAME_HOOK: Item = Item { id: #frame_id, signature: #frame_hash };
         pub const CALL: Item = Item { id: #call_id, signature: #call_hash };
         #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -114,6 +126,11 @@ fn main() {
             #call_sig;
             /// Scoped projection of LevelRef::entities_in for the current overworld.
             fn overworld_entities_in(&self, _min:[f64;3], _max:[f64;3]) -> Option<EntityBatch> { None }
+            /// Owned network IDs for immediate use within the displayed overworld.
+            /// Use overworld_entities_in when retaining an entity across world epochs.
+            fn overworld_entity_ids(&self, min:[f64;3], max:[f64;3]) -> Option<EntityIds> {
+                self.overworld_entities_in(min,max).map(EntityIds::from)
+            }
         }
         impl ClientHost for Client {
             #call_sig {
@@ -121,6 +138,9 @@ fn main() {
             }
             fn overworld_entities_in(&self,min:[f64;3],max:[f64;3])->Option<EntityBatch>{
                 self.query(min,max)
+            }
+            fn overworld_entity_ids(&self,min:[f64;3],max:[f64;3])->Option<EntityIds>{
+                self.query_ids(min,max)
             }
         }
         pub struct ClientSetupEvent;

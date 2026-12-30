@@ -9,11 +9,11 @@ struct Probe;
 impl Hooks for Probe {
     fn render_frame(&self, host: &dyn ClientHost, _: &mut RenderFrameEvent) -> Flow {
         proximity::watch(|min, max, emit| {
-            let Some(batch) = host.overworld_entities_in(min, max) else {
+            let Some(batch) = host.overworld_entity_ids(min, max) else {
                 return false;
             };
-            for row in batch.rows() {
-                emit(row.id);
+            for &id in batch.ids() {
+                emit(id);
             }
             true
         })

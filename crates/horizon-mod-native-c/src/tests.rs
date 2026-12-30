@@ -172,6 +172,7 @@ fn owned_batches_are_independent_and_counts_are_checked() {
         Client {
             read: None,
             entities: Some(reply),
+            ids: None,
             handle: n,
         }
         .overworld_entities_in([0.; 3], [1.; 3])
