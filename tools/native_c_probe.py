@@ -24,13 +24,25 @@ def process_counter():
     job = win.CreateJobObjectW(None, None)
     if not job or not win.AssignProcessToJobObject(job, win.GetCurrentProcess()):
         raise ctypes.WinError(ctypes.get_last_error())
+    # JOBOBJECT_BASIC_LIMIT_INFORMATION on x64. The driver and client exhaust
+    # the two slots. No descendant can execute, even by absolute path.
+    if ctypes.sizeof(ctypes.c_void_p) != 8:
+        raise RuntimeError("use 64-bit Python")
+    limits = (wintypes.DWORD * 16)()
+    limits[4] = 8  # JOB_OBJECT_LIMIT_ACTIVE_PROCESS
+    limits[10] = 2
+    win.SetInformationJobObject.argtypes = [
+        wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD,
+    ]
+    if not win.SetInformationJobObject(job, 2, limits, ctypes.sizeof(limits)):
+        raise ctypes.WinError(ctypes.get_last_error())
 
     def count():
         # JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, TotalProcesses at byte 36.
         info = (wintypes.DWORD * 12)()
         if not win.QueryInformationJobObject(job, 1, info, ctypes.sizeof(info), None):
             raise ctypes.WinError(ctypes.get_last_error())
-        return info[9] - 1  # exclude this driver
+        return info[9] - 1, info[11]  # exclude driver, count limit terminations
     return count
 
 
@@ -61,7 +73,7 @@ def main():
            "--smoke-report", str(root / "smoke.json")]
     (root / "game").mkdir()
     env = {k: os.environ[k] for k in ("SystemRoot", "WINDIR", "SystemDrive", "ComSpec",
-                                       "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE")}
+                                       "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE") if k in os.environ}
     env.update(PATH=os.path.join(env["SystemRoot"], "System32"),
                HORIZON_LAUNCHER_NO_SELF_UPDATE="1", HORIZON_NO_AUDIO="1")
     for key in ("HORIZON_HOME", "HORIZON_LAUNCHER_HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME",
@@ -81,18 +93,20 @@ def main():
                                 timeout=240, creationflags=subprocess.CREATE_NO_WINDOW)
     elapsed = (time.perf_counter_ns() - start) / 1e6
     text = (root / "client.log").read_text(encoding="utf-8", errors="replace")
+    total, refused = count()
     stats = dict(command=cmd, build=args.build, exe_sha256=digest(exe), before=before,
-                 after=digest(dll), processes_including_game=count(), exit=result.returncode,
+                 after=digest(dll), processes_including_game=total, job_limit_terminations=refused,
+                 job_active_limit_including_driver=2, exit=result.returncode,
                  path=env["PATH"], wall_ms=elapsed, rust_tools_found=False,
                  trace=[s for s in text.splitlines() if "native-c" in s or "HUD_PROBE" in s])
     (root / "run.json").write_text(json.dumps(stats, indent=2), encoding="utf-8")
     print(json.dumps(stats))
-    if stats["after"] != before or stats["processes_including_game"] != 1:
+    if stats["after"] != before or total - refused != 1:
         raise RuntimeError("changed DLL or additional process")
     if args.refusal:
         if result.returncode != 1 or args.refusal not in text or "HUD_PROBE" in text:
             raise RuntimeError("wrong refusal")
-    elif result.returncode or ("HUD_PROBE" in text if args.disabled else (
+    elif result.returncode or "mod hud_probe content not loaded" in text or ("HUD_PROBE" in text if args.disabled else (
             text.count("HUD_PROBE") != 1 or "HUD_PROBE client_setup hud_mode=AllVisible" not in text
             or f"native-c build={args.build} " not in text
             or not re.search(r"native-c client_setup status=0 first_us=\d+", text))):

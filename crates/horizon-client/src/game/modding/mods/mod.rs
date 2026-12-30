@@ -41,7 +41,9 @@ fn read_contents(
                         let Some((path, manifest, declared)) = requests.get(index) else {
                             return done;
                         };
-                        let content = if manifest.builtin && path.as_os_str().is_empty() {
+                        // In-memory code entries (builtins and API-only listeners) have
+                        // no package on disk. An empty path must never be opened as a zip.
+                        let content = if path.as_os_str().is_empty() {
                             Ok(horizon_mod_package::Content::declared(&manifest.id))
                         } else {
                             horizon_mod_package::Content::read_declaring(path, manifest, declared)

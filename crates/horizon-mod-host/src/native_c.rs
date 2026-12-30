@@ -32,8 +32,7 @@ fn scoped(host: &dyn ClientHost, callback: impl FnOnce(u64) -> i32) -> i32 {
     if !ACTIVE.get().is_null() {
         return abi::INVALID_HANDLE;
     }
-    let Ok(id) = NEXT.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
-    else {
+    let Ok(id) = NEXT.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1)) else {
         return abi::INVALID_HANDLE;
     };
     let frame = Frame { id, host };

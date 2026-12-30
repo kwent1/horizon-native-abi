@@ -33,7 +33,8 @@ python -S tools/native_c_probe.py target/release/horizon-client.exe ../package $
 
 Set `$resources` to a private copy of the prepared 26.4.1 resources. Give each run
 a fresh scratch path. The Windows test driver starts the real game offscreen with
-an isolated player home and no compiler on PATH. It checks the process count,
+an isolated player home and no compiler on PATH. A two-process Windows job
+allows the test driver and client only. The driver checks the process count,
 build ID, one AllVisible result, successful exit and identical before/after DLL
 digests. The game itself needs neither Python nor a Rust toolchain. To use the
 fixture directly, set the opt-in variable to the absolute package path for the
