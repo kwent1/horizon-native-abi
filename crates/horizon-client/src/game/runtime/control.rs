@@ -417,7 +417,13 @@ impl Game<'_> {
         if t >= 1.0
             && let Some(flight) = self.flight.take()
         {
+            #[cfg(feature = "native-frame-bench")]
+            let sample = crate::frame_bench::finish();
             let mut summary = self.frame_stats.summary();
+            #[cfg(feature = "native-frame-bench")]
+            if flight.raw {
+                summary["native_frame"] = sample;
+            }
             self.add_async_occlusion_stats(&mut summary);
             let n = flight.tick_ms.len().max(1) as f32;
             summary["tick_ms"] = (flight.tick_ms.iter().sum::<f32>() / n).into();
@@ -1876,6 +1882,8 @@ impl Game<'_> {
                 let n = |i: usize| -> Result<f64> { Ok(arg(i)?.parse()?) };
                 let pitch = words.get(8).map_or(Ok(10.0), |p| p.parse::<f32>())?;
                 self.reset_frame_stats();
+                #[cfg(feature = "native-frame-bench")]
+                crate::frame_bench::begin(words.get(9) == Some(&"raw"));
                 self.flight = Some(Flight {
                     from: Vec3::new(n(1)?, n(2)?, n(3)?),
                     to: Vec3::new(n(4)?, n(5)?, n(6)?),

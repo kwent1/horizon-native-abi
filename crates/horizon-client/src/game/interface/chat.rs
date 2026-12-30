@@ -357,11 +357,14 @@ pub struct UiState {
 impl UiState {
     pub fn hud_mode(&self) -> mod_api::HudMode {
         use mod_api::HudMode;
-        match (self.hide_gui, self.show_hand_when_hidden) {
+        let mode = match (self.hide_gui, self.show_hand_when_hidden) {
             (false, _) => HudMode::AllVisible,
             (true, true) => HudMode::NoHud,
             (true, false) => HudMode::AllHidden,
-        }
+        };
+        #[cfg(feature = "native-frame-bench")]
+        crate::frame_bench::read(mode);
+        mode
     }
 
     pub fn set_hud_mode(&mut self, mode: mod_api::HudMode) {

@@ -1280,7 +1280,10 @@ impl Game<'_> {
                     let started = Instant::now();
                     self.tick_server_measured(false)?;
                     // MinecraftServer.tickServer's tick times, for /tick query.
-                    self.clock.record(started.elapsed());
+                    let elapsed = started.elapsed();
+                    self.clock.record(elapsed);
+                    #[cfg(feature = "native-frame-bench")]
+                    crate::frame_bench::tick(elapsed);
                     // Parallel Tick's Auto decides here, between ticks, how the next one runs.
                     let on_cpu = horizon_client::spans::thread_cpu().zip(cpu);
                     horizon_client::parallel::after_tick(

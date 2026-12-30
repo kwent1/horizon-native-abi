@@ -36,6 +36,13 @@ fn fingerprint(text: &str) -> u64 {
 
 fn main() {
     let hook = method("hooks/client_setup", "Hooks", "client_setup");
+    let frame = method("hooks/render_frame", "Hooks", "render_frame");
+    let frame_name = &frame.sig.ident;
+    let frame_id = fingerprint(&format!("Hooks::{frame_name}"));
+    let frame_hash = fingerprint(&format!(
+        "{}|C(*const HostV1,u32,u64)->i32|sync:client:world_frame|uncancelled:continue=0,cancel=1",
+        frame.to_token_stream()
+    ));
     let call = method("host/client_view", "ClientViewClientHost", "hud_mode");
     let mode = read("client/hud_mode")
         .into_iter()
@@ -77,6 +84,7 @@ fn main() {
         pub const TARGET_HASH: u64 = #target_hash;
         pub const CORE: u64 = #core;
         pub const HOOK: Item = Item { id: #hook_id, signature: #hook_hash };
+        pub const FRAME_HOOK: Item = Item { id: #frame_id, signature: #frame_hash };
         pub const CALL: Item = Item { id: #call_id, signature: #call_hash };
         #[derive(Clone, Copy, Debug, Eq, PartialEq)]
         #[repr(i32)]
@@ -100,8 +108,15 @@ fn main() {
             }
         }
         pub struct ClientSetupEvent;
+        pub struct RenderFrameEvent { pub cancelled: bool }
+        #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+        #[repr(i32)]
+        pub enum Flow { Continue = 0, Cancel = 1 }
         pub trait Hooks {
-            fn #hook_name(&self, host: &mut dyn ClientHost, event: &mut ClientSetupEvent);
+            fn #hook_name(&self, _host: &mut dyn ClientHost, _event: &mut ClientSetupEvent) {}
+            fn #frame_name(&self, _host: &dyn ClientHost, _event: &mut RenderFrameEvent) -> Flow {
+                Flow::Continue
+            }
         }
     };
     fs::write(

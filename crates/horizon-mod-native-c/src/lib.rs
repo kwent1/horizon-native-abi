@@ -77,7 +77,10 @@ impl Record {
         if self.core != CORE {
             return Err("core fingerprint");
         }
-        if self.hook != HOOK {
+        if self.hook != HOOK && self.hook != FRAME_HOOK {
+            if self.hook.id == FRAME_HOOK.id {
+                return Err("Hooks::render_frame contract");
+            }
             return Err("Hooks::client_setup contract");
         }
         if self.call != CALL {
@@ -112,12 +115,20 @@ impl Descriptor {
             return Err("descriptor/record mismatch");
         }
         if self.hook != record.hook {
-            return Err("descriptor Hooks::client_setup");
+            return Err(if record.hook == FRAME_HOOK {
+                "descriptor Hooks::render_frame"
+            } else {
+                "descriptor Hooks::client_setup"
+            });
         }
         if self.call != record.call {
             return Err("descriptor ClientHost::hud_mode");
         }
-        self.callback.ok_or("missing client_setup callback")
+        self.callback.ok_or(if record.hook == FRAME_HOOK {
+            "missing render_frame callback"
+        } else {
+            "missing client_setup callback"
+        })
     }
 }
 
@@ -167,7 +178,13 @@ pub fn contain(f: impl FnOnce() -> i32) -> i32 {
 /// The table is a readable C prefix of at least the supplied length with valid function
 /// pointers. The caller owns it and the handle for this synchronous invocation.
 #[doc(hidden)]
-pub unsafe fn dispatch(table: *const Host, bytes: u32, handle: u64, hooks: &dyn Hooks) -> i32 {
+pub unsafe fn dispatch(
+    table: *const Host,
+    bytes: u32,
+    handle: u64,
+    hooks: &dyn Hooks,
+    hook: Item,
+) -> i32 {
     if table.is_null() || bytes < size_of::<Host>() as u32 {
         return BAD_ABI;
     }
@@ -183,14 +200,33 @@ pub unsafe fn dispatch(table: *const Host, bytes: u32, handle: u64, hooks: &dyn 
     let Some(read) = host.read else {
         return BAD_ABI;
     };
-    hooks.client_setup(&mut Client { read, handle }, &mut ClientSetupEvent);
-    0
+    let mut client = Client { read, handle };
+    if hook == FRAME_HOOK {
+        let mut event = RenderFrameEvent { cancelled: false };
+        let flow = hooks.render_frame(&client, &mut event);
+        if event.cancelled {
+            Flow::Cancel as i32
+        } else {
+            flow as i32
+        }
+    } else if hook == HOOK {
+        hooks.client_setup(&mut client, &mut ClientSetupEvent);
+        0
+    } else {
+        BAD_ABI
+    }
 }
 
 /// Export the package's single client listener without linking to the game's Rust ABI.
 #[macro_export]
 macro_rules! export {
     ($hooks:expr, $manifest:expr) => {
+        $crate::export!(@entry HOOK, $hooks, $manifest);
+    };
+    (render_frame, $hooks:expr, $manifest:expr) => {
+        $crate::export!(@entry FRAME_HOOK, $hooks, $manifest);
+    };
+    (@entry $hook:ident, $hooks:expr, $manifest:expr) => {
         #[unsafe(no_mangle)]
         /// # Safety
         /// The host supplies writable descriptor storage of the given capacity.
@@ -198,11 +234,11 @@ macro_rules! export {
             out: *mut $crate::Descriptor,
             capacity: u32,
         ) -> i32 {
-            unsafe extern "C" fn setup(table: *const $crate::Host, bytes: u32, handle: u64) -> i32 {
+            unsafe extern "C" fn invoke(table: *const $crate::Host, bytes: u32, handle: u64) -> i32 {
                 $crate::contain(|| {
                     let hooks = &$hooks;
-                    // SAFETY: only called by the trusted host for the duration of setup.
-                    unsafe { $crate::dispatch(table, bytes, handle, hooks) }
+                    // SAFETY: only called by the trusted host for the duration of the hook.
+                    unsafe { $crate::dispatch(table, bytes, handle, hooks, $crate::$hook) }
                 })
             }
             if out.is_null() || capacity < std::mem::size_of::<$crate::Descriptor>() as u32 {
@@ -213,10 +249,10 @@ macro_rules! export {
             unsafe {
                 out.write_unaligned($crate::Descriptor {
                     header: $crate::Header::for_type::<$crate::Descriptor>(),
-                    hook: $crate::HOOK,
+                    hook: $crate::$hook,
                     call: $crate::CALL,
                     manifest: MANIFEST,
-                    callback: Some(setup),
+                    callback: Some(invoke),
                 })
             };
             0

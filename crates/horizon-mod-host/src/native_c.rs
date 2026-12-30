@@ -69,6 +69,27 @@ const TABLE: abi::Host = abi::Host {
     read: Some(hud_mode),
 };
 
+struct RenderListener(abi::Callback);
+
+#[mod_api::__subscriptions]
+impl Hooks for RenderListener {
+    fn render_frame(
+        &self,
+        host: &dyn ClientHost,
+        _: &mut mod_api::RenderFrameEvent,
+    ) -> mod_api::Flow {
+        let status = scoped(host, |id| {
+            // SAFETY: validated and pinned guest, immutable table, synchronous scope.
+            unsafe { (self.0)(&TABLE, size_of::<abi::Host>() as u32, id) }
+        });
+        match status {
+            0 => mod_api::Flow::Continue,
+            1 => mod_api::Flow::Cancel,
+            _ => panic!("native-c render_frame refused with {status}"),
+        }
+    }
+}
+
 struct Listener {
     callback: abi::Callback,
     started: Instant,
@@ -123,7 +144,7 @@ fn manifest(text: &str) -> Result<Manifest> {
     Ok(m)
 }
 
-fn open(folder: &Path, manifest: u64) -> Result<abi::Callback> {
+fn open(folder: &Path, manifest: u64) -> Result<(abi::Item, abi::Callback)> {
     let record: abi::Record = serde_json::from_slice(&fs::read(folder.join("native-c.json"))?)?;
     record.check()?;
     if abi::TARGET != "x86_64-pc-windows-msvc" {
@@ -176,7 +197,7 @@ fn open(folder: &Path, manifest: u64) -> Result<abi::Callback> {
     if status != 0 {
         return Err(format!("horizon_native_c_v1 returned {status}").into());
     }
-    Ok(descriptor.validate(&record, manifest)?)
+    Ok((record.hook, descriptor.validate(&record, manifest)?))
 }
 
 pub(super) fn install(
@@ -197,7 +218,7 @@ pub(super) fn install(
     if native.built().iter().any(|m| m.id == manifest.id) {
         return Err("duplicate native-c mod id".into());
     }
-    let callback = open(&folder, abi::manifest_id(text.as_bytes()))?;
+    let (hook, callback) = open(&folder, abi::manifest_id(text.as_bytes()))?;
     let loaded = started.elapsed();
     let built = BuiltMod {
         id: manifest.id.clone().leak(),
@@ -206,10 +227,12 @@ pub(super) fn install(
     };
     // Same in-memory inventory as builtins, with builtin=false. No source package.
     native.push_builtin(built, manifest);
-    mods.push(ModEntry::new(
-        built.id,
-        Box::new(Listener { callback, started }),
-    ));
+    let listener: Box<dyn Hooks> = if hook == abi::FRAME_HOOK {
+        Box::new(RenderListener(callback))
+    } else {
+        Box::new(Listener { callback, started })
+    };
+    mods.push(ModEntry::new(built.id, listener));
     eprintln!(
         "native-c build={} rustc={} id={} load_us={} entry_us={}",
         crate::GAME_BUILD_ID,

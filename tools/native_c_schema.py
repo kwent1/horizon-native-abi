@@ -19,7 +19,7 @@ def main():
         crate = Path("crates/horizon-mod-native-c")
         shutil.copytree(root / crate, path / crate)
         vocab = Path("crates/horizon-mod-vocab/src")
-        for name in ("hooks/client_setup.rs", "host/client_view.rs", "client/hud_mode.rs"):
+        for name in ("hooks/client_setup.rs", "hooks/render_frame.rs", "host/client_view.rs", "client/hud_mode.rs"):
             dest = path / vocab / name
             dest.parent.mkdir(parents=True)
             shutil.copy(root / vocab / name, dest)

@@ -1,0 +1,75 @@
+//! Developer-only Wasm listener. Use the generated Hooks implementation, Wasmtime,
+//! production wire codecs and named import on the same real frame as both native mods.
+use horizon_mod_package::{Manifest, runtime::Runtime};
+use horizon_mod_wasm::fixture;
+use mod_api::{__private::native::BuiltMod, HookId, ModEntry, Side};
+
+pub(super) fn install(native: &mut Runtime, mods: &mut Vec<ModEntry>) {
+    if std::env::var_os("HORIZON_FRAME_WASM").is_none() {
+        return;
+    }
+    assert!(native.built().iter().all(|m| m.id != "fixture"));
+    let reads: u32 = std::env::var("HORIZON_FRAME_READS")
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(matches!(reads, 1 | 4096));
+    let calls = &[("ClientHost", "hud_mode")];
+    let (imports, shim) = fixture::host_shim(calls);
+    let mut keys = fixture::shim_keys(calls);
+    keys.push("Hooks::render_frame");
+    // Return Flow, followed by the unchanged event. The real game cancels the
+    // frame on a checksum mismatch. The controller refuses any such flight.
+    let body = fixture::answering(
+        &keys,
+        &format!(
+            r#"
+        i32.const {reads} local.set 1
+        loop
+          i32.const 0 i32.const 0 i32.const 2048 i32.const 4 call $call0
+          i32.const 4 i32.ne if unreachable end
+          local.get 2 i32.const 2048 i32.load i32.const 1 i32.add i32.add local.set 2
+          local.get 1 i32.const 1 i32.sub local.tee 1 br_if 0
+        end
+        i32.const 2048 local.get 2 i32.const {reads} i32.ne i32.store
+        i32.const 2052 i32.const 512 global.get $length memory.copy
+        i64.const 8796093022212 global.get $length i64.extend_i32_u i64.add
+    "#
+        ),
+    );
+    let layout = *mod_api::wire::LAYOUT;
+    let bytes = wat::parse_str(format!(
+        r#"(module
+        (@custom "dylink.0" "\01\04\00\00\00\00")
+        (import "env" "memory" (memory 1))
+        (import "env" "__indirect_function_table" (table 1 funcref))
+        {imports}
+        (import "horizon" "host_reply" (func $reply (param i32)))
+        (global $length (mut i32) (i32.const 0))
+        {shim}
+        (func (export "horizon_layout") (result i64) i64.const {layout})
+        (func (export "horizon_in") (param i32) (result i32)
+          local.get 0 global.set $length i32.const 512)
+        (func (export "horizon_hook") (param i32) (result i64) (local i32 i32) {body})
+    )"#
+    ))
+    .unwrap();
+    let mut module = fixture::module(&bytes).expect("frame guest");
+    module.subscribed = &[Some(HookId::RenderFrame)];
+    let manifest = Manifest::parse(
+        "id='fixture'\nname='Frame probe'\nversion='1.0.0'\napi='0.2'\nside='client'\ncapabilities=['registries']",
+    ).unwrap();
+    native.push_builtin(
+        BuiltMod {
+            id: "fixture",
+            version: "1.0.0",
+            side: Side::Client,
+        },
+        manifest,
+    );
+    mods.push(ModEntry::wasm("fixture", Box::new(module)));
+    eprintln!(
+        "frame-bench wasm reads={reads} module_bytes={}",
+        bytes.len()
+    );
+}

@@ -179,6 +179,8 @@ pub fn main_with(
                 eprintln!("Horizon: refusing native-c startup: {error}");
                 std::process::exit(1);
             });
+    #[cfg(feature = "native-frame-bench")]
+    crate::frame_bench::install(&mut native, &mut mods);
     mod_render::render::install();
     horizon_antidupe::install();
     // The chat filter's word list, before the engine seals its lists: every executable that
