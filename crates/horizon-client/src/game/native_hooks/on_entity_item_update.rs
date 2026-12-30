@@ -22,10 +22,7 @@ impl Game<'_> {
                     item.position.x.floor() as i32,
                     item.position.z.floor() as i32,
                 );
-                if self.in_item_phase(item)
-                    && !(merging && self.joined_during_entity_pass(id))
-                    && ticking(x, z)
-                {
+                if !(merging && self.joined_during_entity_pass(id)) && ticking(x, z) {
                     let kind = native_ticks::TickKind::Fixed("minecraft:item");
                     if self.native_tick_pre_batch(&mut round, id, kind)
                         && update_hook
@@ -59,7 +56,7 @@ impl Game<'_> {
         {
             return false;
         }
-        let (id, join) = (item.id, item.join);
+        let id = item.id;
         #[cfg(test)]
         STACK_CONVERSIONS.with(|count| count.set(count.get() + 1));
         let Ok(stack) = item.stack.try_into_api() else {
@@ -74,11 +71,7 @@ impl Game<'_> {
             item: handle,
             canceled: &mut canceled,
         });
-        // The part can discard the item and return Continue. Its update
-        // still earns a Post, with no vanilla work on the removed item.
         canceled
-            || self.target_removed(&crate::game::commands::Target::Item(id))
-            || self.dropped.locate_hinted(join, index).is_none()
     }
 }
 
@@ -135,10 +128,7 @@ mod on_entity_item_update_tests {
         }
     }
 
-    struct Mod {
-        parts: Vec<Update>,
-        each: bool,
-    }
+    struct Mod(Vec<Update>);
 
     thread_local! { static ORDER: std::cell::RefCell<Vec<(u32, &'static str)>> = const { std::cell::RefCell::new(Vec::new()) }; }
 
@@ -167,10 +157,7 @@ mod on_entity_item_update_tests {
             ORDER.with(|order| order.borrow_mut().push((event.entity, "post")));
         }
         fn register(&self, r: &mut dyn Registrar, _: &RegistrationContext) {
-            if self.each {
-                r.entity_tick_each("minecraft:item");
-            }
-            for part in &self.parts {
+            for part in &self.0 {
                 let key = r.item_key(part.item);
                 r.item_part(key, part.clone());
             }
@@ -229,12 +216,6 @@ mod on_entity_item_update_tests {
     }
 
     fn a_canceling_part_holds_its_own_item_and_nothing_else_isolated() {
-        for each in [false, true] {
-            mod_api::testing::with_parts_scope(|| check_item_updates(each));
-        }
-    }
-
-    fn check_item_updates(each: bool) {
         use crate::game::native_entity_refs::tests::with_game;
         let iron = Update {
             item: "minecraft:iron_ingot",
@@ -250,27 +231,26 @@ mod on_entity_item_update_tests {
             mixed: false,
             heard: Default::default(),
         };
-        let parts = vec![
-            iron.clone(),
-            gold.clone(),
-            Update {
-                item: "minecraft:emerald",
-                cancels: false,
-                remove: true,
-                mixed: false,
-                heard: Default::default(),
-            },
-            Update {
-                item: "minecraft:copper_ingot",
-                cancels: true,
-                remove: false,
-                mixed: true,
-                heard: Default::default(),
-            },
-        ];
         let mods: mod_api::Mods = vec![mod_api::ModEntry::new(
             "item_update",
-            Box::new(Mod { parts, each }),
+            Box::new(Mod(vec![
+                iron.clone(),
+                gold.clone(),
+                Update {
+                    item: "minecraft:emerald",
+                    cancels: false,
+                    remove: true,
+                    mixed: false,
+                    heard: Default::default(),
+                },
+                Update {
+                    item: "minecraft:copper_ingot",
+                    cancels: true,
+                    remove: false,
+                    mixed: true,
+                    heard: Default::default(),
+                },
+            ])),
         )]
         .into();
         mod_platform::testing::with_mods(mods.clone(), || {

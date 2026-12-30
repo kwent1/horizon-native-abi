@@ -1729,24 +1729,12 @@ impl Game<'_> {
             && self.carts.store_back(index, cart)
     }
 
-    /// Standalone pass for native callers and fixtures. World ticks use the
-    /// fallible entry point to propagate errors from intervening level events.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "native mods may tick this vehicle type directly")
-    )]
-    pub(super) fn tick_carts(&mut self) {
-        self.tick_ordered_carts().unwrap();
-    }
-
     /// Every cart but the ridden one (which ticks with its rider).
-    pub(super) fn tick_ordered_carts(&mut self) -> horizon_client::Result<()> {
+    pub(super) fn tick_carts(&mut self) {
         self.native_cart_sizes();
         self.vehicles_ticking(true);
-        let result = self.tick_carts_now();
+        self.tick_carts_now();
         self.vehicles_ticking(false);
-        horizon_threads::work::clear_work();
-        result
     }
     /// `Entity.rideTick`: a cart that rides something ticks from rest, then its vehicle seats it.
     fn rest_riding_cart(&mut self, i: usize) {
@@ -1754,7 +1742,7 @@ impl Game<'_> {
             self.carts.update(i, |c| c.velocity = Vec3::ZERO);
         }
     }
-    fn tick_carts_now(&mut self) -> horizon_client::Result<()> {
+    fn tick_carts_now(&mut self) {
         self.push_carts();
         // ServerLevel.tick: only entities in entity-ticking chunks tick.
         let ticking = self.entity_ticking_area();
@@ -1774,20 +1762,9 @@ impl Game<'_> {
         };
         let mut hint = 0;
         for &id in &ids {
-            let Some(mut i) = cart_at(&self.carts, id, hint) else {
+            let Some(i) = cart_at(&self.carts, id, hint) else {
                 continue;
             };
-            if self.advance_items_before_vehicle(
-                super::ordered_tick::Batch::Tridents,
-                id,
-                self.carts[i].join,
-            )? {
-                index.forget_carts();
-                let Some(slot) = cart_at(&self.carts, id, i) else {
-                    continue;
-                };
-                i = slot;
-            }
             hint = i + 1;
             let p = self.carts[i].position;
             let (bx, bz) = (
@@ -1848,7 +1825,7 @@ impl Game<'_> {
                 }
             }
         }
-        Ok(())
+        horizon_threads::work::clear_work();
     }
     /// `LavaFluid.entityInside` and cauldrons can each queue a hurt per
     /// block per pass. The cart's own tick adds another when immersed.
@@ -3166,7 +3143,7 @@ mod tnt_impact_tests {
         let mut last = false;
         for _ in 0..200 {
             game.world.game_time += 1;
-            game.tick_carts_now().unwrap();
+            game.tick_carts_now();
             game.tick_blocks().unwrap();
             let on = registry
                 .state(game.world.block(0, 65, 8))

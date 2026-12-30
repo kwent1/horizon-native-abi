@@ -28,6 +28,7 @@ path = "src/main.rs"
 test = false
 
 [features]
+experimental-native-c = ["horizon-mod-host/experimental-native-c"]
 # horizon-client/client-lib-default: one build of the game whether or not horizon-client-lib is also named.
 default = ["audio", "controllers", "horizon-extras", "horizon-client/client-lib-default"]
 audio = ["horizon-client/audio"]
