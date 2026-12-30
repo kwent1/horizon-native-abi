@@ -92,3 +92,60 @@ fn ignores_an_appended_call_but_checks_the_required_prefix() {
         assert_eq!(cb(&host.host, bytes, 1), PANIC);
     }
 }
+
+struct Frame;
+impl Hooks for Frame {
+    fn render_frame(&self, host: &dyn ClientHost, event: &mut RenderFrameEvent) -> Flow {
+        assert!(!event.cancelled);
+        match host.hud_mode() {
+            HudMode::NoHud => return Flow::Cancel,
+            HudMode::AllHidden => event.cancelled = true,
+            HudMode::AllVisible => {}
+        }
+        Flow::Continue
+    }
+}
+
+#[test]
+fn frame_requires_its_own_record_and_descriptor() {
+    let manifest = manifest_id(b"fixture");
+    let mut frame = record();
+    frame.hook = FRAME_HOOK;
+    let mut d = descriptor();
+    assert_eq!(
+        d.validate(&frame, manifest).unwrap_err(),
+        "descriptor Hooks::render_frame"
+    );
+    d.hook = FRAME_HOOK;
+    assert!(d.validate(&frame, manifest).is_ok());
+    assert!(d.validate(&record(), manifest).is_err());
+    d.callback = None;
+    assert_eq!(
+        d.validate(&frame, manifest).unwrap_err(),
+        "missing render_frame callback"
+    );
+    frame.hook.signature ^= 1;
+    assert_eq!(frame.check().unwrap_err(), "Hooks::render_frame contract");
+}
+
+#[test]
+fn frame_maps_flow_and_event_cancellation_without_crossing_rust_layouts() {
+    extern "C" fn hud(handle: u64) -> i32 {
+        handle as i32 - 1
+    }
+    let host = Host {
+        header: Header::for_type::<Host>(),
+        call: CALL,
+        read: Some(hud),
+    };
+    let invoke = |handle, item| {
+        // SAFETY: host and callback are valid for this synchronous invocation.
+        unsafe { dispatch(&host, size_of::<Host>() as u32, handle, &Frame, item) }
+    };
+    assert_eq!(invoke(1, FRAME_HOOK), 0);
+    assert_eq!(invoke(2, FRAME_HOOK), 1);
+    assert_eq!(invoke(3, FRAME_HOOK), 1);
+    let mut unknown = FRAME_HOOK;
+    unknown.id ^= 1;
+    assert_eq!(invoke(1, unknown), BAD_ABI);
+}

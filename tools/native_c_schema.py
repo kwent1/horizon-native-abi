@@ -21,18 +21,29 @@ def main():
         vocab = Path("crates/horizon-mod-vocab/src")
         for name in ("hooks/client_setup.rs", "hooks/render_frame.rs", "host/client_view.rs", "client/hud_mode.rs"):
             dest = path / vocab / name
-            dest.parent.mkdir(parents=True)
+            dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(root / vocab / name, dest)
 
-        def contract(case):
+        def contract(case, *flags):
             # Only metadata is staged. No binary is built or opened as a library.
             subprocess.run(["cargo", "run", "--offline", "--release", "--example", "stage",
-                            "--", "Cargo.toml", case], cwd=path, check=True)
+                            "--", "Cargo.toml", case, *flags], cwd=path, check=True)
             data = json.loads((path / case / "native-c.json").read_text())
             print(case, data)
             return data
 
         original = contract("initial")
+        frame = contract("frame", "--render-frame")
+        assert frame["hook"]["id"] != original["hook"]["id"]
+        assert frame["call"] == original["call"] and frame["core"] == original["core"]
+        render = path / vocab / "hooks/render_frame.rs"
+        hooks = render.read_text(encoding="utf-8")
+        render.write_text(hooks.replace('contract = "cancel"', 'contract = "changed"'), encoding="utf-8")
+        changed = contract("frame_changed", "--render-frame")
+        assert changed["hook"]["signature"] != frame["hook"]["signature"]
+        assert changed["hook"]["id"] == frame["hook"]["id"]
+        assert contract("setup_unchanged") == original
+        render.write_text(hooks, encoding="utf-8")
         host = path / vocab / "host/client_view.rs"
         methods = host.read_text(encoding="utf-8")
         start = "pub trait ClientViewClientHost {"
@@ -40,6 +51,7 @@ def main():
         host.write_text(methods.replace(start, start + "\n    fn another_read(&self) -> bool;"),
                         encoding="utf-8")
         assert contract("unrelated") == original
+        assert contract("frame_unrelated", "--render-frame") == frame
         host.write_text(methods.replace("fn hud_mode(&self)", "fn hud_mode(&mut self)"), encoding="utf-8")
         changed = contract("receiver")
         assert changed["call"]["signature"] != original["call"]["signature"]
