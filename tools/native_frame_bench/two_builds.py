@@ -80,7 +80,7 @@ def check_trace(found):
     require(any(f.get(BATCH) == "011f000000" for f in frames), "no 31-entity batch")
 
 
-def session(base, series, name, game, package):
+def session(base, series, name, game, package, warns=None):
     folder = series / name
     scene(base, folder / "game", source=base / "herd/game")
     dll = package / "mod.dll"
@@ -96,12 +96,42 @@ def session(base, series, name, game, package):
     faults = [fault for fault in FAULTS if fault in log]
     require(not faults, f"client fault: {faults}")
     require("generated-native id=bridge_probe" in log, "the package did not load")
+    result["older"] = older(log)
+    require(result["older"] == warns, f"expected a warning about {warns}, got {result['older']}")
     found, result["host_indices"] = callbacks(log)
     check_trace(found)
     result["dll_sha256_after"] = sha(dll)
     require(result["dll_sha256_after"] == result["dll_sha256_before"], "the DLL changed")
     result["callbacks"] = sorted({json.dumps(callback) for callback in found})
     return result
+
+
+def older(log):
+    """The calls the game says changed since the mod was built, or None."""
+    match = re.search(r"native module \S+ was built against an earlier mod API\..*since: (.*)", log)
+    return match and match[1].strip()
+
+
+def stop(base, series, name, game, package, changed):
+    """The game loads a mod that makes a call it changed, stops the mod there and plays on."""
+    folder = series / name
+    scene(base, folder / "game", source=base / "herd/game")
+    result = dict(case=name)
+
+    def commands(call, _status):
+        call(PATH)
+        result["playing"] = call("screen")["screen"]
+        call(f"screenshot {(folder / 'after-stop.png').as_posix()}")
+
+    env = {"HORIZON_EXPERIMENTAL_NATIVE_C": str(package)}
+    play(base, game / "horizon-client.exe", folder, env, commands)
+    log = (folder / "client.log").read_text(encoding="utf-8", errors="replace")
+    stops = re.findall(r"native module \S+ stopped: (.*)", log)
+    require(older(log) == changed, f"{name}: no warning about {changed}")
+    require(len(stops) == 1 and f"`{changed}`" in stops[0], f"{name}: {stops}")
+    require("panicked at" not in log, f"{name}: a panic")
+    require(result["playing"] == "playing", f"{name}: {result['playing']}")
+    return result | dict(stopped=stops[0].strip())
 
 
 def refusal(base, series, name, game, package, reason):
@@ -138,14 +168,13 @@ def main():
     parser.add_argument("game_a", type=Path)
     parser.add_argument("game_b", type=Path)
     parser.add_argument("--series", default="two-builds")
-    parser.add_argument(
-        "--incompatible",
-        nargs=2,
-        action="append",
-        default=[],
-        metavar=("PACKAGE", "REASON"),
-        help="another package both games must refuse, with a part of the reason",
-    )
+    for name, what in (
+        ("--unused", "a package with a changed call it never makes: both games must run it"),
+        ("--used", "a package with a changed call it makes: both games must stop it and play on"),
+    ):
+        parser.add_argument(
+            name, nargs=2, action="append", default=[], metavar=("PACKAGE", "CALL"), help=what
+        )
     args = parser.parse_args()
     base = args.root.resolve()
     package = args.package.resolve()
@@ -162,13 +191,17 @@ def main():
         ("digest", altered(series, package, "digest", sha256="0" * 64), "SHA-256 mismatch"),
         ("target", altered(series, package, "target", target="aarch64-pc-windows-msvc"), "target"),
     ]
-    cases += [(Path(p).name, Path(p).resolve(), reason) for p, reason in args.incompatible]
     refusals = [
         refusal(base, series, f"{game_name}-{name}", game, bad, reason)
         for game_name, game in games.items()
         for name, bad, reason in cases
     ]
-    report = dict(runs=runs, refusals=refusals)
+    each = [(f"{name}-{Path(p).name}", game, Path(p).resolve(), call, check)
+            for name, game in games.items()
+            for check, given in ((session, args.unused), (stop, args.used))
+            for p, call in given]
+    changed = [check(base, series, name, game, bad, call) for name, game, bad, call, check in each]
+    report = dict(runs=runs, refusals=refusals, changed=changed)
     (series / "report.json").write_text(json.dumps(report, indent=2) + "\n")
     print(json.dumps(report, indent=2))
 

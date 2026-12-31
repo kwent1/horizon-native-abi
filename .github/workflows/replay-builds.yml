@@ -1,6 +1,7 @@
 name: replay builds
 # Builds what tools/native_frame_bench/two_builds.py replays on a Windows PC: two games whose mod API differs by one
-# unrelated method, the mods they must run (a probe and kwent1/rustmotes), and two mods that both must refuse.
+# unrelated method, the mods they must run (a probe, kwent1/rustmotes and three mods for one game), and two mods built
+# against another API.
 # It holds no secrets and publishes only run artifacts.
 on:
   push:
@@ -87,6 +88,35 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: guest-${{ matrix.kind }}
+          path: out
+          if-no-files-found: error
+          retention-days: 14
+  several:
+    name: several .hmod
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUST_VERSION" --profile minimal --no-self-update && rustup default "$RUST_VERSION" && rustc -vV
+      - name: Compile and pack the three mods
+        run: |
+          cargo build --release --locked -p horizon-mod-native-bridge --features guest \
+            --example several_a --example several_b --example several_c
+          cargo build --locked -p cargo-horizon-mod
+          root="$(pwd -W)"
+          for name in several_a several_b several_c; do
+            mkdir -p "pack/$name" out
+            cp "crates/horizon-mod-native-bridge/examples/shared/$name.toml" "pack/$name/horizon-mod.toml"
+            (cd "pack/$name" && "$root/target/debug/cargo-horizon-mod.exe" horizon-mod pack-abi \
+              "x86_64-pc-windows-msvc=$root/target/release/examples/$name.dll")
+            cp "pack/$name/target/horizon-mod/$name.hmod" out/
+          done
+          sha256sum out/*
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: several-hmod
           path: out
           if-no-files-found: error
           retention-days: 14

@@ -5,7 +5,7 @@ player's game opens it without Rust, Cargo or a build. The libraries speak the
 [generated native bridge](../crates/horizon-mod-native-bridge/README.md), so one package works on every game build
 the bridge is compatible with.
 
-Only a game built with `--features generated-native` opens these packages, and only the one it is told to open. The
+Only a game built with `--features generated-native` opens these packages, and only those it is told to open. The
 launcher, the mod registry and ordinary games refuse them (see [Who opens it](#who-opens-it)).
 
 ## What is in the file
@@ -105,7 +105,7 @@ A Linux library needs at least the glibc of the computer it was compiled on, so 
 
 ### macOS (experimental)
 
-macOS packages use the same format and loader, but no Mac has run one yet. Please report what happens on yours, with
+macOS packages use the same format and loader. GitHub's Macs load a test package, but no full game on a Mac has run one yet. Please report what happens on yours, with
 the game's log.
 
 - Apple Silicon and Intel are two platforms, `aarch64-apple-darwin` and `x86_64-apple-darwin`. Compile the library once
@@ -151,8 +151,32 @@ At startup the game:
 4. loads it, then compares the bridge revision, the manifest identity and the signatures of the calls;
 5. adds the mod, with its content read from the `.hmod`.
 
-A failure in any step stops the start with the reason. The cache may be deleted while the game is closed. Old versions
+A package that fails in any step is left out, with the reason in the console and on the Mods page, and the game starts
+without it. A path that is wrong stops the start. The cache may be deleted while the game is closed. Old versions
 of a mod's library stay in it until then.
+
+### Several mods
+
+Separate the paths as in `PATH`: `;` on Windows, `:` elsewhere.
+
+```sh
+HORIZON_EXPERIMENTAL_NATIVE_C=/mods/first.hmod:/mods/second.hmod target/release/horizon-client ...
+```
+
+- **Order.** An event goes to the listener with the highest `priority` first. Equal ones follow the mods' dependencies,
+  then the order of the paths. Each listener gets the event as the one before left it.
+- **Cancelling.** A cancelled event skips the listeners after it, except those marked `receive_cancelled`, which can
+  bring it back. This is the order of every Horizon mod: native, WebAssembly and packaged mods share one list.
+- **What a mod sees.** `mods()` names every mod of the game in that order, from registration on.
+- **A mod that can't load** is left out. So is a mod that needs it, by its manifest's dependencies. The same id twice
+  keeps the first. A file that isn't a readable package is named in the console only, since it has no id for the Mods page.
+- **A mod that fails later**, by a panic or a wrong answer, is stopped until the game restarts, and the Mods page says so.
+  The event it failed in goes on as if it hadn't heard it. What it did before stays, such as a changed setting, and what
+  it registered answers with the default. The other mods go on.
+- **Switching a mod off and on** on the Mods page works as for any native mod. Its library stays loaded: replacing a
+  library takes a restart.
+- **Mods don't call each other.** Each library has its own copy of the SDK and its own memory. They meet in the game's
+  events, registries and capabilities.
 
 ### Messages
 
@@ -163,10 +187,18 @@ of a mod's library stay in it until then.
 | `horizon-mod.toml changed after the package was made` | Compile and pack again with the new manifest |
 | `the library for ... is not a ... library` | The author gave the file under the wrong platform |
 | `the library for ... has no code signature` | The author has to sign it ([macOS](#macos-experimental)) and pack again |
+| `the mod is newer than this game (ABI revision ...)` | Update the game |
+| `the native transport changed since the mod was built`, `the mod is too old for this game` | Compile the mod again with this game's SDK |
 | `the mod is made for native bridge N; this Horizon has 1` | The mod and the game are of different bridge revisions: update the older one |
-| `native bridge descriptor mismatch` | The library was compiled with another manifest or an incompatible SDK: compile it again |
-| `changed native signature: ...`, `missing native call: ...` | This game's API changed incompatibly: compile the mod against its SDK |
+| `native bridge descriptor mismatch: ...` | The library was compiled with another manifest, or for another platform or bridge: compile it again |
+| `this game changed or removed ... since the mod was built` | The mod uses a call that is different now: compile it against this game's SDK |
 | `the native bridge runs side = "client" mods only` | Server and two-sided mods need the pinned native route or WebAssembly |
+
+### Older mods
+
+A newer game loads a library compiled against an earlier version of the mod API, without compiling it again. It works
+as long as the calls the mod uses are the same. If some of the API's calls changed or are gone, the game's log names them
+when the mod loads. The mod runs, and is stopped only if it makes one of them. A mod newer than the game is refused.
 
 ## Who opens it
 
@@ -200,9 +232,9 @@ There is no silent fallback. The game doesn't try another package or build the s
 
 ## Limits
 
-- One package at a time, through the environment variable. The launcher doesn't install or update these mods yet.
+- Packages come through the environment variable only. The launcher doesn't install or update these mods yet.
 - Client mods only.
-- macOS is experimental until it has run on a real Mac.
+- macOS is experimental until a full game there has run a package.
 - The older test folder with `native-bridge.json` still works on Windows and is unchanged.
 
 ## Working on the format
@@ -220,7 +252,8 @@ python tools/test_native_bridge.py
 python tools/native_abi_package.py
 ```
 
-The last one compiles a small mod to a real library, packs it, loads the `.hmod` with the game's loader and calls a hook.
+The last one compiles four small mods to real libraries, packs them and loads the `.hmod` files with the game's loader. It
+runs one alone, then three together, and lets one of the three fail.
 
 A change that an older game can't read needs a new `version` in `abi.json` or a new `bridge`. Both are checked before any
 library is unpacked. Adding a platform needs neither: older games look only for their own.

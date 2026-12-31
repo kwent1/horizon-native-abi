@@ -32,7 +32,7 @@ permission. The loader does not compile or execute bundled source.
 
 Build `horizon-game` with `--features generated-native`. Set
 `HORIZON_EXPERIMENTAL_NATIVE_C` to the absolute package directory, or to a
-`.hmod`, for that process. Without that variable no experimental module loads. A directory with
+`.hmod`, for that process. Separate several paths as in `PATH`. Without that variable no experimental module loads. A directory with
 both native record types is rejected. The ordinary native build-ID, compiler,
 and integrity checks stay in their original path.
 
@@ -46,15 +46,22 @@ and integrity checks stay in their original path.
   cross-image services.
 * The host verifies the target, DLL digest and PE image, then pins the library.
   The native entry `horizon_native_bridge_v1` fills a versioned C descriptor.
-  Its fixed-width fields cover the target, protocol revision, core and
-  prepared layouts, and the exact manifest identity. SHA-256 detects file
+  Its fixed-width fields cover the target, protocol revision, core
+  layout, and the exact manifest identity. SHA-256 detects file
   changes when compared to a trusted record. A local record supplies no proof
   of authorship. DLL constructors already run during loading.
 * The game resolves imports by name, direction and layout at attachment.
   New methods may shift host indices without changing a guest's imports.
-  The prototype links the full guest catalog, so removing or changing even an
-  unused guest declaration can require a rebuild. Export IDs come from the
-  catalog. A subscribed hook must exist on both sides.
+  Export IDs come from the catalog. A subscribed hook must exist on both sides.
+* A mod compiled against an earlier API keeps working. The descriptor names its
+  wire revision, and the game reads and writes values as that revision had them.
+  A mod newer than the game is refused. Every mod carries its whole SDK's calls,
+  so the game doesn't refuse one for a call that changed or is gone: it logs
+  those names when the mod loads, and stops the mod with the name if it makes
+  that call. A mod that answers a hook that changed is refused when it loads, or
+  stopped when it registers the handler. The layouts of a prepared hook
+  (`ItemPart::can_equip`) count only for mods with that hook. The core layout,
+  which all calls share, still has to match.
 * A synchronous call lends a pointer plus a bounded byte count. Responses
   remain readable until the next call in the same direction on that thread.
   Each side retains its own buffers and owns its Rust values, allocators,
@@ -72,16 +79,40 @@ and integrity checks stay in their original path.
   `capabilities = ["clipboard"]`, or `clipboard = true` under `[abi]` in a `.hmod`. Without it a read answers `None`, a write
   `false`, and the first attempt is logged. The game's own rule stays: the
   clipboard is there only while a key, mouse or typed-text event is handled.
-* Only one client package is admitted by the experimental loader. Handler
+* Several client packages run in one game
+  ([how](../../docs/native-abi-package.md#several-mods)). Each module has its
+  own tables of handlers and of the game's objects, and a call from one can
+  reach another in the middle of it. Handler
   callbacks stay on the thread that gave them, unless their trait is `Send` and
   `Sync`: those run and drop on any thread. A handler the game asks while it
-  serves its module's own call nests, up to 16 deep.
-  What the game gives a mod to keep, as a socket or a cache, is called inside a
+  serves its module's own call nests, up to 16 deep over all modules. Beyond
+  that the module with the most calls in progress is stopped, not one it reached.
+* A module that panics, refuses a call or answers wrongly is stopped: it is
+  called no more, and the game takes back what the module held once none of its
+  calls runs on that thread. An event it was hearing goes on to the next
+  listener as it was before.
+* What the game gives a mod to keep, as a socket or a cache, is called inside a
   hook on the thread it was given on; elsewhere the call panics in the mod. It
   can be dropped anywhere: the game hears at that thread's next call. Registration, persistence, live reload, server operation, handler
   lifecycles across threads, large mod packs, and all individual methods need
   more testing before treating this path as a replacement for the existing
   loader. A generated signature alone makes no runtime guarantee.
+
+## Change the API without breaking compiled mods
+
+* A new method or hook needs nothing.
+* A new field or enum case takes `#[wire(since = N, absent = ...)]` with the next
+  `wire::REVISION`. A mod that doesn't know a case isn't called with it, and gets
+  lists without it.
+* Any other change to a method breaks the mods that use it, and only those.
+* A change to the shared codecs changes the core layout and refuses every mod.
+  If the bytes stayed the same, add the old hash to `SAME_TRANSPORT` in
+  `src/host/link.rs`.
+
+`python tools/native_older_mods.py` checks this with real libraries. It loads
+mods compiled from earlier commits in this checkout's host, and this checkout's
+mod in the host of a changed next game. Add a commit to `KEPT` in it with each
+new revision.
 
 ## Reproduce the comparison
 

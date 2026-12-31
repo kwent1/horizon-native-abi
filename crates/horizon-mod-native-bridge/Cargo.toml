@@ -44,6 +44,21 @@ crate-type = ["cdylib"]
 required-features = ["guest"]
 
 [[example]]
+name = "several_a"
+crate-type = ["cdylib"]
+required-features = ["guest"]
+
+[[example]]
+name = "several_b"
+crate-type = ["cdylib"]
+required-features = ["guest"]
+
+[[example]]
+name = "several_c"
+crate-type = ["cdylib"]
+required-features = ["guest"]
+
+[[example]]
 name = "pinned_probe"
 crate-type = ["dylib"]
 required-features = ["guest"]
