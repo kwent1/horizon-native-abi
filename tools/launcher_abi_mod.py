@@ -51,8 +51,9 @@ def isolated(scratch: Path) -> dict[str, str]:
 
 def build(out: Path) -> None:
     out.mkdir(parents=True, exist_ok=True)
+    audit = ("--example", "abi_imports") if EXE else ()
     launcher = cargo("--locked", "--manifest-path", "launcher/Cargo.toml",
-                     "--bin", "horizon-launcher", "--example", "start_instance")
+                     "--bin", "horizon-launcher", "--example", "start_instance", *audit)
     game = cargo("--locked", "-p", "horizon-mod-host", "--no-default-features",
                  "--features", "generated-native", "--example", "abi_game")
     for made, name in ((launcher, "horizon-launcher"), (launcher, "start_instance"),
@@ -86,7 +87,14 @@ mod_api = {{ package = "horizon-mod-api", path = {json.dumps((ROOT / "crates/hor
             subprocess.run([str(out / ("horizon-launcher" + EXE)), "native-pack", str(manifest),
                             "--output", str(mod), "--without-source", "--trust-native-code"],
                            env=env, check=True)
-            shutil.move(mod / f"{mod_id}.hmod", out / f"{name}.hmod")
+            packaged = out / f"{name}.hmod"
+            shutil.move(mod / f"{mod_id}.hmod", packaged)
+            if EXE:
+                # Inspect the actual author-built DLL, including ordinal-only
+                # imports, before the package goes to the compiler-free job.
+                # This is read-only evidence, not another DLL search location.
+                inspector = one(launcher["abi_imports"], "abi_imports" + EXE)
+                subprocess.run([inspector, str(packaged)], env=env, check=True)
 
 
 def check(built: Path) -> None:
