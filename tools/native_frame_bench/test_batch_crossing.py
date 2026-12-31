@@ -81,6 +81,7 @@ class Audit(unittest.TestCase):
                 self.assertIn(str(pinned), args)
                 self.assertIn("-Copt-level=0", args)
                 self.assertIn("-Zthreads=1", args)
+                self.assertIn("--crate-type=cdylib", args)
                 pinned.write_bytes(b"control")
 
             with patch.object(bench.subprocess, "run", side_effect=fake_rustc), patch.object(
@@ -98,6 +99,31 @@ class Audit(unittest.TestCase):
             with patch.object(bench.subprocess, "run", side_effect=changed_sdk):
                 with self.assertRaisesRegex(ValueError, "artifact changed"):
                     bench.build_pinned(events, pinned, smoke=True)
+
+    def test_untimed_export_limit_does_not_change_optimized_rust_control(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sdk, host, pinned = root / "libmod_api-123.rlib", root / "batch_crossing", root / "pinned.so"
+            sdk.write_bytes(b"SDK")
+            host.write_bytes(b"host")
+            events = root / "events.jsonl"
+            events.write_text("\n".join(map(json.dumps, [
+                dict(reason="compiler-artifact", target=dict(name="mod_api"), filenames=[str(sdk)]),
+                dict(reason="compiler-artifact", target=dict(name="batch_crossing"),
+                     filenames=[str(host)], executable=str(host))
+            ])), encoding="utf-8")
+
+            def fake_rustc(command, **_):
+                args = Path(command[1][1:]).read_text(encoding="utf-8").splitlines()
+                self.assertIn("--crate-type=dylib", args)
+                self.assertNotIn("--crate-type=cdylib", args)
+                for flag in ("-Copt-level=3", "-Clto=thin", "-Ccodegen-units=1", "-Zdylib-lto"):
+                    self.assertIn(flag, args)
+                pinned.write_bytes(b"optimized control")
+
+            with patch.object(bench.subprocess, "run", side_effect=fake_rustc), patch.object(
+                    bench.subprocess, "check_output", return_value="rustc fixture version\n"):
+                bench.build_pinned(events, pinned)
 
     def test_paired_bootstrap(self):
         self.assertEqual(bench.bootstrap([12] * 32), (12, 12, 12))

@@ -43,13 +43,17 @@ def build_pinned(events, output, smoke=False, target=None):
     src = ROOT / "crates/horizon-mod-native-bridge/examples/batch_crossing_pinned.rs"
     output = output.resolve()
     output.parent.mkdir(exist_ok=True, parents=True)
-    args = ["--edition=2024", "--crate-type=dylib", "-Zthreads=1", "-Cprefer-dynamic=no"]
+    args = ["--edition=2024", "-Zthreads=1", "-Cprefer-dynamic=no"]
     if target is not None:
         args += ["--target=" + target]
     if smoke:
-        args += ["-Copt-level=0", "-Cdebuginfo=0"]
+        # The smoke is untimed and only looks up four named entrypoints.
+        # Exporting the transitive SDK from a Rust dylib can overflow MSVC's
+        # import-library limit. Keep the exact Rust ABI and SDK, limit exports.
+        args += ["--crate-type=cdylib", "-Copt-level=0", "-Cdebuginfo=0"]
     else:
-        args += ["-Copt-level=3", "-Clto=thin", "-Ccodegen-units=1", "-Zdylib-lto"]
+        args += ["--crate-type=dylib", "-Copt-level=3", "-Clto=thin",
+                 "-Ccodegen-units=1", "-Zdylib-lto"]
     args += ["--extern", "mod_api=" + str(sdk)]
     args += ["-Ldependency=" + directory for directory in dirs]
     args += [str(src), "-o", str(output)]

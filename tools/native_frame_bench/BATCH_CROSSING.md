@@ -66,6 +66,12 @@ you do not trust.
 For a low-resource correctness smoke, use a new study directory and pass
 `--smoke` to `prepare`; `run` selects the smoke mode from its receipt.
 The analyzer validates the smoke's 64 CSV rows and refuses to report speedups.
+Only the untimed smoke uses an export-limited Rust `cdylib` control: the
+four named entrypoints still use the same exact SDK and Rust ABI, without
+exporting the SDK's thousands of unrelated symbols (which can exceed MSVC's
+import-library limit). The optimized timing control remains the original
+thin-LTO Rust `dylib`. Optimized Windows builds/timings still need native
+Windows evidence; an untimed smoke is not evidence that they work or are fast.
 Debug host builds and debug-assertion probe images refuse timing mode. The fixture uses 16 positive and 16
 corrupted-answer checks in both modes. On Linux a larger stack may be necessary
 for unoptimized generated dispatch (`ulimit -s 65536` before running); on
