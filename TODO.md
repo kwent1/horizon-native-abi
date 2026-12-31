@@ -2,7 +2,7 @@
 
 **Goal** — A mod author writes ordinary Rust against `mod_api` and compiles once per supported platform. Players can run the same binary on compatible Horizon builds without installing Rust or Cargo. Preserve behavior and aim to match or beat the current native Rust dylib on equivalent workloads.
 
-**Next task** — Run one unchanged **generated** DLL on two compatible full Horizon game builds. Start with the steps below. Keep `generated-native` opt-in while this work is in progress.
+**Next task** — Record the evidence of the two-game-build replay, then repeat it on builds of `main`. Keep `generated-native` opt-in while this work is in progress.
 
 [Build guide](crates/horizon-mod-native-bridge/README.md) · [Baseline results](prototype/results.md) · [Method inventory](prototype/coverage.tsv) · [Replay evidence](prototype/replay.csv) · [Repository rules](AGENTS.md)
 
@@ -46,12 +46,12 @@ The generated path was slower in all three fixtures. The catalog measures emitte
 
 Use [coverage.tsv](prototype/coverage.tsv) as the work queue. Start with the [guest generator](crates/horizon-mod-api-gen/src/wire/calls.rs), [host generator](crates/horizon-mod-api-gen/src/wire/host.rs) and [bridge tests](crates/horizon-mod-native-bridge/src/host/tests.rs). Fix the shared cause for each group. Regenerate the inventory and explain every status change.
 
-- [ ] **4 partial methods** — Test calling a held handler in the reverse direction. Cover `EntityRenderStateModifier::modify` and the three `ClientItemExtensions` armor methods. Verify mutations, return values, owner-thread checks and stale handles.
-- [ ] **7 unsupported methods** — Handle the six path-related signatures and `ServerHost::enchantment_level_for`. Test ownership, platform path round trips and invalid inputs.
-- [ ] **24 excluded methods** — Group the 13 registrar methods, 3 client requests, 7 hooks and 1 block-entity callback by shared type or lifetime requirements. Implement and test each group.
-- [ ] **2 denied methods** — Resolve clipboard reads and writes through an explicit permission decision. Test the denied path. Keep restrictions in force unless approved.
+- [ ] **4 partial methods** — Test calling a held handler in the reverse direction. Cover `EntityRenderStateModifier::modify` and the three `ClientItemExtensions` armor methods. Verify mutations, return values, owner-thread checks and stale handles. *Bindings are on main. Left: their tests.*
+- [ ] **7 unsupported methods** — Handle the six path-related signatures and `ServerHost::enchantment_level_for`. Test ownership, platform path round trips and invalid inputs. *Bindings are on main, and [native_calls_tests.rs](crates/horizon-mod-native-bridge/src/host/native_calls_tests.rs) covers paths and `enchantment_level_for`. Left: invalid inputs, and path round trips for each of the six.*
+- [ ] **24 excluded methods** — Group the 13 registrar methods, 3 client requests, 7 hooks and 1 block-entity callback by shared type or lifetime requirements. Implement and test each group. *All are bound, and the main shapes are tested. Left: a test for the groups that are only generated and compiled.*
+- [ ] **2 denied methods** — Resolve clipboard reads and writes through an explicit permission decision. Test the denied path. Keep restrictions in force unless approved. *Off unless the mod's manifest asks, and the refusal is tested. Left: showing the player that a mod asks.*
 - [x] Audit the entire public Rust API against the catalog. Identify missing callable methods, local helpers and intentionally pinned internals. Flag new unclassified declarations in checks.
-- [ ] Support registration, persistence, resource ownership, handler teardown, thread transitions and nested dispatch. Test failures and cleanup during reload and shutdown.
+- [ ] Support registration, persistence, resource ownership, handler teardown, thread transitions and nested dispatch. Test failures and cleanup during reload and shutdown. *Nested calls and handlers on any thread are on main with tests. Left: persistence, reload and shutdown.*
 
 ## Phase 3 — Reach native performance
 
@@ -64,7 +64,7 @@ Use [coverage.tsv](prototype/coverage.tsv) as the work queue. Start with the [gu
 
 ## Phase 4 — Prove compatibility
 
-- [ ] **First priority** — Complete the two-game-build replay in [Start here](#start-here) and link its evidence.
+- [ ] **First priority** — Complete the two-game-build replay in [Start here](#start-here) and link its evidence. *The replay and the refusal cases passed on Windows on 31 December, on builds from before pull request 6. Left: the recorded evidence, and the same run on builds of `main`.*
 - [ ] Generate differential fixtures for every supported API shape. Extend the [current fixture](crates/horizon-mod-native-bridge/examples/shared/conformance.rs) to compare return values, side effects, order, errors, mutation, cancellation and cleanup.
 - [ ] Test Dreams Menu's Horizon port with its original Rust source. Record the exact version, APIs used, missing capabilities and behavioral comparison. Respect its ARR license and keep third-party source and binaries out of this repo unless permitted.
 - [ ] Test complex client and server mods, including registration, rendering, persistence, networking and lifecycle hooks.
@@ -74,10 +74,10 @@ Use [coverage.tsv](prototype/coverage.tsv) as the work queue. Start with the [gu
 ## Phase 5 — Distribution
 
 - [ ] Integrate automatic native ABI generation and compilation into Horizon's SDK. Keep the existing Rust modding API and remove manual wrapper steps for authors.
-- [ ] Support precompiled `.hmod` packages with per-platform binaries, manifest identity, integrity checks and clear compatibility errors. The [format and game loader](docs/native-abi-package.md) exist. A full game run on Windows and macOS is open.
-- [ ] Preserve optional viewable source and author license files, including ARR packages. Never compile bundled source on a player's machine.
+- [x] Support precompiled `.hmod` packages with per-platform binaries, manifest identity, integrity checks and clear compatibility errors. See the [format and game loader](docs/native-abi-package.md), its [tests](crates/horizon-mod-package/src/abi/tests.rs) and the [run on Windows, Linux and macOS](https://github.com/kwent1/horizon-native-abi/pull/6/checks).
+- [x] Preserve optional viewable source and author license files, including ARR packages. Never compile bundled source on a player's machine. See [licences and source](docs/native-abi-package.md#licences-and-source).
 - [ ] Integrate automatic package selection and loading into the launcher. Test installation, upgrades and rollback on a clean machine without Rust or Cargo.
-- [ ] Build and test Windows, Linux and macOS targets independently. Verify platform-specific loader checks and reject wrong-platform artifacts.
+- [ ] Build and test Windows, Linux and macOS targets independently. Verify platform-specific loader checks and reject wrong-platform artifacts. *[abi.yml](.github/workflows/abi.yml) does this for the loader on Windows x64, Linux x64 and both kinds of Mac. Left: a full game with a mod on macOS, and Windows and Linux on ARM64.*
 - [ ] Preserve WASM, builtins, exact-build Rust dylibs and advanced native mods. Keep mixins and direct Rust internals on the pinned route unless a stable public contract exists.
 
 ## Phase 6 — Production readiness
