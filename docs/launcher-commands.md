@@ -177,6 +177,7 @@ Native mods (docs/modding/src/how-to/native-mods.md): compile flat Rust mod proj
 - `--update`: Move to the newest installed release or Nightly instead of the Horizon the instance plays (rebuilds the mods for that pinned SDK)
 - `--trust-native-code`: Approve this group of sources and resolved dependencies until they change. Revoke in Settings > Storage
 - `--profile` (optimized): Native mods use the pinned SDK's optimized compilation settings. The game is never rebuilt by a mod build
+- `--prebuilt-only`: Install only matching prebuilt native mod libraries; never compile mod source
 - `--back-up-worlds`: When a mod this build can't use was saved into the instance's worlds, back those worlds up (into the game folder's backups/) and build without it. Without this the build stops and names the worlds, leaving the instance as it is
 - `--timings`: Write Cargo's HTML build timing report and print its retained path (registry builds)
 - `--verbose`: Stream filtered compiler and Cargo diagnostics live to stderr
