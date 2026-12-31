@@ -5,6 +5,7 @@ mod append;
 mod borrowed;
 mod calls;
 mod codecs;
+mod conformance;
 mod host;
 mod names;
 mod native;

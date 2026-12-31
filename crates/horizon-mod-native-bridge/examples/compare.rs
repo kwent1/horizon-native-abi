@@ -5,6 +5,14 @@ mod allocations;
 mod conformance;
 #[path = "shared/probe.rs"]
 mod reference;
+#[path = "shared/tests/shape_exports.rs"]
+mod shape_exports;
+#[path = "shared/tests/shape_imports.rs"]
+mod shape_imports;
+#[path = "shared/tests/shape_parts.rs"]
+mod shape_parts;
+#[path = "shared/tests/shape_special.rs"]
+mod shape_special;
 use horizon_mod_native_bridge::Module;
 use mod_api::{
     prelude::{ClientViewClientHost, EntitiesHost},
@@ -153,6 +161,83 @@ fn load(path: &str, digest: &str) -> &'static libloading::Library {
     Box::leak(Box::new(library))
 }
 
+fn compare_shapes(args: &[String]) {
+    use horizon_mod_native_bridge::conformance::{conformance_shapes, missing_conformance_shapes};
+    struct Print;
+    impl log::Log for Print {
+        fn enabled(&self, _: &log::Metadata<'_>) -> bool {
+            true
+        }
+        fn log(&self, record: &log::Record<'_>) {
+            eprintln!("{}", record.args());
+        }
+        fn flush(&self) {}
+    }
+    log::set_logger(&Print).unwrap();
+    log::set_max_level(log::LevelFilter::Warn);
+    assert_eq!(
+        args.len(),
+        4,
+        "ABI fixture, SHA256, exact Rust fixture, SHA256"
+    );
+    let library = load(&args[0], &args[1]);
+    let package = PackageInfo::new(
+        "shape_probe".into(),
+        "1.0.0".into(),
+        PackageKind::Code,
+        Side::Both,
+        vec!["shape_probe".into()],
+        vec![],
+    );
+    // SAFETY: both images are freshly built and digest-verified local probes.
+    let generated = unsafe {
+        Module::attach(
+            library,
+            include_bytes!("shared/tests/shape_manifest.toml"),
+            package.id(),
+        )
+    }
+    .unwrap();
+    generated.initialize(&[package]).unwrap();
+    mod_api::__private::resolve_items(["minecraft:stick"]).unwrap();
+
+    let pinned = load(&args[2], &args[3]);
+    let make_control = unsafe {
+        pinned
+            .get::<unsafe fn() -> Box<dyn Hooks>>(b"fixture_hooks\0")
+            .unwrap()
+    };
+    let control = unsafe { make_control() };
+    let mut exercised = shape_exports::compare(&*control, &generated);
+    eprintln!("hook exports passed");
+    exercised.extend(shape_exports::compare_append(
+        unsafe { make_control() },
+        &generated,
+    ));
+    eprintln!("append-only event dispatch passed");
+    exercised.extend(shape_imports::compare(&*control, &generated));
+    eprintln!("host and held imports passed");
+    exercised.extend(shape_parts::compare(control, &generated));
+    eprintln!("registered callbacks and resource ownership passed");
+    assert!(!generated.is_stopped());
+    let claims = exercised.len();
+    let coverage = exercised
+        .iter()
+        .map(|&(_, label)| label)
+        .collect::<std::collections::BTreeSet<_>>()
+        .len();
+    let missing = missing_conformance_shapes(exercised).unwrap();
+    assert!(
+        missing.is_empty(),
+        "untested native ABI shapes: {}",
+        missing.join(", ")
+    );
+    println!(
+        "native ABI and pinned Rust shape fixture traces passed: {coverage} shape labels ({claims} explicit claims, catalog of {} reachable directional methods)",
+        conformance_shapes().len()
+    );
+}
+
 fn main() {
     mod_api::__private::initialize().expect("install Horizon's phase and resource providers");
     let _world = mod_api::__private::PhaseOwner::scope(mod_api::__private::ModPhase::World);
@@ -161,6 +246,10 @@ fn main() {
         mod_api::__private::ModPhase::World
     );
     let args = std::env::args().skip(1).collect::<Vec<_>>();
+    if args.first().map(String::as_str) == Some("--shape-fixtures") {
+        compare_shapes(&args[1..]);
+        return;
+    }
     assert!(
         matches!(args.len(), 2 | 4),
         "generated DLL, SHA256 [, pinned DLL, SHA256]"

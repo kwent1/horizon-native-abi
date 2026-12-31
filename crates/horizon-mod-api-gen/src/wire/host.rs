@@ -1363,6 +1363,14 @@ impl Cx {
     }
     code.push_str(&prepared_impls);
     writeln!(code, "pub const UNSUPPORTED_EXPORTS: &[&str] = &{gaps:?};").unwrap();
+    if native {
+        code.push_str(&super::conformance::generate(
+            surface,
+            &import_gaps,
+            &gaps,
+            prepared_hooks,
+        ));
+    }
     // The API is qualified as crate in the shared signature writer, but lives in mod_api here.
     Ok(code
         .replace("crate ::", "mod_api ::")

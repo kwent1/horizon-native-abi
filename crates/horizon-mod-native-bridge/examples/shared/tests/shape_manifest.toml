@@ -1,0 +1,6 @@
+id = "shape_probe"
+name = "Native ABI shape conformance probe"
+version = "1.0.0"
+api = "0.2"
+side = "both"
+capabilities = ["clipboard"]

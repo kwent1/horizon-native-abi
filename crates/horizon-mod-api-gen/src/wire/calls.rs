@@ -662,7 +662,7 @@ fn uncached_import_body(
 
 /// The length of `ty`'s published bytes, where every value of it has the same and none is refused:
 /// a number, or an array of them.
-fn fixed_size(ty: &Ty) -> Option<usize> {
+pub(super) fn fixed_size(ty: &Ty) -> Option<usize> {
     match ty {
         Ty::Prim("bool" | "u8" | "i8") => Some(1),
         Ty::Prim("u16" | "i16") => Some(2),

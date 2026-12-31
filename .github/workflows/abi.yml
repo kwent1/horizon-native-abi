@@ -104,17 +104,19 @@ jobs:
       - name: Load a compiled mod and compare it with direct Rust
         run: |
           build=(--locked -p horizon-mod-native-bridge)
-          cargo build "${build[@]}" --features guest --example generated_probe
+          cargo build "${build[@]}" --features guest --example generated_probe --example shape_probe
           case "$RUNNER_OS" in
             # The unoptimized dispatch needs more than Windows' 1 MB main-thread stack.
-            Windows) probe=generated_probe.dll exe=.exe link=(-- -Clink-arg=/STACK:16777216) ;;
-            macOS) probe=libgenerated_probe.dylib exe= link=() ;;
-            *) probe=libgenerated_probe.so exe= link=() ;;
+            Windows) probe=generated_probe.dll shapes=shape_probe.dll pinned=pinned_shape_probe.dll exe=.exe link=(-- -Clink-arg=/STACK:16777216) ;;
+            macOS) probe=libgenerated_probe.dylib shapes=libshape_probe.dylib pinned=libpinned_shape_probe.dylib exe= link=() ;;
+            *) probe=libgenerated_probe.so shapes=libshape_probe.so pinned=libpinned_shape_probe.so exe= link=() ;;
           esac
           # Built after the mod and with other features, as a separate host would be.
-          cargo rustc "${build[@]}" --features host --example compare ${link[@]+"${link[@]}"}
+          cargo rustc "${build[@]}" --features host --example compare --message-format=json-render-diagnostics ${link[@]+"${link[@]}"} > shape-cargo-events.jsonl
           out=target/debug/examples
           python tools/native_frame_bench/replay_bridge.py --host "$out/compare$exe" --probe "$out/$probe"
+          python tools/native_frame_bench/build_bridge_control.py shape-cargo-events.jsonl "$out/$pinned" --shape-fixtures
+          python tools/native_frame_bench/replay_shape_fixtures.py --host "$out/compare$exe" --abi "$out/$shapes" --rust "$out/$pinned"
       # Compiled mods stay the same while the game changes: one of an earlier commit here, and one of this commit in
       # a next game with a new wire revision.
       - name: Load older compiled mods in a newer game

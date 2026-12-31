@@ -3135,6 +3135,7 @@ dependencies = [
  "horizon-core",
  "horizon-mod-api",
  "horizon-mod-api-gen",
+ "horizon-mod-runtime",
  "libloading",
  "log",
  "serde_json",

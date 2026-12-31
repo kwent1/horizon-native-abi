@@ -19,6 +19,8 @@ log = { version = "0.4", optional = true }
 libloading = { version = "0.8", optional = true }
 
 [dev-dependencies]
+horizon-mod-runtime = { path = "../horizon-mod-runtime" }
+mod_api = { package = "horizon-mod-api", path = "../horizon-mod-api", features = ["testing"] }
 sha2 = "0.10"
 
 [build-dependencies]
@@ -68,4 +70,14 @@ required-features = ["host"]
 [[example]]
 name = "shapes_probe"
 crate-type = ["cdylib"]
+required-features = ["guest"]
+
+[[example]]
+name = "shape_probe"
+crate-type = ["cdylib"]
+required-features = ["guest"]
+
+[[example]]
+name = "pinned_shape_probe"
+crate-type = ["dylib"]
 required-features = ["guest"]
