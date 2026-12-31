@@ -1,3 +1,7 @@
+> **Private native ABI prototype**  
+> Start with the [bridge guide](crates/horizon-mod-native-bridge/README.md), [Rust probe](crates/horizon-mod-native-bridge/examples/shared/probe.rs) and [method inventory](prototype/coverage.tsv). The experimental client loader is behind `generated-native`. The default native and WASM paths are still available.  
+> This private development snapshot starts at [horizon-rust/horizon 8df0710](https://github.com/horizon-rust/horizon/commit/8df07107417dc421e7f26d5c4461ecc5914e46b4). Keep credentials, game installations and generated binaries out of Git. Run experiments against isolated data directories.
+
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/media/readme/title-dark.png">
