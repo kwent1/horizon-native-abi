@@ -170,6 +170,10 @@ jobs:
         with:
           key: ${{ matrix.check }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      # Without it the reports have addresses for names, and the leaks kept on purpose can't be told apart.
+      - name: Put the runner's symbolizer on the path
+        if: matrix.check == 'address'
+        run: sudo ln -s "$(ls /usr/lib/llvm-*/bin/llvm-symbolizer | tail -1)" /usr/local/bin/llvm-symbolizer
       # Freed or foreign memory, and leaks, in both halves of the bridge.
       - name: Test the bridge with AddressSanitizer
         if: matrix.check == 'address'
