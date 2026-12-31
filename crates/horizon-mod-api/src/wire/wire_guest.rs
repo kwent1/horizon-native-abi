@@ -70,6 +70,35 @@ macro_rules! host_fixed {
     }};
 }
 
+/// `host_fixed!` for lent texts beside such values. A native module writes them on its stack when
+/// they are short.
+macro_rules! host_text {
+    ($name:literal, $id:expr, [$($arg:expr),*], $read:ident) => {{
+        #[cfg(all(not(target_arch = "wasm32"), feature = "native-guest"))]
+        let short = {
+            use $crate::wire::guest::{Short, ask_native_bytes};
+            let size = 0 $(+ Short::size(&$arg))*;
+            let mut args = [0u8; $crate::wire::guest::SHORT];
+            args.get_mut(..size).map(|args| {
+                let rest = &mut *args;
+                $(let rest = Short::write_short($arg, rest);)*
+                assert!(rest.is_empty());
+                ask_native_bytes($id, args, |answer| answer.$read())
+            })
+        };
+        #[cfg(any(target_arch = "wasm32", not(feature = "native-guest")))]
+        let short = None;
+        match short {
+            Some(answer) => answer,
+            None => {
+                let mut args = $crate::wire::guest::begin();
+                $(args.put_owned($arg);)*
+                host_read!($name, $id, args, $read)
+            }
+        }
+    }};
+}
+
 mod generated {
     #![allow(clippy::all, unused, dead_code, non_snake_case)]
     use crate::__private::game::{BackendMutRefOf, BackendRefOf, ClientBackendMutRefOf};
@@ -152,7 +181,11 @@ fn ask_native_bytes<R>(id: u32, args: &[u8], read: impl FnOnce(Answer<'_>) -> R)
 }
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "native-guest"))]
-use crate::native_calls::Fixed;
+use crate::native_calls::{Fixed, Short};
+
+/// The longest arguments `host_text!` writes on the stack.
+#[cfg(all(not(target_arch = "wasm32"), feature = "native-guest"))]
+const SHORT: usize = 128;
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "native-guest"))]
 static NATIVE: std::sync::OnceLock<NativeGuest> = std::sync::OnceLock::new();
@@ -1237,6 +1270,26 @@ fn release(ids: Vec<Id>) {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "native-guest")]
+    #[test]
+    fn lent_texts_are_sent_as_the_published_codec_writes_them() {
+        // Short, as long as the stack takes, one more, and long.
+        for len in [0, 5, SHORT - 9, SHORT - 8, 5000] {
+            let text = "\u{e9}".repeat(len / 2) + &"x".repeat(len % 2);
+            let mut published = Writer::new();
+            published.put(text.as_str());
+            published.put(&7i32);
+            let expected = published.into_bytes();
+            set_transport(Some(std::rc::Rc::new(move |id, bytes| {
+                assert_eq!((id, bytes), (3, &expected[..]));
+                9u8.to_le_bytes().to_vec()
+            })));
+            let answer: Result<u8, WireError> = host_text!("test", 3, [text.as_str(), 7i32], take);
+            assert_eq!(answer, Ok(9));
+        }
+        set_transport(None);
+    }
 
     #[test]
     fn answered_arrays_are_read_as_the_published_codec_reads_them() {

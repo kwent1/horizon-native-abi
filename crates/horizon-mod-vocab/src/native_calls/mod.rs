@@ -39,5 +39,5 @@ pub use brain::{
     BehaviorCalls, BehaviorCxCalls, GoalCalls, GoalCxCalls, RemoteBehaviorCx,
     RemoteBehaviorRegistrar, RemoteGoalCx,
 };
-pub use fixed::Fixed;
+pub use fixed::{Fixed, Short};
 pub use profiler::ProfilerCalls;

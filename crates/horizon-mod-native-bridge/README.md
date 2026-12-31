@@ -195,6 +195,11 @@ Core i7-13620H at pull request 13; the second pair isn't measured there yet.
 | `(&str) -> Option<String>` | 112 | 75 | 95 | 93 | 96 |
 | `(LevelRef, box) -> 64 ids` | 156 | 137 | 140 | 138 | 79 |
 
+Short texts are written on the module's stack since then. In a third session,
+which ran faster, that took the call answered with a `LevelRef` from 61 to 55 ns
+and the one answered with a `String` from 74 to 68 ns. The other calls stayed
+as they were.
+
 The empty hook now also takes the profiler's mark, which came with the missing
 calls. The same calls take 1 to 34 ns in a Rust build of the probe, and 1 to
 25 ns on Windows. There, writing the arguments and answer takes 3 to 69 ns,

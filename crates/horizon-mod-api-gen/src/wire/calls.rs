@@ -612,11 +612,21 @@ fn uncached_import_body(
             true => "0".to_owned(),
             false => sizes.join(" + "),
         });
+    // Lent texts, with or without fixed values beside them.
+    let texts = prefix.is_empty()
+        && m.params
+            .iter()
+            .all(|(_, ty)| *ty == Ty::Str(Str::Borrowed) || fixed_size(types, ty).is_some());
     let read = |method: &str| match &fixed {
         Some(size) => {
             let args = (0..m.params.len()).map(|i| format!("p{i}"));
             let args = args.collect::<Vec<_>>().join(", ");
             format!("host_fixed!({name:?}, {id}u32, {size}, [{args}], {method})")
+        }
+        None if texts => {
+            let args = (0..m.params.len()).map(|i| format!("p{i}"));
+            let args = args.collect::<Vec<_>>().join(", ");
+            format!("host_text!({name:?}, {id}u32, [{args}], {method})")
         }
         None => format!("host_read!({name:?}, {id}u32, w, {method})"),
     };
@@ -665,7 +675,7 @@ fn uncached_import_body(
             })
         )
     };
-    if fixed.is_some() {
+    if fixed.is_some() || texts {
         return format!("{sig} {{ {take} }}");
     }
     format!("{sig} {{ let mut w = {guest}::begin(); {prefix} {put} {take} }}")
