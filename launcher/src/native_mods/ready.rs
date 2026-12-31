@@ -1,7 +1,7 @@
 //! Mods that bring ready-made builds (`docs/ready-made-native-mods.md`): choosing the ones that
 //! can be installed as they are, without Rust or a compiler, and making them for a mod's author.
 use super::prebuilt::Patching;
-use super::{dependencies, library_record, prebuilt, Bundle};
+use super::{dependencies, library_record, prebuilt, ready_policy, ready_runtime, Bundle};
 use crate::i18n::{tr, trf};
 use crate::rust_toolchain;
 use horizon_platform::mod_package::prebuilt::{self as format, Build, Library, Role};
@@ -138,7 +138,7 @@ impl Candidate {
     }
 }
 
-/// Why a mod without source can't play with the others.
+/// Why a mod can't play with the others without an allowed compilation.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Unusable {
     pub id: String,
@@ -262,6 +262,75 @@ pub(super) fn choose(mods: Vec<Candidate>) -> Result<BTreeMap<String, Build>, Un
     }
 }
 
+/// Selects only images that can already play together. Unlike [`choose`], a refusal is
+/// returned immediately; a source-bearing mod is not treated as a compile candidate.
+pub(super) fn choose_prebuilt_only(
+    mods: Vec<Candidate>,
+    invalid: &HashMap<String, String>,
+) -> Result<BTreeMap<String, Build>, Unusable> {
+    let inputs: Vec<_> = mods
+        .iter()
+        .map(|candidate| ready_policy::Input {
+            id: &candidate.id,
+            source: candidate.source,
+            links: &candidate.links,
+            image: candidate.build.as_ref().map(|build| ready_policy::Image {
+                link: &build.link,
+                links: &build.links,
+                patches: &build.patches,
+            }),
+        })
+        .collect();
+    let key = horizon_platform::mod_build::api_gen::functions::key;
+    ready_policy::validate(&inputs, key).map_err(|refused| {
+        use ready_policy::Refused;
+        let (id, why) = match refused {
+            Refused::Missing { id } => {
+                let why = match invalid.get(id) {
+                    Some(why) => trf(
+                        "{mod} has no usable ready-made build: {why}. Ask its author for a matching package; --prebuilt-only will not compile it.",
+                        &[("mod", id), ("why", why)],
+                    ),
+                    None => trf(
+                        "{mod} has no ready-made build for this game version and platform. Its author has to make one; --prebuilt-only will not compile it.",
+                        &[("mod", id)],
+                    ),
+                };
+                (id, why)
+            }
+            Refused::Linked { id, dependency } => (
+                id,
+                trf(
+                    "{mod} was made with another build of {library}. Ask its author for a matching package; --prebuilt-only will not compile it.",
+                    &[("mod", id), ("library", dependency)],
+                ),
+            ),
+            Refused::Added { id, dependency } => (
+                id,
+                trf(
+                    "{mod} was not made with the installed optional dependency {library}. Ask its author for a matching package; --prebuilt-only will not compile it.",
+                    &[("mod", id), ("library", dependency)],
+                ),
+            ),
+            Refused::Body { id, other, function } => (
+                id,
+                trf(
+                    "{mod} and {other} both change the inside of the game's {function}. Disable one or ask for a compatible ready-made combination; --prebuilt-only will not compile them together.",
+                    &[("mod", id), ("other", other), ("function", function)],
+                ),
+            ),
+        };
+        Unusable {
+            id: id.to_owned(),
+            why,
+        }
+    })?;
+    Ok(mods
+        .into_iter()
+        .map(|candidate| (candidate.id, candidate.build.expect("validated ready set")))
+        .collect())
+}
+
 /// The game functions (keys) that the `ready` mods change, which what is compiled beside them
 /// lines up with.
 pub(super) fn functions(ready: &BTreeMap<String, Build>) -> BTreeSet<String> {
@@ -274,6 +343,73 @@ pub(super) fn functions(ready: &BTreeMap<String, Build>) -> BTreeSet<String> {
 /// The SHA-256 of the compiled game's own record, which names each of its libraries' digests.
 pub(super) fn sdk_digest(package: &prebuilt::Package) -> Result<String, String> {
     library_record::sha256(&package.runtime.join(prebuilt::IDENTITY))
+}
+
+/// Refuse links anywhere in the managed runtime path before reading the SDK
+/// identity, and require that the identity is an ordinary file in that directory.
+pub(super) fn check_sdk_runtime_path(game: &prebuilt::Package) -> Result<(), String> {
+    let build_dir = crate::backend::build_dir();
+    if !game.runtime.starts_with(build_dir.join("native")) {
+        return Err(tr(
+            "The prebuilt game's runtime is outside the native cache. Reinstall a correct SDK.",
+        )
+        .into());
+    }
+    // Validate the whole managed cache path, including the runtime directory itself,
+    // without following symlinks or junctions before checking its actual bytes.
+    crate::native_cache::checked_tree(&build_dir, &game.runtime).map_err(super::cache_error)?;
+    if crate::native_cache::checked(&game.runtime.join(prebuilt::IDENTITY), false)
+        .map_err(super::cache_error)?
+        .is_none()
+    {
+        return Err(tr("The prebuilt game has no runtime record. Reinstall a correct SDK.").into());
+    }
+    Ok(())
+}
+
+/// The strict route must not reuse stale bytes from an SDK extraction even when
+/// the record and the SDK's length stamp look unchanged.
+pub(super) fn check_sdk_runtime(
+    game: &prebuilt::Package,
+    sdk_digest: &str,
+    executable: &Path,
+    libraries: &[PathBuf],
+) -> Result<(), String> {
+    check_sdk_runtime_path(game)?;
+    ready_runtime::verify(
+        &game.runtime,
+        &game.runtime.join(prebuilt::IDENTITY),
+        sdk_digest,
+        std::iter::once(executable).chain(libraries.iter().map(PathBuf::as_path)),
+        crate::native_cache::linked,
+        library_record::sha256,
+    )
+    .map_err(|error| {
+        use ready_runtime::Error;
+        match error {
+            Error::Record(why) => trf(
+                "The prebuilt game record could not be checked: {why}. Reinstall a correct SDK.",
+                &[("why", &why)],
+            ),
+            Error::ChangedRecord => tr("The prebuilt game record changed during the ready-made build check. Reinstall a correct SDK.").to_owned(),
+            Error::UnsafePath(file) => trf(
+                "The prebuilt game lists an unsafe runtime image: {file}. Reinstall a correct SDK.",
+                &[("file", &file)],
+            ),
+            Error::Unlisted(file) => trf(
+                "The prebuilt game record doesn't list the SHA-256 of {file}. Reinstall a correct SDK.",
+                &[("file", &file)],
+            ),
+            Error::Read { file, why } => trf(
+                "The prebuilt game's {file} could not be checked: {why}. Reinstall a correct SDK.",
+                &[("file", &file), ("why", &why)],
+            ),
+            Error::Altered(file) => trf(
+                "The prebuilt game's {file} doesn't match its recorded SHA-256. Reinstall a correct SDK before trying --prebuilt-only.",
+                &[("file", &file)],
+            ),
+        }
+    })
 }
 
 /// The libraries of the `ready` mods (each with the folder it was unpacked into), in their order:

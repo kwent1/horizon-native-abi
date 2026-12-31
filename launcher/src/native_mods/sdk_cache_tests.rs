@@ -1792,6 +1792,28 @@ fn stamped_build_data_from_earlier_launcher_backfills_kept_archive() {
 }
 
 #[test]
+fn an_author_gets_the_api_source_of_a_signed_sdk() {
+    const SOURCE: &str = "api-source.tar.xz";
+    let fixture = Fixture::new();
+    let sdk = fixture.sdk(&[(SOURCE, SLICE)]).unwrap();
+    let published = fixture.scratch.path().join("base").join(tag(COMMIT));
+    // Other bytes than the signed index lists.
+    fs::write(published.join(SOURCE), b"other").unwrap();
+    api_source_of(&sdk, &fixture.base()).unwrap_err();
+    fs::write(published.join(SOURCE), SLICE).unwrap();
+    let source = api_source_of(&sdk, &fixture.base()).unwrap();
+    assert!(source.join("deps/a.rmeta").is_file());
+    // Kept: an author who is offline builds on.
+    fs::remove_file(published.join(SOURCE)).unwrap();
+    assert_eq!(api_source_of(&sdk, &fixture.base()).unwrap(), source);
+
+    let without = Fixture::new();
+    let sdk = without.sdk(&[]).unwrap();
+    let refused = api_source_of(&sdk, &without.base()).unwrap_err();
+    assert!(refused.to_string().contains(SOURCE), "{refused}");
+}
+
+#[test]
 fn stopping_a_mixin_check_leaves_no_fingerprints_or_archive() {
     let fixture = Fixture::new();
     let sdk = fixture.sdk_with_build_data(SLICE);

@@ -1,11 +1,12 @@
 """Compile the packaged probes, then load them from .hmod files with the game's own loader.
 
-Run from the repository: python tools/native_abi_package.py [--release]"""
+Run from the repository: python tools/native_abi_package.py [--release] [--wasm] [--game-target TRIPLE] [--keep FOLDER]"""
 import argparse
 import json
 import os
-import shutil
 from pathlib import Path
+import platform
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -110,7 +111,12 @@ def pinned(rows: list[dict], output: Path) -> Path:
     return executable
 
 
-def run_package_tests(libraries: dict[str, Path]) -> None:
+def in_game(game: list[str]) -> list[str]:
+    """The tests of the default host, compiled with the options `game` as well."""
+    return [DEFAULT_HOST[0], *game, *DEFAULT_HOST[1:]]
+
+
+def run_package_tests(libraries: dict[str, Path], game: list[str] | None = None) -> None:
     env = {**os.environ, "HORIZON_ABI_PROBE": str(libraries["package_probe"]),
            "HORIZON_ABI_SEVERAL": os.pathsep.join(str(libraries[n]) for n in SEVERAL),
            "HORIZON_ABI_SIDED": os.pathsep.join(str(libraries[n]) for n in SIDED)}
@@ -118,7 +124,9 @@ def run_package_tests(libraries: dict[str, Path]) -> None:
     # allocator independently exercises every packaged behavior assertion.
     for key in ("HORIZON_ABI_SIDED_PINNED", "HORIZON_ABI_SIDED_CHILD", "HORIZON_ABI_SIDED_TRACE"):
         env.pop(key, None)
-    cargo(*DEFAULT_HOST, "native_c::package", "--", "--include-ignored", env=env)
+    cargo(*in_game(game or []), "native_c::package", "--", "--include-ignored", "--skip", MIXED, env=env)
+    if game:
+        return  # the Rust control below has to come from the same toolchain as the game
 
     # The untimed Rust control is an ordinary Rust library, not the stable ABI.
     # Build it from the exact artifact graph of a matching system-allocator host.
@@ -132,9 +140,62 @@ def run_package_tests(libraries: dict[str, Path]) -> None:
               env={**env, "HORIZON_ABI_SIDED_PINNED": str(control)})
 
 
+MIXED = "native_c::package::mixed_tests::"
+BRIDGE = ROOT / "crates/horizon-mod-native-bridge"
+SHARED = BRIDGE / "examples/shared"
+WASM = BRIDGE / "tests/several-wasm"
+
+
+def tool(*args: str | Path, cwd: Path = ROOT) -> None:
+    """Runs this checkout's `cargo horizon-mod`."""
+    target = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")).resolve()
+    subprocess.run([target / "debug/cargo-horizon-mod", "horizon-mod", *args], cwd=cwd, check=True)
+
+
+def keep(folder: Path, library: Path) -> dict[str, str]:
+    """Packs several_b and compiles the WebAssembly mod into `folder`, as their authors would, beside the library
+    every WebAssembly mod shares."""
+    cargo("build", "--locked", "-p", "cargo-horizon-mod")
+    folder.mkdir(parents=True, exist_ok=True)
+    target = {".dll": "x86_64-pc-windows-msvc", ".so": "x86_64-unknown-linux-gnu"}.get(library.suffix)
+    if target is None:
+        target = ("aarch64" if platform.machine() == "arm64" else "x86_64") + "-apple-darwin"
+    tool("pack-abi", "--manifest", SHARED / "several_b.toml", f"{target}={library.resolve()}", cwd=folder)
+    shutil.copy2(folder / "target/horizon-mod/several_b.hmod", folder)
+    standard = folder / "horizon-wasm-std.wasm"
+    tool("wasm-std", standard)
+    shutil.copy2(SHARED / "several.rs", WASM / "src")
+    # The build writes the module's hash into the manifest, which isn't to be committed.
+    manifest = (WASM / "horizon-mod.toml").read_bytes()
+    try:
+        tool("build", "--wasm", cwd=WASM)
+    finally:
+        (WASM / "horizon-mod.toml").write_bytes(manifest)
+    mod = Path(shutil.copy2(WASM / "target/horizon-mod/several_wasm.hmod", folder))
+    return {"HORIZON_ABI_WASM": str(mod), "HORIZON_WASM_STD": str(standard)}
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--release", action="store_true", help="compile the probe optimized")
-    libraries = probes(["--release"] if parser.parse_args().release else [])
+    parser.add_argument("--wasm", action="store_true",
+                        help="also run them beside a WebAssembly mod, a built-in one and one linked with the game")
+    parser.add_argument("--game-target", metavar="TRIPLE",
+                        help="compile the game's loader for this target, such as x86_64-pc-windows-gnu, and the mods "
+                             "for this computer's own")
+    parser.add_argument("--keep", type=Path, metavar="FOLDER",
+                        help="only make mods for tools/native_abi_routes.py in FOLDER")
+    options = parser.parse_args()
+    libraries = probes(["--release"] if options.release else [])
     print("libraries:", *libraries.values(), flush=True)
-    run_package_tests(libraries)
+    if options.keep:
+        keep(options.keep.resolve(), libraries["several_b"])
+        raise SystemExit
+    game = ["--target", options.game_target] if options.game_target else []
+    run_package_tests(libraries, game)
+    if options.wasm:
+        with tempfile.TemporaryDirectory() as folder:
+            # The game's list of mods is the process's, so this test has one of its own.
+            cargo(*in_game(game), MIXED, "--", "--ignored", env={
+                **os.environ, "HORIZON_ABI_SEVERAL": os.pathsep.join(str(libraries[n]) for n in SEVERAL),
+                **keep(Path(folder), libraries["several_b"])})

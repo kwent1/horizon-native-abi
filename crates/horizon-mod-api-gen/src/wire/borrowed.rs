@@ -43,7 +43,7 @@ pub(super) fn calls(types: &Types<'_>) -> String {
                 .borrow_fields()
                 .unwrap()
                 .iter()
-                .map(|f| super::host::put(&f.ty, &format!("self.{}", f.rust)))
+                .map(|f| super::host::put_codec(&f.ty, &format!("self.{}", f.rust)))
                 .collect::<Vec<_>>()
                 .join("");
             let path = &def.rust;

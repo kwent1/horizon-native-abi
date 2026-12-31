@@ -29,6 +29,7 @@ use std::{
     time::SystemTime,
 };
 
+mod kit;
 pub mod pack;
 
 /// The folder of these mods in a game folder.

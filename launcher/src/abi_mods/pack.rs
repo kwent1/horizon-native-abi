@@ -16,7 +16,7 @@ use std::{
 };
 
 const MANIFEST: &str = "horizon-mod.toml";
-const API: &str = "horizon-mod-api";
+pub(super) const API: &str = "horizon-mod-api";
 const BRIDGE: &str = "horizon-mod-native-bridge";
 
 /// What to make.
@@ -180,6 +180,7 @@ fn write(
 
 /// Compiles the mod in `project` to a library that speaks the native bridge.
 fn compile(rust: &Toolchain, project: &Path, id: &str, text: &str) -> Result<PathBuf, String> {
+    super::kit::prepare(project, id)?;
     let mut cmd = crate::native_mods::cargo(rust, project, "metadata");
     cmd.args(["--format-version", "1"]);
     let metadata: Value = serde_json::from_slice(&run(cmd, id)?).map_err(|e| e.to_string())?;

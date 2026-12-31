@@ -91,6 +91,8 @@ fn load(package: &mut AbiPackage, side: Side, game_dir: &Path) -> Result<Box<dyn
 }
 
 #[cfg(test)]
+mod mixed_tests;
+#[cfg(test)]
 mod several_tests;
 #[cfg(test)]
 mod sided_tests;
