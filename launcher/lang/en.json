@@ -2273,5 +2273,11 @@
   "Allow this native mod?": "Allow this native mod?",
   "Your answer is for exactly this file: an update asks again. You can take it back in Settings > Storage.": "Your answer is for exactly this file: an update asks again. You can take it back in Settings > Storage.",
   "Allow and install": "Allow and install",
-  "Waits for your permission: choose it with Add a file.": "Waits for your permission: choose it with Add a file."
+  "Waits for your permission: choose it with Add a file.": "Waits for your permission: choose it with Add a file.",
+  "{folder} has mods with [abi] beside other mods. Pack each kind from a folder of its own.": "{folder} has mods with [abi] beside other mods. Pack each kind from a folder of its own.",
+  "{file} is a package of {mod}, which isn't one of the mods to pack.": "{file} is a package of {mod}, which isn't one of the mods to pack.",
+  "{file} was made with another {manifest} of {mod}. Make it again on its platform, then add it.": "{file} was made with another {manifest} of {mod}. Make it again on its platform, then add it.",
+  "The packages to add have two different libraries of {mod} for {platform}.": "The packages to add have two different libraries of {mod} for {platform}.",
+  "{mod} doesn't compile. Cargo's messages are above.": "{mod} doesn't compile. Cargo's messages are above.",
+  "The horizon-mod-api {mod} uses can't make ready-made mods: {folder} is missing. Use the one of a newer Horizon.": "The horizon-mod-api {mod} uses can't make ready-made mods: {folder} is missing. Use the one of a newer Horizon."
 }

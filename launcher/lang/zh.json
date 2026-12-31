@@ -2388,5 +2388,11 @@
   "Allow this native mod?": "允许这个原生模组？",
   "Your answer is for exactly this file: an update asks again. You can take it back in Settings > Storage.": "你的回答只针对这个文件：更新时会再次询问。你可以在“设置”>“存储”中撤回。",
   "Allow and install": "允许并安装",
-  "Waits for your permission: choose it with Add a file.": "等待你的许可：请用“添加文件”选择它。"
+  "Waits for your permission: choose it with Add a file.": "等待你的许可：请用“添加文件”选择它。",
+  "{folder} has mods with [abi] beside other mods. Pack each kind from a folder of its own.": "{folder} 中同时有带 [abi] 的模组和其他模组。请把每一类放在各自的文件夹中打包。",
+  "{file} is a package of {mod}, which isn't one of the mods to pack.": "{file} 是 {mod} 的包，而它不在要打包的模组之中。",
+  "{file} was made with another {manifest} of {mod}. Make it again on its platform, then add it.": "{file} 是用 {mod} 的另一份 {manifest} 制作的。请在对应的平台上重新制作，然后再添加。",
+  "The packages to add have two different libraries of {mod} for {platform}.": "要添加的包中有两个不同的 {mod} 库，都用于 {platform}。",
+  "{mod} doesn't compile. Cargo's messages are above.": "{mod} 无法编译。Cargo 的消息见上方。",
+  "The horizon-mod-api {mod} uses can't make ready-made mods: {folder} is missing. Use the one of a newer Horizon.": "{mod} 使用的 horizon-mod-api 无法制作现成的模组：缺少 {folder}。请使用较新 Horizon 的版本。"
 }
