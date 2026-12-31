@@ -119,7 +119,7 @@ fn several_mods_share_a_game_and_one_that_fails_leaves_the_others() {
     };
     assert_eq!(id, "several_broken");
     assert!(why.contains("descriptor mismatch"), "{why}");
-    native.refuse(&[id.clone()]);
+    native.refuse(std::slice::from_ref(id));
     mods.retain(|entry| entry.fields().id != id);
     let ids: Vec<_> = native.built().iter().map(|m| m.id).collect();
     assert_eq!(ids, ["several_c", "several_b", "several_a"]);
