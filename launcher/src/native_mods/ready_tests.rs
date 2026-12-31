@@ -23,6 +23,7 @@ fn build(id: &str, patches: &[&str], links: &[(&str, &str)]) -> Build {
             .iter()
             .map(|(id, key)| (id.to_string(), key.to_string()))
             .collect(),
+        group: None,
     }
 }
 
@@ -35,6 +36,10 @@ fn made(id: &str, patches: &[&str]) -> Candidate {
         links: Vec::new(),
         changes: patches.iter().map(|p| (p.to_string(), false)).collect(),
         loops: false,
+        group_required: false,
+        retained_sha256: None,
+        group_members: Vec::new(),
+        unusable_reason: None,
     }
 }
 
@@ -275,6 +280,7 @@ fn packed(
     )
     .unwrap();
     let pack = Pack {
+        together: false,
         output: folder.parent().unwrap().join("packed"),
         source,
         add: Vec::new(),
@@ -345,5 +351,211 @@ fn two_mods_share_a_support_library_only_when_it_is_the_same_file() {
     assert_eq!(same.len(), 1);
     let other = libraries(&[(&a.0, &a.1), (&c.0, &c.1)], &[]).unwrap_err();
     assert!(other.contains('c'), "{other}");
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// Exercise the production author archive writer and both player policies with the
+/// same checked group. These files have test headers for packaging only, never load.
+#[test]
+fn author_group_publishes_and_admits_every_member_as_one_checked_unit() {
+    let root = dir("ready-author-group");
+    let out = root.join("out");
+    fs::create_dir_all(&out).unwrap();
+    let folders = ["alpha", "beta"].map(|id| {
+        let folder = root.join(id);
+        write_bundle(&folder, id, "");
+        folder
+    });
+    let bundles = folders.map(|folder| super::super::bundle_in(&folder).unwrap().unwrap());
+    let ordered: Vec<_> = bundles.iter().collect();
+    let plan = group_pack::plan(
+        &[(&bundles[0], vec![]), (&bundles[1], vec!["alpha".into()])],
+        GAME,
+        &"1".repeat(64),
+    )
+    .unwrap();
+    let patch = Patching::for_group(&plan.key().unwrap()).library();
+    let mut compiled = Vec::new();
+    let mut put = |stem: &str| {
+        let path = out.join(prebuilt::dylib_name(stem));
+        fs::write(&path, library_file(stem)).unwrap();
+        compiled.push(path.clone());
+        path
+    };
+    for bundle in &bundles {
+        let id = &bundle.manifest.id;
+        let path = put(id);
+        library_record::stamp(&path, GAME, id, &bundle.manifest.version, false).unwrap();
+    }
+    put("std-0123456789abcdef");
+    let path = put(&patch);
+    library_record::stamp(&path, GAME, &patch, "0", true).unwrap();
+    let members = BTreeMap::from([
+        (
+            "alpha".into(),
+            library_record::Changes {
+                bodies: vec!["game::one".into()],
+                lines: vec!["game::two".into()],
+            },
+        ),
+        (
+            "beta".into(),
+            library_record::Changes {
+                bodies: vec!["game::one".into()],
+                lines: vec![],
+            },
+        ),
+    ]);
+    library_record::note_patches(&path, &library_record::member_union(&members)).unwrap();
+    library_record::note_member_patches(&path, &members).unwrap();
+    let built = group_pack::assemble(plan, &compiled, &BTreeSet::new(), "").unwrap();
+    let pack = Pack {
+        together: true,
+        output: root.join("packed"),
+        source: false,
+        add: Vec::new(),
+    };
+    let packed = group_pack::publish(&ordered, &built, &pack).unwrap();
+    let read: Vec<_> = packed
+        .iter()
+        .map(|packed| {
+            horizon_platform::mod_package::index::native::Bundle::read(&packed.path).unwrap()
+        })
+        .collect();
+    assert!(read.iter().all(|bundle| {
+        group_required(&bundle.files) && !bundle.files.keys().any(|name| name.starts_with("src/"))
+    }));
+    let inputs = || {
+        read.iter()
+            .enumerate()
+            .map(|(at, bundle)| Candidate {
+                id: bundle.manifest.id.clone(),
+                source: false,
+                links: if at == 0 {
+                    vec![]
+                } else {
+                    vec!["alpha".into()]
+                },
+                changes: vec![],
+                loops: false,
+                build: in_files(&bundle.manifest, &bundle.files, GAME).unwrap(),
+                group_required: true,
+                retained_sha256: Some(retained_digest(&bundle.files)),
+                group_members: group_members(&bundle.manifest, &bundle.files, GAME),
+                unusable_reason: None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let ordinary = choose(inputs()).unwrap();
+    let strict = choose_prebuilt_only(inputs(), &HashMap::new()).unwrap();
+    assert_eq!(ordinary, strict);
+    assert_eq!(ordinary.len(), 2);
+    let alpha = &ordinary["alpha"];
+    let beta = &ordinary["beta"];
+    assert_eq!(alpha.group, beta.group);
+    assert_eq!(alpha.patches, ["game::one"]);
+    assert_eq!(alpha.lines, ["game::two"]);
+    assert!(alpha.library(Role::Patch).is_some());
+    assert!(beta.library(Role::Patch).is_none());
+    assert_eq!(group_files(&ordinary).unwrap().len(), 4);
+
+    // The actual package and both selection paths require the exact complete order.
+    let mut missing = inputs();
+    missing.pop();
+    assert_eq!(choose(missing).unwrap_err().group, ["alpha"]);
+    let mut reversed = inputs();
+    reversed.reverse();
+    assert_eq!(
+        choose_prebuilt_only(reversed, &HashMap::new())
+            .unwrap_err()
+            .group,
+        ["beta", "alpha"]
+    );
+    let mut filtered = inputs();
+    filtered[1].source = true;
+    filtered[1].build = None;
+    assert_eq!(choose(filtered).unwrap_err().group, ["alpha", "beta"]);
+    let filtered_all = || {
+        inputs()
+            .into_iter()
+            .map(|mut member| {
+                member.build = None;
+                member.unusable_reason =
+                    Some("it was made with another compile of this game".into());
+                member
+            })
+            .collect::<Vec<_>>()
+    };
+    let failure = choose(filtered_all()).unwrap_err();
+    assert_eq!(failure.group, ["alpha", "beta"]);
+    assert!(failure.why.contains("another compile of this game"));
+    let failure = choose_prebuilt_only(filtered_all(), &HashMap::new()).unwrap_err();
+    assert_eq!(failure.group, ["alpha", "beta"]);
+    assert!(failure.why.contains("another compile of this game"));
+    let mut orphan = read[0].files.clone();
+    orphan.remove(&alpha.path(format::RECORD));
+    assert!(
+        group_required(&orphan),
+        "orphan image must not look like ordinary source"
+    );
+    let mut tampered = read[0].files.clone();
+    tampered
+        .get_mut(super::super::NATIVE_MANIFEST)
+        .unwrap()
+        .extend(b"\n# altered");
+    assert!(in_files(&read[0].manifest, &tampered, GAME)
+        .unwrap_err()
+        .contains("published files"));
+
+    // An independent body may not execute beside this fixed group; line-only can line up.
+    let mut body = inputs();
+    let mut outsider = made("outsider", &["game::one"]);
+    outsider.source = false;
+    body.push(outsider);
+    assert!(choose(body).is_err());
+    let mut overlap = inputs();
+    overlap.push(made("outsider", &["game::one"]));
+    assert!(choose_prebuilt_only(overlap, &HashMap::new()).is_err());
+    let mut line = inputs();
+    let mut outsider = made("outsider", &[]);
+    outsider.changes = vec![("game::one".into(), true)];
+    outsider.build.as_mut().unwrap().lines = vec!["game::one".into()];
+    line.push(outsider);
+    assert_eq!(choose(line).unwrap().len(), 3);
+
+    // A missing imported group member cannot yield even one newly published archive.
+    let incomplete = Pack {
+        output: root.join("incomplete"),
+        add: vec![packed[0].path.clone()],
+        ..pack.clone()
+    };
+    assert!(group_pack::publish(&ordered, &built, &incomplete)
+        .unwrap_err()
+        .contains("incomplete"));
+    assert!(!incomplete.output.exists());
+    let previous = Pack {
+        output: root.join("repacked"),
+        add: packed.iter().map(|p| p.path.clone()).collect(),
+        source: true,
+        ..pack.clone()
+    };
+    assert_eq!(
+        group_pack::publish(&ordered, &built, &previous)
+            .unwrap()
+            .len(),
+        2
+    );
+    assert!(group_pack::publish(&ordered, &built, &pack).is_err());
+
+    // Changing author source before a source-less publish must never be hidden by omitting it.
+    fs::write(bundles[0].dir.join("src/lib.rs"), b"changed").unwrap();
+    let changed = Pack {
+        output: root.join("changed"),
+        ..pack
+    };
+    assert!(group_pack::publish(&ordered, &built, &changed)
+        .unwrap_err()
+        .contains("author input changed"));
+    assert!(!changed.output.exists());
     fs::remove_dir_all(root).unwrap();
 }

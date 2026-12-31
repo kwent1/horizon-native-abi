@@ -872,6 +872,8 @@ pub(super) fn registry_dependency(project: &api::Project<'_>) -> bool {
 pub(super) struct Patching<'a> {
     /// The one mod whose changes are built, for its ready-made build.
     pub only: Option<&'a str>,
+    /// An author-combined build, named by its exact, pre-output plan SHA-256.
+    pub group: Option<&'a str>,
     /// The game functions ([`functions::key`](api_gen::functions::key)s) that ready-made builds
     /// also change: this compile's changes to them line up with those. A ready-made build's own
     /// do for every function, wherever the game can.
@@ -883,11 +885,36 @@ impl<'a> Patching<'a> {
     pub(super) fn for_mod(id: &'a str) -> Self {
         Self {
             only: Some(id),
+            group: None,
             shared_functions: None,
         }
     }
 
+    /// A group compiles all its selected members together, with one stable name
+    /// derived from the plan rather than the output bytes of that same library.
+    pub(super) fn for_group(key: &'a str) -> Self {
+        assert!(
+            key.len() == 64
+                && key
+                    .bytes()
+                    .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)),
+            "a group plan key is a lowercase SHA-256"
+        );
+        Self {
+            only: None,
+            group: Some(key),
+            shared_functions: None,
+        }
+    }
+
+    pub(super) fn group_key(&self) -> Option<&'a str> {
+        self.group
+    }
+
     fn named(&self, name: &str) -> String {
+        if let Some(key) = self.group {
+            return format!("{name}_group_{key}");
+        }
         match self.only {
             Some(id) => format!("{name}_{}", id.replace('-', "_")),
             None => name.to_owned(),
@@ -896,7 +923,9 @@ impl<'a> Patching<'a> {
 
     /// Whether this compile's changes to `function` (a key) line up with other libraries'.
     pub(super) fn lines_up(&self, function: &str) -> bool {
-        self.only.is_some() || self.shared_functions.is_some_and(|f| f.contains(function))
+        self.group.is_some()
+            || self.only.is_some()
+            || self.shared_functions.is_some_and(|f| f.contains(function))
     }
 
     /// The library that installs the changed functions.
@@ -913,6 +942,9 @@ impl<'a> Patching<'a> {
     /// is the same in each ready-made build made of them.
     pub(super) fn shared(&self, projects: &[api::Project<'_>]) -> String {
         let name = super::registry_compile::SHARED;
+        if self.group.is_some() {
+            return self.named(name);
+        }
         if self.only.is_none() {
             return name.to_owned();
         }
@@ -936,6 +968,17 @@ impl<'a> Patching<'a> {
             .map(|project| project.bundle)
             .collect()
     }
+}
+
+/// A publication must not bless an old compiler output just because its input
+/// fingerprint (or Cargo's cache) still matches. Use a fresh cache unit for every
+/// author-combined build, including its mod dylibs, patch crates and registry
+/// target. Previous cache units are neither read nor deleted here.
+fn fresh_group_dir(builds: &Path) -> std::io::Result<tempfile::TempDir> {
+    fs::create_dir_all(builds)?;
+    tempfile::Builder::new()
+        .prefix("group-author-")
+        .tempdir_in(builds)
 }
 
 /// Compiles the mods (`resolution`'s order, each with its installed mod dependencies) and the
@@ -990,6 +1033,12 @@ pub(super) fn compile(
     // settings): a library reused across builds was always compiled from the same SDK inputs.
     let key = kept_build(rust, package)?;
     if route == Route::Api {
+        if let Some(group) = patching.group_key() {
+            return Err(format!(
+                "E_NATIVE_GROUP_NO_BODY: group {group} has no engine patch to combine; use ordinary per-mod ready-made builds"
+            )
+            .into());
+        }
         let out = &builds.join(format!("api-{key}"));
         let built = super::api_route::compile(
             rust,
@@ -1012,9 +1061,24 @@ pub(super) fn compile(
         }
         return built;
     }
-    let game = &package.whole(&builds.with_file_name("prebuilt-package"))?;
+    // Retain the fresh unit until normal cache cleanup: the caller still needs
+    // its output libraries to assemble and publish the group's exact packages.
+    let group_output = if patching.group_key().is_some() {
+        let fresh = fresh_group_dir(builds).map_err(|e| e.to_string())?;
+        crate::storage::mark_used(fresh.path()).map_err(super::cache_error)?;
+        Some(fresh.keep())
+    } else {
+        None
+    };
+    // Never combine an author SDK into the reusable legacy tree; even an
+    // interrupted cleanup there must not supply extra compiler inputs.
+    let combined = group_output
+        .as_ref()
+        .map(|fresh| fresh.join("sdk"))
+        .unwrap_or_else(|| builds.with_file_name("prebuilt-package"));
+    let game = &package.whole(&combined)?;
     if route == Route::Registry {
-        let kept = builds.join(&key);
+        let kept = group_output.clone().unwrap_or_else(|| builds.join(&key));
         // Stamped before it fills, so a build that fails still leaves an aged unit.
         fs::create_dir_all(&kept).map_err(|e| e.to_string())?;
         crate::storage::mark_used(&kept).map_err(super::cache_error)?;
@@ -1047,7 +1111,7 @@ pub(super) fn compile(
         crate::storage::mark_used(&kept).map_err(super::cache_error)?;
         return Ok(built);
     }
-    let out = &builds.join(format!("rustc-{key}"));
+    let out = &group_output.unwrap_or_else(|| builds.join(format!("rustc-{key}")));
     let catalog = internals::Catalog::read(game)?;
     let generated = catalog
         .prepare(projects.iter().map(|project| &project.bundle.manifest))
@@ -1162,8 +1226,11 @@ pub(super) fn compile(
         }
         let fingerprint = format!("{:x}", hash.finalize());
         let saved = library.with_extension("fingerprint");
-        let unchanged =
-            library.is_file() && fs::read_to_string(&saved).ok().as_deref() == Some(&fingerprint);
+        // Combined publications always compile their patch output, even if a
+        // caller accidentally gave this group a previously used work directory.
+        let unchanged = patching.group_key().is_none()
+            && library.is_file()
+            && fs::read_to_string(&saved).ok().as_deref() == Some(&fingerprint);
         let mut cmd = rustc(rust, game, out, "2024");
         cmd.args(["--crate-type", "dylib", "--crate-name", &name]);
         for (name, path) in wrapper_externs(&deps)? {
@@ -1187,6 +1254,9 @@ pub(super) fn compile(
         super::library_record::validate_exports(&library, &name)?;
         super::library_record::stamp(&library, sdk.commit(), &name, "0", true)?;
         super::library_record::note_patches(&library, &patch.targets)?;
+        if let Some(member_changes) = &patch.member_changes {
+            super::library_record::note_member_patches(&library, member_changes)?;
+        }
         installed.push(library);
     }
     if diagnostics.timings {
@@ -1617,6 +1687,52 @@ pub(super) fn game_libraries(sdk: &Identity, game: &Path) -> Result<Vec<PathBuf>
         return Err(tr("The prebuilt game records no runtime libraries.").to_string());
     }
     Ok(runtime)
+}
+
+#[cfg(test)]
+mod group_patching_tests {
+    use super::*;
+
+    #[test]
+    fn author_group_publications_never_reuse_an_old_output_unit() {
+        let root = tempfile::tempdir().unwrap();
+        let cache = root.path().join("prebuilt-build");
+        let old = fresh_group_dir(&cache).unwrap();
+        let old_patch = old.path().join("old-patch.dll");
+        fs::write(&old_patch, b"previous output, possibly modified").unwrap();
+        fs::write(old.path().join("old-patch.fingerprint"), b"matching inputs").unwrap();
+        let fresh = fresh_group_dir(&cache).unwrap();
+        assert_ne!(old.path(), fresh.path());
+        assert_eq!(fresh.path().parent(), Some(cache.as_path()));
+        assert_eq!(fs::read_dir(fresh.path()).unwrap().count(), 0);
+        assert_eq!(
+            fs::read(old_patch).unwrap(),
+            b"previous output, possibly modified"
+        );
+    }
+
+    #[test]
+    fn a_group_names_every_patch_crate_uniquely_and_always_lines_up() {
+        let key = "a".repeat(64);
+        let other = "b".repeat(64);
+        let group = Patching::for_group(&key);
+        assert_eq!(group.group_key(), Some(key.as_str()));
+        assert_eq!(group.library(), format!("horizon_patch_group_{key}"));
+        assert_eq!(group.krate(), format!("horizon_patched_group_{key}"));
+        assert_eq!(
+            group.shared(&[]),
+            format!("horizon_registry_deps_group_{key}")
+        );
+        assert!(group.lines_up("any::function"));
+        assert_ne!(group.library(), Patching::for_group(&other).library());
+        let ordinary = Patching::for_mod("my-mod");
+        assert_eq!(ordinary.group_key(), None);
+        assert_eq!(ordinary.library(), "horizon_patch_my_mod");
+        assert_eq!(ordinary.krate(), "horizon_patched_my_mod");
+        assert!(ordinary.lines_up("any::function"));
+        assert_eq!(Patching::default().library(), "horizon_patch");
+        assert!(!Patching::default().lines_up("any::function"));
+    }
 }
 
 #[cfg(test)]

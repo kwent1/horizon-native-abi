@@ -1,6 +1,6 @@
 # Author-combined native mixin packs: executable design contract
 
-**Prototype, not a package feature.** `tools/ci/combined_mixin_contract.py` is an
+**Independent prototype, not the package implementation.** `tools/ci/combined_mixin_contract.py` is an
 independent, developer-only model of the group identity and admission rules.
 It does not parse a shipped .hmod, make patch libraries, execute mod code, or
 enable installation. Run its deterministic vectors with:
@@ -25,7 +25,7 @@ rows to horizon-mixins in its defined order. Do not remove the clash check,
 load two copies of a body, or try to disguise a patch as a support library.
 
 The initial proposed **author** option is an explicit
-`native-pack FOLDER --together --without-source` (future CLI, **not implemented**).
+`native-pack FOLDER --together --without-source` (the production CLI is now implemented on this draft, but authentic integration proof is pending).
 An author selects the complete set of projects, including every code
 dependency, that must share a body. This opt-in avoids guessing compatibility
 from source rows: some HEAD/RETURN rows require a body, and filled loop slots'
@@ -98,7 +98,7 @@ existing checked instance/archive import only after verifying it preserves the
 exact native member packages and consent. A new multi-mod archive format is
 not part of this contract.
 
-## Production integration (not present in this PR)
+## Production integration requirements
 
 1. Add an opt-in group variant to the native author CLI and group compile
    path. Reuse the existing full-set patch compiler and resolver, not a new
@@ -114,7 +114,7 @@ not part of this contract.
    loader check that the identity matches exact game and Rust builds.
 3. Add a versioned group record to `crates/horizon-mod-package/src/prebuilt.rs`
    with strict parsing for the new fields; keep reading existing v1 records.
-   The current parser denies unknown fields and version != 1: older launchers
+   The previous parser denies unknown fields and version != 1: older launchers
    must fail closed, not silently ignore a member requirement. Each member's
    record carries or references the same complete group commitment and its
    member identity. Validate the actual checked files, manifests, and member
@@ -127,10 +127,8 @@ not part of this contract.
    On dependency, SDK or selection mismatch evict the whole group and propagate
    to consumers in the existing dependency fixed point, including compiled
    outsiders that need one of the group's libraries. Preserve actual
-   `Candidate.source`; the separate prebuilt-only player policy can refuse
-   the whole group without a compile, whereas a legacy explicit source build
-   may compile the complete affected group together only if every needed
-   source is available and its usual consent permits it. Do not let a compiled
+   `Candidate.source`; both ordinary and prebuilt-only player policies
+   refuse a grouped package without a partial fallback compile. Do not let a compiled
    outsider with unknown loop bodies bypass that check. Revalidate membership
    and exact SDK after SDK re-selection, before cache reuse and before loading.
 5. In `ready::libraries`, keep support/individual-mod/patch order and install
@@ -175,4 +173,6 @@ known deterministic record vector, ordered exact-member admission, body/line
 unions, stale/disabled/wrong build refusal, current dependency resolution and
 source-bearing optional dependency changes, library collisions and coordinated
 per-platform variants. Actual author compilation, .hmod parsing and clean
-machine launch remain **unimplemented/unverified** here.
+machine launch remain **unverified by the prototype**. The production code,
+package-record and focused Rust tests in this draft are separate from the
+authentic author/player SDK acceptance run.

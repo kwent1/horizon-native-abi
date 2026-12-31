@@ -38,16 +38,37 @@ pub(super) fn install(
         fs::copy(library, partial.join(name)).map_err(|e| format!("{}: {e}", library.display()))?;
     }
     let mut about = about.clone();
-    about["libraries"] =
-        serde_json::to_value(library_record::collect(libraries)?).map_err(|e| e.to_string())?;
+    let rows = library_record::collect(libraries)?;
+    verify_group_images(&partial, libraries, &about, &rows)?;
+    about["libraries"] = serde_json::to_value(rows).map_err(|e| e.to_string())?;
     fs::write(partial.join("native-mods.json"), about.to_string()).map_err(|e| e.to_string())?;
+    let retained: std::collections::BTreeMap<String, String> = about
+        .get("ready_group_retained")
+        .map(|value| serde_json::from_value(value.clone()).map_err(|e| e.to_string()))
+        .transpose()?
+        .unwrap_or_default();
+    let mut checked = 0;
     for bundle in mods {
-        package::copy(
-            bundle,
-            &partial
-                .join(horizon_platform::mod_package::mod_list::NATIVE_DIR)
-                .join(&bundle.manifest.id),
-        )?;
+        let to = partial
+            .join(horizon_platform::mod_package::mod_list::NATIVE_DIR)
+            .join(&bundle.manifest.id);
+        package::copy(bundle, &to)?;
+        if let Some(expected) = retained.get(&bundle.manifest.id) {
+            let staged = Bundle {
+                dir: to,
+                manifest: bundle.manifest.clone(),
+            };
+            if ready::retained_digest(&package::checked_files(&staged)?) != *expected {
+                return Err(format!(
+                    "{}: retained author-combined files changed during staging",
+                    bundle.manifest.id
+                ));
+            }
+            checked += 1;
+        }
+    }
+    if checked != retained.len() {
+        return Err("a staged author-combined group member is missing".into());
     }
     check_cancelled()?;
     let _replacing = backend::installation::version_lock_in(root, version, true)?;
@@ -66,6 +87,59 @@ pub(super) fn install(
     )?;
     if target == Target::Client {
         backend::version_files_changed();
+    }
+    Ok(())
+}
+
+/// A combined patch names exact member/support images and the complete mod/patch
+/// descriptor inventory. Verify actual staged bytes *and* every required descriptor
+/// before publishing; losing a sidecar cannot silently drop an entire member.
+fn verify_group_images(
+    partial: &Path,
+    libraries: &[PathBuf],
+    about: &serde_json::Value,
+    rows: &[library_record::Library],
+) -> Result<(), String> {
+    if let Some(expected) = about.get("ready_group_files") {
+        let expected: std::collections::BTreeMap<String, String> =
+            serde_json::from_value(expected.clone()).map_err(|e| e.to_string())?;
+        for (name, hash) in &expected {
+            if !libraries
+                .iter()
+                .any(|path| path.file_name().is_some_and(|file| file == name.as_str()))
+                || library_record::sha256(&partial.join(name))? != *hash
+            {
+                return Err(format!(
+                    "the staged author-combined image {name} differs from its group commitment"
+                ));
+            }
+        }
+        let descriptors: std::collections::BTreeMap<String, library_record::Library> =
+            serde_json::from_value(
+                about
+                    .get("ready_group_rows")
+                    .cloned()
+                    .ok_or("missing group descriptor inventory")?,
+            )
+            .map_err(|e| e.to_string())?;
+        for (name, descriptor) in &descriptors {
+            if expected.get(name) != Some(&descriptor.sha256)
+                || name != &descriptor.file
+                || rows.iter().filter(|row| row.file == *name).count() != 1
+                || !rows.iter().any(|row| row == descriptor)
+            {
+                return Err(format!("the staged author-combined descriptor {name} differs from its group commitment"));
+            }
+        }
+        // A support image must not become a spurious native mod or patch descriptor.
+        for row in rows {
+            if expected.contains_key(&row.file) && !descriptors.contains_key(&row.file) {
+                return Err(format!(
+                    "unexpected author-combined descriptor {}",
+                    row.file
+                ));
+            }
+        }
     }
     Ok(())
 }
@@ -198,6 +272,34 @@ fn while_held(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn group_staging_refuses_changed_bytes_missing_or_replaced_descriptor() {
+        let root = tempfile::tempdir().unwrap();
+        let name = "mod.so";
+        let path = root.path().join(name);
+        fs::write(&path, b"checked bytes").unwrap();
+        let sha = library_record::sha256(&path).unwrap();
+        let row = || library_record::Library {
+            file: name.into(),
+            sha256: sha.clone(),
+            kind: "mod".into(),
+            mod_id: "member".into(),
+            identity: "expected".into(),
+        };
+        let about =
+            serde_json::json!({"ready_group_files": {name: sha}, "ready_group_rows": {name:row()}});
+        let check = |rows: &[library_record::Library]| {
+            verify_group_images(root.path(), std::slice::from_ref(&path), &about, rows)
+        };
+        check(&[row()]).unwrap();
+        assert!(check(&[]).unwrap_err().contains("descriptor"));
+        let mut altered = row();
+        altered.identity = "other".into();
+        assert!(check(&[altered]).unwrap_err().contains("descriptor"));
+        fs::write(&path, b"altered bytes").unwrap();
+        assert!(check(&[row()]).unwrap_err().contains("image"));
+    }
 
     /// A test stand-in for a refusal Windows gives while a file is held.
     fn busy(error: &io::Error) -> bool {

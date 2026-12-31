@@ -47,6 +47,7 @@ mod pipe;
 mod prebuilt;
 pub mod prepare_first;
 pub(crate) mod ready;
+mod ready_group;
 mod ready_policy;
 mod ready_runtime;
 pub use ready::{Pack, Packed};
@@ -650,7 +651,7 @@ pub(crate) fn stage_installed(home: &Path, out: PathBuf) -> Result<Option<PathBu
                 if crate::native_status::declared_id(&path)
                     .is_some_and(|id| !crate::browser::java::is_enabled(home, &id)) =>
             {
-                continue
+                continue;
             }
             Err(e) => match crate::native_status::retired_inject(&path) {
                 Some(id) => {
@@ -3027,6 +3028,11 @@ fn pipeline(
             .collect::<Vec<_>>()
     };
     let left_out = requested_only(&excluded);
+    if options.pack.is_some_and(|pack| pack.together) && !left_out.is_empty() {
+        return Err(Failed::Other(
+            "an author-combined group must include every requested native member".into(),
+        ));
+    }
     all.retain(|m| !excluded.iter().any(|l| l.id == m.id));
     let applicable = applicable
         .into_iter()
@@ -3045,6 +3051,20 @@ fn pipeline(
     // compilation route. Leave the current instance selected and retain its refusal reasons.
     if options.prebuilt_only && mods.is_empty() {
         return Err(Failed::Other(tr("No native mods remain to install in --prebuilt-only mode. The instance was not rebuilt.").into()));
+    }
+    // All members of an unusable ready group have already been refused together.
+    // Do not initiate a stock-game compiler route just because the ordinary
+    // isolation retry now contains no mods; leave the previous build untouched.
+    if mods.is_empty()
+        && options.pack.is_none()
+        && !options.skip.is_empty()
+        && requested
+            .iter()
+            .any(|bundle| bundle.manifest.native.is_some() && ready::requires_group(bundle))
+    {
+        return Err(Failed::Other(
+            "No native mods remain after author-combined group refusal. The instance was not rebuilt.".into(),
+        ));
     }
     if mods.is_empty()
         && options.skip.is_empty()
@@ -3154,11 +3174,11 @@ fn pipeline(
         for &index in &resolution.order {
             let bundle = &mods[index];
             // The builds are of the game a player starts, not of a dedicated server.
-            let build = match target == Target::Client && options.pack.is_none() {
-                true => ready::of(bundle, &revision),
-                false => Ok(None),
+            let offer = match target == Target::Client && options.pack.is_none() {
+                true => ready::offer(bundle, &revision),
+                false => ready::Offer::empty(),
             };
-            let build = match build {
+            let build = match offer.build {
                 Ok(Some(build)) if usable(&build) => Some(build),
                 // `usable` is either the initial all-build pass or the second pass matching
                 // the actual compiled game's record digest. Keep that reason for strict mode.
@@ -3184,6 +3204,8 @@ fn pipeline(
                 &declared[index],
                 &present,
                 build,
+                offer.group,
+                invalid.get(&bundle.manifest.id).cloned(),
             ));
         }
         let chosen = if options.prebuilt_only {
@@ -3195,9 +3217,11 @@ fn pipeline(
             if target == Target::Server {
                 return Failed::Other(unusable.why);
             }
-            let bundle = mods.iter().find(|b| b.manifest.id == unusable.id);
-            let why = isolate::Why::DidNotBuild(Some(unusable.why.clone()));
-            let left = bundle.map(|b| LeftOut::new(b, why)).into_iter().collect();
+            let left = mods
+                .iter()
+                .filter(|b| b.manifest.id == unusable.id || unusable.group.contains(&b.manifest.id))
+                .map(|b| LeftOut::new(b, isolate::Why::DidNotBuild(Some(unusable.why.clone()))))
+                .collect();
             leave_out(
                 left,
                 &unusable.why,
@@ -3207,6 +3231,8 @@ fn pipeline(
         })
     };
     let mut ready = choose(&|_| true)?;
+    let grouped_ready = ready.values().any(|build| build.group.is_some());
+    let verified_ready = options.prebuilt_only || grouped_ready;
     let developer = crate::developer_install::is_developer(origin);
     let sdk_base = sdk_cache::reader();
     // A developer install's checkout has no published surface to test against: its mods are
@@ -3466,16 +3492,27 @@ fn pipeline(
             return Err(blame_on(Stopped::because(id, why), found));
         }
     }
-    let mixins = ready_policy::mixins_identity(options.prebuilt_only, || {
-        newest(
-            &mods,
-            "horizon-mixins",
-            |b| Some(&b.native().mixins),
-            || Ok(MIXINS_REV.into()),
-            Some(MIXINS_REV),
-            |r| committed(&format!("horizon-mixins@{r}")),
-        )
-    })?;
+    let mixin_inputs: Vec<_> = if grouped_ready {
+        mods.iter()
+            .filter(|bundle| !ready.contains_key(&bundle.manifest.id))
+            .cloned()
+            .collect()
+    } else {
+        mods.clone()
+    };
+    let mixins = ready_policy::mixins_identity(
+        options.prebuilt_only || (grouped_ready && mixin_inputs.is_empty()),
+        || {
+            newest(
+                &mixin_inputs,
+                "horizon-mixins",
+                |b| Some(&b.native().mixins),
+                || Ok(MIXINS_REV.into()),
+                Some(MIXINS_REV),
+                |r| committed(&format!("horizon-mixins@{r}")),
+            )
+        },
+    )?;
     timed("native.pins", pinning)?;
     let lookup = std::time::Instant::now();
     // Keep developer provenance distinct from a signed base at the same source commit.
@@ -3520,7 +3557,7 @@ fn pipeline(
     // executable actually contains.
     let directory = target.directory(&version);
     let marker = directory.join(".installed");
-    let kept = (!options.prebuilt_only
+    let kept = (!verified_ready
         && options.pack.is_none()
         && marker.is_file()
         && directory.join(target.binary()).is_file())
@@ -3625,7 +3662,7 @@ fn pipeline(
     let (mut game, mut sdk_index_sha256) = fetch(prebuilt::Route::of(&compiling.projects))?;
     // A ready-made build plays beside the very libraries it was linked to. A game compiled again
     // from the same commit, as a developer's is, has others.
-    if options.prebuilt_only {
+    if verified_ready {
         ready::check_sdk_runtime_path(&game)?;
     }
     let sdk_digest = ready::sdk_digest(&game)?;
@@ -3641,11 +3678,22 @@ fn pipeline(
             (game, sdk_index_sha256) = fetch(route)?;
         }
     }
-    if options.prebuilt_only {
+    if verified_ready {
         // The exact compiled SDK and admitted set define a distinct installation. A prior
         // local compile (or an older SDK compiled from the same commit) may not share it.
+        let group_key = grouped_ready.then(|| {
+            let commitments: std::collections::BTreeSet<_> = ready
+                .values()
+                .filter_map(|b| b.group.as_ref().map(|g| g.commitment.as_str()))
+                .collect();
+            format!(
+                "author-group-v2:{:?}:{}",
+                commitments,
+                trial_key.as_deref().or(key).unwrap_or_default()
+            )
+        });
         let strict_key = ready_policy::version_key(
-            trial_key.as_deref().or(key),
+            group_key.as_deref().or(trial_key.as_deref().or(key)),
             &sdk_digest,
             ready.keys().map(String::as_str),
         );
@@ -3664,6 +3712,9 @@ fn pipeline(
     timed("Checking the prebuilt game", fetching)?;
     check_cancelled()?;
     progress(Step::Plan(Plan::Prebuilt, profile));
+    let ready_group_files = ready::group_files(&ready)?;
+    let ready_group_rows = ready::group_rows(&ready)?;
+    let ready_group_retained = ready::group_retained(&ready)?;
     // The record carries each declaration's hash as the build checked it: an absent one from
     // the pinned catalog (`internals::Catalog::pinned`).
     let about = |route: &str, catalog: &internals::Catalog, renamed: &[String]| {
@@ -3675,7 +3726,10 @@ fn pipeline(
             "profile": profile.name(),
             "route": route,
             "prebuilt_only": options.prebuilt_only,
-            "ready_sdk_sha256": (route == "ready").then_some(sdk_digest.as_str()),
+            "ready_sdk_sha256": (route == "ready" || grouped_ready).then_some(sdk_digest.as_str()),
+            "ready_group_files": ready_group_files,
+            "ready_group_rows": ready_group_rows,
+            "ready_group_retained": ready_group_retained,
             "external_source": options.external_source,
             "rules": RULES,
             "trial_build": trial_build,
@@ -3741,14 +3795,14 @@ fn pipeline(
     })?;
     if installation == ready_policy::Route::Ready {
         // Nothing to compile: no Rust, no linker, and only the game's own libraries.
-        if !options.prebuilt_only {
+        if !verified_ready {
             progress(Step::Install);
         }
         let installing = std::time::Instant::now();
         let executable = prebuilt::executable(&game);
         let mut libraries =
             prebuilt::game_libraries(&prebuilt::identity(&game.runtime)?, &game.runtime)?;
-        if options.prebuilt_only {
+        if verified_ready {
             ready::check_sdk_runtime(&game, &sdk_digest, &executable, &libraries)?;
             progress(Step::Install);
         }
@@ -3766,6 +3820,14 @@ fn pipeline(
         )?;
         timed("Installing the build", installing)?;
     } else {
+        if grouped_ready {
+            ready::check_sdk_runtime(
+                &game,
+                &sdk_digest,
+                &prebuilt::executable(&game),
+                &prebuilt::game_libraries(&prebuilt::identity(&game.runtime)?, &game.runtime)?,
+            )?;
+        }
         let game = &game;
         let Compiled {
             projects,
@@ -3875,6 +3937,7 @@ fn pipeline(
             route,
             prebuilt::Patching {
                 only: None,
+                group: None,
                 shared_functions: Some(&shared_functions),
             },
         );
@@ -3940,6 +4003,60 @@ fn pipeline(
                         .collect()
                 })
                 .collect();
+            if pack.together {
+                if route == prebuilt::Route::Api {
+                    return Err(tr(
+                        "--together needs exact-build mods which really change a function body.",
+                    )
+                    .into());
+                }
+                // One explicitly requested set, with every code dependency, in the actual resolver
+                // order. Compile its real shared patch once, never by independently compiling
+                // members or inferring bodies from their manifest rows.
+                let members: Vec<_> = resolution
+                    .order
+                    .iter()
+                    .map(|&index| {
+                        (
+                            &mods[index],
+                            links[index]
+                                .iter()
+                                .map(|&other| mods[other].manifest.id.clone())
+                                .collect(),
+                        )
+                    })
+                    .collect();
+                let plan = ready::group_pack::plan(&members, &revision, &sdk_digest)?;
+                ready::group_pack::verify_author_sdk(game, &plan)?;
+                let key = plan.key()?;
+                let patching = prebuilt::Patching::for_group(&key);
+                let shared = prebuilt::dylib_name(&patching.shared(&projects));
+                authorization.explicit.set(explicit);
+                let (_, libraries) = compile(
+                    approval::Compilation::Build,
+                    (route, patching),
+                    &projects,
+                    &declared,
+                    &resolution,
+                    progress,
+                )?;
+                // Author-side tools and native registry scripts were allowed to run.
+                // Bind the publication only if the selected SDK still has exactly the
+                // bytes verified before the compiler was invoked.
+                ready::group_pack::verify_author_sdk(game, &plan)?;
+                let built = ready::group_pack::assemble(plan, &libraries, &game_files, &shared)?;
+                let ordered: Vec<_> = members.iter().map(|(bundle, _)| *bundle).collect();
+                let packed = ready::group_pack::publish(&ordered, &built, pack)?;
+                let _ = fs::remove_dir_all(&incoming);
+                return Ok(Built {
+                    version: String::new(),
+                    plan: Plan::Prebuilt,
+                    profile,
+                    secs: started.elapsed().as_secs(),
+                    left_out,
+                    packed,
+                });
+            }
             let mut keys = std::collections::BTreeMap::new();
             let mut packed = Vec::new();
             for group in ready::groups(&resolution.order, &links) {
@@ -4012,6 +4129,13 @@ fn pipeline(
             progress,
         ) {
             Ok((binary, mut libraries)) => {
+                // A HEAD/RETURN that looked line-only from its manifest may actually
+                // need a body when resolved by this SDK. Inspect the compiler's real
+                // patch inventory, not the optimistic source-row classification.
+                library_record::refuse_group_body_clashes(
+                    &libraries,
+                    &ready::group_bodies(&ready),
+                )?;
                 libraries.extend(ready::libraries(&ready_mods, &libraries)?);
                 (binary, libraries)
             }
@@ -4173,7 +4297,7 @@ fn isolated(
             Err(Failed::Nothing) if last_grouped => return Err(Failed::Other(last)),
             Err(Failed::Nothing) => return Err(said(&skip, last)),
             Err(failure @ Failed::Mismatch(_)) if !skip.is_empty() => {
-                return Err(said(&skip, failure.to_string()))
+                return Err(said(&skip, failure.to_string()));
             }
             Err(Failed::Other(error)) if error != CANCELLED => return Err(said(&skip, error)),
             Err(other) => return Err(other),
@@ -4526,6 +4650,7 @@ pub fn pack(
     registry_consent: impl Fn(&RegistryInventory) -> bool,
 ) -> Result<Vec<Packed>, Failed> {
     require_consent()?;
+    ready::group_pack::check_output(pack).map_err(Failed::Other)?;
     CANCEL.store(false, Ordering::Relaxed);
     let _lists = Operation::start();
     logged(String::clone, &progress, |cache| {

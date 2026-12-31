@@ -52,6 +52,29 @@ last file: the result plays on both. If you raise the mod's version, make the bu
   mods in one folder, run `native-pack` on that folder, and publish the files together.
 - **A dedicated server** exported with `--server-output` is always compiled.
 
+### Publish a coordinated group without player compilation
+
+If your mods need to change the same function's body, choose all projects (including
+every linked code dependency) in one folder and build them together:
+
+```sh
+horizon-launcher native-pack mods --output combined-dist --together --trust-native-code
+```
+
+Choose a new output folder. Publish every .hmod from it as one coordinated release.
+You can add `--without-source`. The same complete group is required whether you
+include source or not; a mismatch never causes part of the group to compile on
+the player's machine. They must enable all members in the resolved order for
+that exact SDK and platform. Other line-only mixins can still line up around
+the group's body. A separate body replacement cannot.
+
+On another platform or supported game build, pack the same group again and
+pass every .hmod of each prior complete variant with repeated `--add FILE`.
+The group's mod versions, source and retained content must agree across these
+variants. For independent mods without jointly changed bodies, keep using normal
+`native-pack`.
+
+
 ## Build on GitHub
 
 This workflow makes the file for Windows, Linux and both kinds of Mac each time you push a tag. Save it as

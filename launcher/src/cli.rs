@@ -884,6 +884,10 @@ enum Cmd {
         /// builds for
         #[arg(long)]
         without_source: bool,
+        /// Compile all selected exact-build native mods into one author-combined patch.
+        /// Distribute the complete set of packages together.
+        #[arg(long)]
+        together: bool,
         /// Approve compiling these mods and the crates they use, this once
         #[arg(long)]
         trust_native_code: bool,
@@ -1403,7 +1407,9 @@ fn steam_refusal(refused: account::NoOwner) -> String {
     match refused.keyring {
         Some(why) => format!(
             "{why} {}",
-            tr("For keyring errors, unlock the keyring in Desktop Mode and check Settings → Accounts before trying again.")
+            tr(
+                "For keyring errors, unlock the keyring in Desktop Mode and check Settings → Accounts before trying again."
+            )
         ),
         None => refused.in_window(),
     }
@@ -1587,6 +1593,7 @@ fn execute(command: Cmd, as_json: bool) -> Result<i32, String> {
             version,
             add,
             without_source,
+            together,
             trust_native_code,
             verbose,
         } => {
@@ -1594,6 +1601,11 @@ fn execute(command: Cmd, as_json: bool) -> Result<i32, String> {
             let _lists = native_mods::Operation::start();
             let ready = abi_mods::pack::manifests(&folder)?;
             if !ready.is_empty() {
+                if together {
+                    return Err(
+                        "--together is only for exact-build [native] mods, not [abi].".into(),
+                    );
+                }
                 if version.is_some() {
                     return Err("A mod with [abi] isn't made for one version of the game: leave --version out.".into());
                 }
@@ -1615,6 +1627,7 @@ fn execute(command: Cmd, as_json: bool) -> Result<i32, String> {
                 &native_mods::Pack {
                     output,
                     source: !without_source,
+                    together,
                     add,
                 },
                 native_mods::Diagnostics {
@@ -3279,7 +3292,11 @@ fn mods(action: ModsCmd, as_json: bool) -> Result<(), String> {
                     "{}",
                     trf(
                         "Found {source}. Availability for {id} is unverified (installed {installed}).",
-                        &[("source", &latest.label()), ("id", &o.id), ("installed", &o.label())],
+                        &[
+                            ("source", &latest.label()),
+                            ("id", &o.id),
+                            ("installed", &o.label())
+                        ],
                     )
                 );
                 if !check {
@@ -5197,6 +5214,40 @@ mod tests {
         ] {
             assert!(parse(conflict).is_err(), "accepted {conflict:?}");
         }
+    }
+
+    #[test]
+    fn native_pack_together_is_explicit_and_defaults_to_standalone() {
+        let parse = |args: &[&str]| Cli::try_parse_from(args).unwrap().command;
+        assert!(matches!(
+            parse(&[
+                "horizon-launcher",
+                "native-pack",
+                "mods",
+                "--output",
+                "packed"
+            ]),
+            Some(Cmd::NativePack {
+                together: false,
+                ..
+            })
+        ));
+        assert!(matches!(
+            parse(&[
+                "horizon-launcher",
+                "native-pack",
+                "mods",
+                "--output",
+                "packed",
+                "--together",
+                "--without-source"
+            ]),
+            Some(Cmd::NativePack {
+                together: true,
+                without_source: true,
+                ..
+            })
+        ));
     }
 
     #[test]

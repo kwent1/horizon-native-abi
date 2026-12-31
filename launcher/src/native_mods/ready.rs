@@ -1,7 +1,9 @@
 //! Mods that bring ready-made builds (`docs/ready-made-native-mods.md`): choosing the ones that
 //! can be installed as they are, without Rust or a compiler, and making them for a mod's author.
 use super::prebuilt::Patching;
-use super::{dependencies, library_record, prebuilt, ready_policy, ready_runtime, Bundle};
+use super::{
+    dependencies, library_record, prebuilt, ready_group, ready_policy, ready_runtime, Bundle,
+};
 use crate::i18n::{tr, trf};
 use crate::rust_toolchain;
 use horizon_platform::mod_package::prebuilt::{self as format, Build, Library, Role};
@@ -10,6 +12,8 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
+#[path = "ready/group_pack.rs"]
+pub(in crate::native_mods) mod group_pack;
 
 /// Whether the mod in `dir` left its source out: only its ready-made builds can play.
 pub(super) fn sourceless(dir: &Path) -> bool {
@@ -26,18 +30,150 @@ fn source_digest(files: &BTreeMap<String, Vec<u8>>) -> String {
     )
 }
 
-/// `bundle`'s ready-made build for game build `revision` on this computer, checked against its
-/// record; `Err` says why one that is there can't be used.
-pub(super) fn of(bundle: &Bundle, revision: &str) -> Result<Option<Build>, String> {
-    // Most mods have none, and needn't be read for that.
-    if !bundle.dir.join(format::FOLDER).join(revision).is_dir() {
-        return Ok(None);
+/// Independently check the bytes a player receives even when the author omitted src/.
+pub(super) fn retained_digest(files: &BTreeMap<String, Vec<u8>>) -> String {
+    let mut hash = Sha256::new();
+    hash.update(b"horizon-group-retained-files-v2\0");
+    for (name, bytes) in files
+        .iter()
+        .filter(|(name, _)| !format::holds(name) && !name.starts_with("src/"))
+    {
+        hash.update((name.len() as u64).to_le_bytes());
+        hash.update(name.as_bytes());
+        hash.update((bytes.len() as u64).to_le_bytes());
+        hash.update(bytes);
     }
-    in_files(
-        &bundle.manifest,
-        &super::package::checked_files(bundle)?,
-        revision,
-    )
+    format!("{:x}", hash.finalize())
+}
+
+/// A grouped package cannot fall back to compiling a partial source set. Retain this fact
+/// even if its current SDK/image is missing or unusable.
+fn group_required(files: &BTreeMap<String, Vec<u8>>) -> bool {
+    #[derive(serde::Deserialize)]
+    struct Version {
+        version: u32,
+    }
+    // A slotted image without its build.json is not evidence of a standalone v1
+    // package either. Refuse it even if the author also included source.
+    if files.keys().filter(|name| format::holds(name)).any(|name| {
+        name.rsplit_once('/')
+            .is_none_or(|(slot, _)| !files.contains_key(&format!("{slot}/{}", format::RECORD)))
+    }) {
+        return true;
+    }
+    places(files).into_iter().any(|(revision, target)| {
+        let record = format!("{}{}", format::folder(&revision, &target), format::RECORD);
+        files.get(&record).is_some_and(|bytes| {
+            serde_json::from_slice::<Version>(bytes)
+                .ok()
+                .is_none_or(|record| record.version != format::RECORD_VERSION)
+        })
+    })
+}
+
+/// A structurally checked record can name the rest of a refused group, but is never
+/// an admitted build. Keep its roster even after the selected SDK filters every image.
+fn group_members(
+    manifest: &Manifest,
+    files: &BTreeMap<String, Vec<u8>>,
+    revision: &str,
+) -> Vec<String> {
+    let mut slots = places(files);
+    if let Some(host) = rust_toolchain::host() {
+        if let Some(at) = slots
+            .iter()
+            .position(|(game, target)| game == revision && target == host.target)
+        {
+            slots.swap(0, at);
+        }
+    }
+    for (game, target) in slots {
+        let record = format!("{}{}", format::folder(&game, &target), format::RECORD);
+        let Some(build) = files
+            .get(&record)
+            .and_then(|bytes| Build::parse(bytes, &game, &target).ok())
+        else {
+            continue;
+        };
+        if build.id != manifest.id || build.mod_version != manifest.version {
+            continue;
+        }
+        if let Some(group) = build.group {
+            return group
+                .plan
+                .members
+                .into_iter()
+                .map(|member| member.id)
+                .collect();
+        }
+    }
+    Vec::new()
+}
+
+/// An all-refused group must not be retried through a stock compile in the
+/// normal player path. This check has no compiler, SDK or selected revision.
+pub(super) fn requires_group(bundle: &Bundle) -> bool {
+    bundle.dir.join(format::FOLDER).is_dir()
+        && super::package::checked_files(bundle).map_or(true, |files| group_required(&files))
+}
+
+#[derive(Default)]
+pub(super) struct GroupOffer {
+    required: bool,
+    retained_sha256: Option<String>,
+    members: Vec<String>,
+}
+
+pub(super) struct Offer {
+    pub build: Result<Option<Build>, String>,
+    pub group: GroupOffer,
+}
+
+impl Offer {
+    pub(super) fn empty() -> Self {
+        Self {
+            build: Ok(None),
+            group: GroupOffer::default(),
+        }
+    }
+}
+
+pub(super) fn offer(bundle: &Bundle, revision: &str) -> Offer {
+    // The group can be of another revision/target: it must still be noticed before fallback.
+    if !bundle.dir.join(format::FOLDER).is_dir() {
+        return Offer::empty();
+    }
+    match super::package::checked_files(bundle) {
+        Ok(files) => {
+            let required = group_required(&files);
+            Offer {
+                build: in_files(&bundle.manifest, &files, revision),
+                group: GroupOffer {
+                    required,
+                    retained_sha256: required.then(|| retained_digest(&files)),
+                    members: if required {
+                        group_members(&bundle.manifest, &files, revision)
+                    } else {
+                        Vec::new()
+                    },
+                },
+            }
+        }
+        // This package has prebuilt files but cannot be checked; we cannot safely infer that
+        // its unknown record was standalone v1 and fall back to a partial compilation.
+        Err(error) => Offer {
+            build: Err(error),
+            group: GroupOffer {
+                required: true,
+                ..GroupOffer::default()
+            },
+        },
+    }
+}
+
+/// A checked ready image, for callers that only inspect suitability.
+pub(super) fn of(bundle: &Bundle, revision: &str) -> Result<Option<Build>, String> {
+    offer(bundle, revision).build
 }
 
 /// [`of`] the package with `manifest` and `files`.
@@ -58,6 +194,17 @@ pub(crate) fn in_files(
         return Ok(None);
     }
     let build = read(files, revision, host.target)?;
+    if group_required(files) && build.group.is_none() {
+        return Err(tr("an author-combined package requires its matching group record").into());
+    }
+    if let Some(group) = &build.group {
+        let (input, _) = group
+            .member(&build.id)
+            .ok_or("the group does not contain this mod")?;
+        if input.retained_sha256 != retained_digest(files) {
+            return Err(tr("the published files of the author-combined mod have changed").into());
+        }
+    }
     let (id, version) = (&manifest.id, &manifest.version);
     if build.id != *id || build.mod_version != *version {
         return Err(tr("it was made for another version of the mod").into());
@@ -111,6 +258,10 @@ pub(super) struct Candidate {
     pub changes: Vec<(String, bool)>,
     /// Whether it fills a published loop, whose function only the game's own files name.
     pub loops: bool,
+    pub group_required: bool,
+    pub retained_sha256: Option<String>,
+    pub group_members: Vec<String>,
+    pub unusable_reason: Option<String>,
 }
 
 impl Candidate {
@@ -119,6 +270,8 @@ impl Candidate {
         declared: &[dependencies::Dependency],
         present: &BTreeSet<&str>,
         build: Option<Build>,
+        group: GroupOffer,
+        unusable_reason: Option<String>,
     ) -> Self {
         let native = bundle.native();
         Self {
@@ -134,6 +287,10 @@ impl Candidate {
                 .collect(),
             loops: !native.r#loop.is_empty(),
             build,
+            group_required: group.required,
+            retained_sha256: group.retained_sha256,
+            group_members: group.members,
+            unusable_reason,
         }
     }
 }
@@ -143,6 +300,39 @@ impl Candidate {
 pub(super) struct Unusable {
     pub id: String,
     pub why: String,
+    /// All selected members of a group must be isolated as one unit.
+    pub group: Vec<String>,
+}
+
+fn group_inputs(mods: &[Candidate]) -> Vec<ready_group::Candidate<'_>> {
+    mods.iter()
+        .map(|candidate| ready_group::Candidate {
+            id: &candidate.id,
+            build: candidate.build.as_ref(),
+            source: candidate.source,
+            links: &candidate.links,
+            retained_sha256: candidate.retained_sha256.as_deref(),
+            group_required: candidate.group_required,
+            group_members: &candidate.group_members,
+            unusable_reason: candidate.unusable_reason.as_deref(),
+        })
+        .collect()
+}
+
+fn group_refusal(refused: ready_group::Refused) -> Unusable {
+    Unusable {
+        id: refused.ids.first().cloned().unwrap_or_default(),
+        why: refused.why,
+        group: refused.ids,
+    }
+}
+
+fn check_groups(mods: &[Candidate]) -> Result<(), Unusable> {
+    ready_group::validate(
+        &group_inputs(mods),
+        horizon_platform::mod_build::api_gen::functions::key,
+    )
+    .map_err(group_refusal)
 }
 
 /// The mods of `mods` (in load order) installed from their ready-made builds; the others compile.
@@ -151,6 +341,7 @@ pub(super) struct Unusable {
 /// can change a game function around its body, but only one library can change the body itself:
 /// mods that both do are compiled together, which merges their changes. A mod whose build can't be used and that has no source is refused, with the reason.
 pub(super) fn choose(mods: Vec<Candidate>) -> Result<BTreeMap<String, Build>, Unusable> {
+    check_groups(&mods)?;
     let key = |target: &String| horizon_platform::mod_build::api_gen::functions::key(target);
     let mut ready: BTreeMap<String, Build> = BTreeMap::new();
     let mut why: HashMap<String, String> = HashMap::new();
@@ -179,6 +370,8 @@ pub(super) fn choose(mods: Vec<Candidate>) -> Result<BTreeMap<String, Build>, Un
             let Some(build) = ready.get(id) else {
                 continue;
             };
+            // A group is an indivisible ready-made set even when its author included source.
+            let can_recompile = candidate.source && !candidate.group_required;
             let linked: BTreeSet<&String> = candidate.links.iter().collect();
             let optional_added =
                 candidate.source && linked.iter().any(|link| !build.links.contains_key(*link));
@@ -219,7 +412,7 @@ pub(super) fn choose(mods: Vec<Candidate>) -> Result<BTreeMap<String, Build>, Un
                     // Whether a change that is compiled here can really line up shows only then,
                     // so that is tried just where the two can't be compiled together.
                     None => (other.changes.iter())
-                        .filter(|(_, around)| candidate.source || !around)
+                        .filter(|(_, around)| can_recompile || !around)
                         .map(|(function, _)| key(function))
                         .collect(),
                 };
@@ -238,7 +431,8 @@ pub(super) fn choose(mods: Vec<Candidate>) -> Result<BTreeMap<String, Build>, Un
                         ),
                     ));
                     // One without source can only stay as it is, so the other one gives way.
-                    if candidate.source || !other.source || compiled(&other.id) {
+                    if can_recompile || !other.source || other.group_required || compiled(&other.id)
+                    {
                         break 'find;
                     }
                 }
@@ -247,6 +441,22 @@ pub(super) fn choose(mods: Vec<Candidate>) -> Result<BTreeMap<String, Build>, Un
         let Some((id, reason)) = out else {
             break;
         };
+        let group = ready_group::affected_group(&group_inputs(&mods), &id);
+        if mods
+            .iter()
+            .any(|candidate| candidate.id == id && candidate.group_required)
+        {
+            return Err(Unusable {
+                id,
+                why: if reason.is_empty() {
+                    "the author-combined group cannot be compiled again on the player's computer"
+                        .into()
+                } else {
+                    reason
+                },
+                group,
+            });
+        }
         ready.remove(&id);
         why.insert(id, reason);
     }
@@ -257,6 +467,7 @@ pub(super) fn choose(mods: Vec<Candidate>) -> Result<BTreeMap<String, Build>, Un
         Some(candidate) => Err(Unusable {
             id: candidate.id.clone(),
             why: why.remove(&candidate.id).unwrap_or_default(),
+            group: Vec::new(),
         }),
         None => Ok(ready),
     }
@@ -268,6 +479,7 @@ pub(super) fn choose_prebuilt_only(
     mods: Vec<Candidate>,
     invalid: &HashMap<String, String>,
 ) -> Result<BTreeMap<String, Build>, Unusable> {
+    check_groups(&mods)?;
     let inputs: Vec<_> = mods
         .iter()
         .map(|candidate| ready_policy::Input {
@@ -323,6 +535,7 @@ pub(super) fn choose_prebuilt_only(
         Unusable {
             id: id.to_owned(),
             why,
+            group: ready_group::affected_group(&group_inputs(&mods), id),
         }
     })?;
     Ok(mods
@@ -412,6 +625,89 @@ pub(super) fn check_sdk_runtime(
     })
 }
 
+/// Only actual fixed bodies of author-combined groups; a normal mixed source build
+/// must also compare its *actual* resulting patch with these before installation.
+pub(super) fn group_bodies(ready: &BTreeMap<String, Build>) -> BTreeMap<String, String> {
+    ready
+        .values()
+        .filter(|build| build.group.is_some())
+        .flat_map(|build| {
+            build.patches.iter().map(move |target| {
+                (
+                    horizon_platform::mod_build::api_gen::functions::key(target),
+                    build.id.clone(),
+                )
+            })
+        })
+        .collect()
+}
+
+/// The exact group image hashes also form the installation's staging check. A fresh
+/// hash of an altered input is not a replacement for its checked package commitment.
+pub(super) fn group_files(
+    ready: &BTreeMap<String, Build>,
+) -> Result<BTreeMap<String, String>, String> {
+    let mut files = BTreeMap::new();
+    for build in ready.values().filter(|build| build.group.is_some()) {
+        build.validate_group()?;
+        for library in &build.libraries {
+            if files
+                .insert(library.file.clone(), library.sha256.clone())
+                .is_some_and(|previous| previous != library.sha256)
+            {
+                return Err(format!("conflicting group image {}", library.file));
+            }
+        }
+    }
+    Ok(files)
+}
+
+/// The mod/patch rows which must actually load. Support files have checked hashes but
+/// no descriptor row (the native loader opens them as ordinary linked dependencies).
+pub(super) fn group_rows(
+    ready: &BTreeMap<String, Build>,
+) -> Result<BTreeMap<String, library_record::Library>, String> {
+    let mut rows = BTreeMap::new();
+    for build in ready.values().filter(|build| build.group.is_some()) {
+        build.validate_group()?;
+        for library in build
+            .libraries
+            .iter()
+            .filter(|library| library.role != Role::Support)
+        {
+            let row = library_record::Library {
+                file: library.file.clone(),
+                sha256: library.sha256.clone(),
+                kind: if library.role == Role::Patch {
+                    "patch"
+                } else {
+                    "mod"
+                }
+                .into(),
+                mod_id: build.id.clone(),
+                identity: library.identity.clone(),
+            };
+            if rows.insert(library.file.clone(), row).is_some() {
+                return Err(format!("duplicate group descriptor {}", library.file));
+            }
+        }
+    }
+    Ok(rows)
+}
+
+pub(super) fn group_retained(
+    ready: &BTreeMap<String, Build>,
+) -> Result<BTreeMap<String, String>, String> {
+    ready
+        .values()
+        .filter_map(|build| build.group.as_ref().map(|group| (build, group)))
+        .map(|(build, group)| {
+            let (input, _) = group.member(&build.id).ok_or("missing group member")?;
+            Ok((build.id.clone(), input.retained_sha256.clone()))
+        })
+        .collect()
+}
+
 /// The libraries of the `ready` mods (each with the folder it was unpacked into), in their order:
 /// first what they load, then the mods, then their changes to the game. `installed` are the files
 /// already going beside the game: one of the same name must be the same file.
@@ -434,6 +730,20 @@ pub(super) fn libraries(
         for (dir, build) in ready {
             for library in build.libraries.iter().filter(|l| l.role == role) {
                 let path = dir.join(build.path(&library.file));
+                if build.group.is_some() {
+                    // These are previously checked package paths. Reject a changed regular file
+                    // (including a substituted link) before it is copied or recorded.
+                    let meta = path.symlink_metadata().map_err(|e| e.to_string())?;
+                    if !meta.is_file()
+                        || crate::native_cache::linked(&meta)
+                        || library_record::sha256(&path)? != library.sha256
+                    {
+                        return Err(format!(
+                            "{}: checked group image changed: {}",
+                            build.id, library.file
+                        ));
+                    }
+                }
                 if let Some(other) = names.get(&name(&path)) {
                     if role == Role::Support && library_record::sha256(other)? == library.sha256 {
                         continue;
@@ -461,6 +771,8 @@ pub struct Pack {
     pub output: PathBuf,
     /// Whether they bring the mod's source.
     pub source: bool,
+    /// The author compiles the entire selected exact-build client set into one patch.
+    pub together: bool,
     /// Packages of the same mods made elsewhere, whose builds go into these.
     pub add: Vec<PathBuf>,
 }
@@ -519,6 +831,7 @@ pub(super) fn assemble(
         lines: Vec::new(),
         link,
         links: links.clone(),
+        group: None,
     };
     let patch = prebuilt::dylib_name(&Patching::for_mod(id).library());
     let mut files = BTreeMap::new();
@@ -601,6 +914,11 @@ pub(super) fn write(
     let mut add = |files: &BTreeMap<String, Vec<u8>>, from: &str| -> Result<(), String> {
         for (revision, target) in places(files) {
             let build = read(files, &revision, &target)?;
+            if build.group.is_some() {
+                return Err(format!(
+                    "{from}: an author-combined build must be packed with its whole group using --together"
+                ));
+            }
             if build.id != manifest.id {
                 continue;
             }

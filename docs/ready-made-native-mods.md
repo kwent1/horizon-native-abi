@@ -24,6 +24,14 @@ from before this feature refuses a package with `prebuilt/`.
 game's own record, the digest of the source, each library with its SHA-256 and role, the game functions it changes, and
 the mods it links with the build of each.
 
+Standalone packages continue to use record version 1. Author-combined packages use record
+version 2: every member has the same ordered, exact group plan and final commitment, a
+per-member compiled library and dependency identity, and the compiler's body/line inventory.
+The first resolver-ordered member alone carries the shared patch and the union of changes.
+The group plan also binds the files retained when source is omitted (including the manifest,
+Cargo metadata and resources). The final commitment binds the actual library bytes. Launchers
+which cannot read version 2 must not load it as a standalone image.
+
 ## Which build is used
 
 `launcher/src/native_mods/ready.rs` decides for the whole set of mods. A build is used when all of this holds:
@@ -53,8 +61,8 @@ horizon-mixins tool revisions: no mod tool runs, and the installation record's
 SDK's own libraries may still need to be fetched.
 
 This is an explicit client command, not a change to the default launcher window or legacy
-source-build behavior. Author package creation is unchanged. A dedicated server export always
-compiles and does not accept this flag; author-made combined body patches remain separate work.
+standalone source-build behavior. A dedicated server export always compiles and does not
+accept this flag.
 
 ## Changes to one game function
 
@@ -74,6 +82,33 @@ The rule for authors is in [Mixins](modding/src/concepts/native-route/2-mixins.m
 
 A game from before the line-up has no `line_up.rs` in its source. There a mod's links are part of its body copy, and one
 mod per function can be ready-made.
+
+### Author-combined patches
+
+Authors of a coordinated set can run `horizon-launcher native-pack MODS --output NEW_DIR
+--together --trust-native-code` (optionally `--without-source`). The complete selected native
+set, including linked code dependencies, is built once against an exact client SDK. The
+existing compiler orders and combines its body/line changes; no separate patch is built on
+the player. Both direct SDK and Registry compilation use the same group contract. The author
+needs a SDK with line-up support and at least one actual changed body; no unsupported older
+SDK or API-only group is silently published.
+
+Distribute **all** the resulting individual .hmods together. A group is not a multi-mod .hmod
+or a new trust grant. Matching source-bearing and source-less group packages are admitted
+only as a complete ordered set, including the exact compiled SDK, linked libraries, group
+commitment and current dependency selection. A missing, disabled, mismatched or filtered
+member refuses the group together in both normal and strict client policies, never
+partially compiles it. Unknown or malformed group formats fail closed. A separate body
+on the same target cannot be installed beside the group; line-only outsiders remain
+compatible with the normal line-up. Author output uses a new directory, staging the
+checked packages before publishing the set. `--add` accepts prior variants only if
+all members of each exact game/platform slot are represented, with the same ordered
+inputs; replacing a variant publishes the whole slot. Removing only the record but
+leaving prebuilt files is refused; if *all* ready data are deliberately stripped from a
+source-bearing archive, what remains is an ordinary source project. A surviving group
+peer still refuses its absent ready member, and strict mode refuses any missing ready
+image.
+
 
 ## Trust
 

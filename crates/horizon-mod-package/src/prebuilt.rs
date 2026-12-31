@@ -14,8 +14,12 @@ use std::collections::{BTreeMap, HashSet};
 pub const FOLDER: &str = "prebuilt";
 /// The record in each build's folder.
 pub const RECORD: &str = "build.json";
-/// The record format this build reads.
+/// The standalone record format, retained for every ordinary ready-made mod.
 pub const RECORD_VERSION: u32 = 1;
+/// The client author-combined group format. Old launchers refuse it rather than omit the group.
+pub const GROUP_RECORD_VERSION: u32 = 2;
+mod group;
+pub use group::{Group, GroupInput, GroupMember, GroupPlan};
 /// The most one library may weigh, unpacked.
 pub const MAX_LIBRARY: u64 = 256 << 20;
 /// The most a package's ready-made builds may weigh together, unpacked.
@@ -90,6 +94,8 @@ pub struct Build {
     /// The mods its library links, each with the [`Build::link`] it was linked to.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub links: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<Group>,
 }
 
 impl Build {
@@ -100,10 +106,13 @@ impl Build {
             version: u32,
         }
         let place = format!("{FOLDER}/{horizon}/{target}/{RECORD}");
+        if bytes.len() as u64 > MAX_RECORD {
+            return Err(format!("{place}: record is too large"));
+        }
         let format: Format = serde_json::from_slice(bytes).map_err(|e| format!("{place}: {e}"))?;
-        if format.version != RECORD_VERSION {
+        if ![RECORD_VERSION, GROUP_RECORD_VERSION].contains(&format.version) {
             return Err(format!(
-                "{place} has format {}; this Horizon reads {RECORD_VERSION}",
+                "{place} has format {}; this Horizon reads {RECORD_VERSION} and {GROUP_RECORD_VERSION}",
                 format.version
             ));
         }
@@ -132,6 +141,9 @@ impl Build {
                 "{place}: the patch library and its functions don't agree"
             ));
         }
+        build
+            .validate_group()
+            .map_err(|why| format!("{place}: {why}"))?;
         Ok(build)
     }
 
@@ -291,7 +303,8 @@ mod tests {
                 (|j| j["horizon"] = "b".repeat(40).into()) as fn(&mut serde_json::Value),
                 "another build",
             ),
-            (|j| j["version"] = 2.into(), "has format 2"),
+            (|j| j["version"] = 3.into(), "has format 3"),
+            (|j| j["version"] = 2.into(), "group record is missing"),
             (|j| j["libraries"][0]["file"] = "../x.so".into(), "invalid"),
             (
                 |j| j["libraries"][1]["file"] = "LIBGEMS.so".into(),
