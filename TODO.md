@@ -1,0 +1,111 @@
+# Horizon native ABI roadmap
+
+**Goal** — A mod author writes ordinary Rust against `mod_api` and compiles once per supported platform. Players can run the same binary on compatible Horizon builds without installing Rust or Cargo. Preserve behavior and aim to match or beat the current native Rust dylib on equivalent workloads.
+
+**Next task** — Run one unchanged **generated** DLL on two compatible full Horizon game builds. Start with the steps below. Keep `generated-native` opt-in while this work is in progress.
+
+[Build guide](crates/horizon-mod-native-bridge/README.md) · [Baseline results](prototype/results.md) · [Method inventory](prototype/coverage.tsv) · [Replay evidence](prototype/replay.csv) · [Repository rules](AGENTS.md)
+
+## Start here
+
+1. Read the linked baseline and check the working tree. Work in the private `kwent1/horizon-native-abi` repo. Preserve other contributors' changes. Upstream submission needs separate authorization.
+2. Run the [fast checks](#fast-checks) on the current checkout. Build and stage the [probe](crates/horizon-mod-native-bridge/examples/shared/probe.rs) **once** using the [packaging helper](tools/native_bridge.py). Keep its DLL, manifest and metadata outside Git. Record the DLL SHA-256 and SDK revision.
+3. Build game A with `--features generated-native`. For game B, introduce a compatible, unrelated API addition that shifts import order. Use two distinct game build IDs. Keep the original guest binary and manifest unchanged.
+4. Use isolated game directories per [AGENTS.md](AGENTS.md). Set `HORIZON_EXPERIMENTAL_NATIVE_C` to the absolute package directory for each process. Start with the [existing game harness](tools/native_frame_bench/README.md) and adapt it to the [generated loader](crates/horizon-mod-host/src/native_c.rs). The old timing harness uses a different C entry point.
+5. Verify setup, HUD reads and writes, post-tick behavior, level lookup, the 32-ID batch and cancellation. The test probe deliberately cancels world rendering for missing or unexpected batches. Use the fixture world and keep it away from normal saves.
+6. Add negative cases for a changed required signature, a bad DLL digest and a mismatched target. Verify rejection before gameplay dispatch. Repeat the existing pinned Rust loader rejection tests.
+7. Record both build IDs, feature flags, DLL hashes before and after, observed callback outcomes and rejection reasons in `prototype/`. Link the evidence in phase 4. The standalone replay matrix alone cannot close this task.
+
+**Preview milestone** — Demonstrate the full-game replay above, test an existing mod, publish the measured performance gap and document known limitations. A 2–3 day preview is a planning target. The remaining production work continues below.
+
+## Baseline at `da9889ad`
+
+| Evidence | Result |
+| --- | --- |
+| Catalog | 3,379 distinct methods. 3,318 generated, 24 local accessors and 37 with open restrictions or gaps |
+| Executed behavior | 3 hooks and 6 host calls. 3,552 cases per pairing across two standalone hosts and two probe DLLs |
+| Tests | 829 active Rust tests and 3 packaging tests passed. 57 Rust tests were ignored |
+| Warm allocations | Zero measured Rust allocations or reallocations in the host and both DLLs for the three timed fixtures |
+| Median paired overhead | +338 ns for HUD tick, +466 ns for the prefilled entity batch and +507 ns for the 4,096-position scan |
+
+The generated path was slower in all three fixtures. The catalog measures emitted bindings. Runtime coverage and full-game performance need their own evidence. The initial loader supports one trusted Windows x64 MSVC client package with no extra capabilities.
+
+## Phase 1 — Foundation
+
+- [x] Implement an experimental versioned C ABI for native mods.
+- [x] Prove cross-build compatibility of the initial hand-written prototype.
+- [x] Generate native bindings from Horizon's shared API catalog.
+- [x] Keep the same Rust mod source and `#[mod_api::horizon_mod]` entry across both native builds.
+- [x] Reuse buffers and remove warm allocations from the measured hot paths.
+- [x] Implement automated comparisons against direct Rust and a matching Rust dylib.
+- [x] Publish the prototype, inventory and results in the private repository.
+
+## Phase 2 — Complete public API coverage
+
+Use [coverage.tsv](prototype/coverage.tsv) as the work queue. Start with the [guest generator](crates/horizon-mod-api-gen/src/wire/calls.rs), [host generator](crates/horizon-mod-api-gen/src/wire/host.rs) and [bridge tests](crates/horizon-mod-native-bridge/src/host/tests.rs). Fix the shared cause for each group. Regenerate the inventory and explain every status change.
+
+- [ ] **4 partial methods** — Test calling a held handler in the reverse direction. Cover `EntityRenderStateModifier::modify` and the three `ClientItemExtensions` armor methods. Verify mutations, return values, owner-thread checks and stale handles.
+- [ ] **7 unsupported methods** — Handle the six path-related signatures and `ServerHost::enchantment_level_for`. Test ownership, platform path round trips and invalid inputs.
+- [ ] **24 excluded methods** — Group the 13 registrar methods, 3 client requests, 7 hooks and 1 block-entity callback by shared type or lifetime requirements. Implement and test each group.
+- [ ] **2 denied methods** — Resolve clipboard reads and writes through an explicit permission decision. Test the denied path. Keep restrictions in force unless approved.
+- [ ] Audit the entire public Rust API against the catalog. Identify missing callable methods, local helpers and intentionally pinned internals. Flag new unclassified declarations in checks.
+- [ ] Support registration, persistence, resource ownership, handler teardown, thread transitions and nested dispatch. Test failures and cleanup during reload and shutdown.
+
+## Phase 3 — Reach native performance
+
+- [ ] Profile dispatch, scope checks, encoding, copying and callback work separately. Keep validation enabled.
+- [ ] Generate specialized fast paths by argument and return shape. Compare each with the published encoding and reference behavior.
+- [ ] Remove avoidable copying and allocations. Measure cold startup, warm calls, retained memory and allocation counts in each image.
+- [ ] Run randomized, matched full-release gameplay benchmarks for unmodded Horizon, pinned Rust dylibs, generated native DLLs and WASM. Use the same scene, game settings, seed, entity population and equivalent mod work. Verify outputs before timing.
+- [ ] Record FPS, p50/p95/p99 frame times, milliseconds per tick (MSPT), callback times, allocations, run order and raw samples. Report paired differences with 95% confidence intervals.
+- [ ] Define a practical parity margin before the run. Demonstrate parity or improvement against pinned Rust on representative workloads. If results are inconclusive, report uncertainty and retain the opt-in default.
+
+## Phase 4 — Prove compatibility
+
+- [ ] **First priority** — Complete the two-game-build replay in [Start here](#start-here) and link its evidence.
+- [ ] Generate differential fixtures for every supported API shape. Extend the [current fixture](crates/horizon-mod-native-bridge/examples/shared/conformance.rs) to compare return values, side effects, order, errors, mutation, cancellation and cleanup.
+- [ ] Test Dreams Menu's Horizon port with its original Rust source. Record the exact version, APIs used, missing capabilities and behavioral comparison. Respect its ARR license and keep third-party source and binaries out of this repo unless permitted.
+- [ ] Test complex client and server mods, including registration, rendering, persistence, networking and lifecycle hooks.
+- [ ] Load multiple simultaneous mods. Check handler ownership, isolation, event order, cancellation and failure containment.
+- [ ] Support backward-compatible API evolution. Keep earlier DLLs as fixtures. Accept additive changes and reject incompatible required calls with useful errors. Address the current full-catalog check for unused methods.
+
+## Phase 5 — Distribution
+
+- [ ] Integrate automatic native ABI generation and compilation into Horizon's SDK. Keep the existing Rust modding API and remove manual wrapper steps for authors.
+- [ ] Support precompiled `.hmod` packages with per-platform binaries, manifest identity, integrity checks and clear compatibility errors.
+- [ ] Preserve optional viewable source and author license files, including ARR packages. Never compile bundled source on a player's machine.
+- [ ] Integrate automatic package selection and loading into the launcher. Test installation, upgrades and rollback on a clean machine without Rust or Cargo.
+- [ ] Build and test Windows, Linux and macOS targets independently. Verify platform-specific loader checks and reject wrong-platform artifacts.
+- [ ] Preserve WASM, builtins, exact-build Rust dylibs and advanced native mods. Keep mixins and direct Rust internals on the pinned route unless a stable public contract exists.
+
+## Phase 6 — Production readiness
+
+- [ ] Review every unsafe boundary for pointer lifetimes, aliasing, allocator ownership, panic containment, invalid descriptors, malformed buffers and thread safety. Native code runs with the player's privileges.
+- [ ] Add automated compatibility replay and performance regression checks. GitHub Actions was disabled on the private snapshot. Review inherited workflows before enabling automation.
+- [ ] Test existing mod packs and record compatibility, crashes, memory growth and performance across long sessions.
+- [ ] Document author migration, supported APIs, packaging, licensing, diagnostics, fallback behavior and developer workflows.
+- [ ] Prepare a focused upstream PR when authorized. Include the compatibility matrix, reproducible results and unresolved limits.
+- [ ] Make the stable ABI the default native path only after compatibility, security, performance, platform and rollback checks pass and maintainers approve.
+
+## Fast checks
+
+Run from the repository root. Reuse the Cargo target directory between edits.
+
+```powershell
+cargo check --locked -p horizon-mod-native-bridge --features host,guest --examples --config profile.dev.package.horizon-mod-api-gen.opt-level=0
+cargo test --locked -p horizon-mod-native-bridge --features host,guest --lib --config profile.dev.package.horizon-mod-api-gen.opt-level=0
+python tools/test_native_bridge.py
+```
+
+Test one representative case for each new data shape, implement the related methods together, then regenerate the full catalog. Rerun failing tests by name while fixing the cause. Keep the published WASM compatibility checks intact. Once focused checks pass, run the wider suite.
+
+```powershell
+cargo test --locked -p horizon-mod-native-bridge --features host,guest -p horizon-mod-api-gen -p horizon-mod-vocab --lib
+cargo check --locked -p horizon-mod-host --no-default-features --features generated-native
+python tools/check_layers.py
+python tools/check_public_tree.py
+```
+
+Use the [release comparison instructions](crates/horizon-mod-native-bridge/README.md#reproduce-the-comparison) for performance changes. Replay prior binaries with [replay_bridge.py](tools/native_frame_bench/replay_bridge.py). Keep game assets, credentials, compiled artifacts and caches out of Git.
+
+**At each handoff**, check off only verified work. Link the relevant commit and evidence, list remaining failures or skipped tests and update the next task at the top. Keep this roadmap aligned with the latest inventory and measurements.
