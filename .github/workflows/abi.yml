@@ -49,6 +49,7 @@ jobs:
           rustup default stable
           rustc -vV
           # The generator runs for seconds here; optimizing it takes minutes.
+          mkdir -p "${CARGO_HOME:-$HOME/.cargo}"
           printf '[profile.dev.package.horizon-mod-api-gen]\nopt-level = 0\n' >> "${CARGO_HOME:-$HOME/.cargo}/config.toml"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
