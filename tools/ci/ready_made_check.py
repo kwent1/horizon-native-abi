@@ -5,7 +5,7 @@
                                               and without their source, and checks the same mods compiled together
   ready_made_check.py play LAUNCHER SDK OUT   on a computer without Rust: installs those packages and starts the game
 
-SDK is a folder `tools/prebuilt_game.py build` made. The mods all change the same two
+SDK is a folder `tools/prebuilt_game.py build` made. The mods all change the same few
 functions, which the game runs before it needs any Minecraft file: it then stops at the missing prepared files, whose
 message the mods have changed.
 """
@@ -19,6 +19,7 @@ import sys
 import tempfile
 import time
 import tomllib
+import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -27,6 +28,8 @@ VERSION = "developer-ready-made-check"
 EXE = ".exe" if sys.platform == "win32" else ""
 # `line_first` asks to be before `line_high`; the others go by their numbers.
 STARTS = ["first", "high", "low", "user", "crate 42"]
+# One mod runs before a function whose inside another one changes.
+MADE = ["high", "inside"]
 RESULTS = " [first] [high] [low]"
 
 sys.path.insert(0, str(ROOT / "tools"))
@@ -103,8 +106,9 @@ class Computer:
         install_base_client(sdk, version)
         if rust:
             # What mixins copy the game's functions out of.
-            subprocess.run(["git", "archive", "-o", str(version / "developer-source.tar"), self.revision], cwd=ROOT,
-                           check=True)
+            # With LF, as the game build's own copy.
+            subprocess.run(["git", "-c", "core.autocrlf=false", "-c", "core.eol=lf", "archive",
+                            "-o", str(version / "developer-source.tar"), self.revision], cwd=ROOT, check=True)
         (version / ".installed").touch()
         homes = {key: root / key.lower() for key in ("HOME", "HORIZON_HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME",
                                                      "XDG_CACHE_HOME", "HORIZON_LAUNCHER_TRASH",
@@ -139,6 +143,17 @@ class Computer:
         log = self.home / "native/build.log"
         return log.read_text(encoding="utf-8", errors="replace") if log.is_file() else ""
 
+    def install(self, packages):
+        """Puts the packages in the game folder and turns each on, as the Mods page does; returns their ids."""
+        folder = self.game_home / "horizon-native-mods"
+        shutil.copytree(packages, folder)
+        ids = set()
+        for path in folder.glob("*.hmod"):
+            with zipfile.ZipFile(path) as package:
+                ids.add(tomllib.loads(package.read("horizon-mod.toml").decode("utf-8"))["id"])
+        (self.game_home / "horizon-mods.txt").write_text("".join(f"mod.{name}:true\n" for name in sorted(ids)))
+        return ids
+
     def played(self):
         """The folder of the version the launcher built, and its record."""
         found = [path.parent for path in (self.home / "versions").glob("*/native-mods.json")]
@@ -159,10 +174,11 @@ class Computer:
         starts = re.findall(r"ready: head (.+), dedicated true", done.stdout)
         if starts != STARTS:
             sys.exit(f"the changes to the start ran as {starts}, not {STARTS}")
-        inside = re.escape(str(Path("none") / "inside"))
-        if not re.search(rf"game files are missing: no horizon-resources\.json in .*{inside}\n[^\n]*(\n[^\n]*)*"
-                         + re.escape(RESULTS), done.stdout):
-            sys.exit(f"the message has no changed folder, or its end isn't{RESULTS}")
+        made = re.findall(r"ready: made (\w+)", done.stdout)
+        if made != MADE:
+            sys.exit(f"the changes around and inside one function ran as {made}, not {MADE}")
+        if not re.search(r"(?s)game files are missing: no horizon-resources\.json in .*" + re.escape(RESULTS), done.stdout):
+            sys.exit(f"the message doesn't end with{RESULTS}")
         print("The mods' changes ran in their order.")
 
 
@@ -209,9 +225,7 @@ def play(launcher, sdk, out, root):
     names = {path.name for path in MODS.iterdir() if path.is_dir()}
     for kind in ("with-source", "without-source"):
         player = Computer(launcher, sdk, root / kind, rust=False)
-        packages = player.game_home / "horizon-native-mods"
-        shutil.copytree(out / kind, packages)
-        found = {path.name.rsplit("-", 1)[0] for path in packages.glob("*.hmod")}
+        found = player.install(out / kind)
         if found != names:
             sys.exit(f"{kind} has the packages {found}, not {names}")
         player.run("native-build", "--version", VERSION, "--trust-native-code")
