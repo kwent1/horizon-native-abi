@@ -268,7 +268,7 @@ impl Launcher {
                 (!offer.authors.is_empty()).then(|| fact(tr("Made by"), offer.authors.clone())),
             )
             .child(fact(tr("Comes from"), source))
-            .child(fact(tr("Made for"), offer.target.clone()))
+            .child(fact(tr("Made for"), offer.platform().into()))
             .children(offer.clipboard.then(|| {
                 fact(
                     tr("Clipboard"),

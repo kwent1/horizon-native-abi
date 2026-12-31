@@ -114,7 +114,7 @@ fn a_file_put_into_the_mods_folder_is_found_and_moved_by_the_install() {
     fs::create_dir_all(&folder).unwrap();
     let inside = folder.join("anything.hmod");
     fs::copy(&file, &inside).unwrap();
-    assert_eq!(put_in(home.path()), [inside.clone()]);
+    assert_eq!(put_in(home.path()), std::slice::from_ref(&inside));
     assert!(home.start().packages.is_empty());
 
     let offer = home.offer(&inside).unwrap();

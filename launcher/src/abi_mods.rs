@@ -230,6 +230,19 @@ impl Offer {
             false => format!("{} ({})", self.name, self.id),
         }
     }
+
+    /// The platform as players know it.
+    pub fn platform(&self) -> &str {
+        match self.target.as_str() {
+            "x86_64-pc-windows-msvc" => "Windows (x64)",
+            "aarch64-pc-windows-msvc" => "Windows (ARM64)",
+            "x86_64-unknown-linux-gnu" => "Linux (x64)",
+            "aarch64-unknown-linux-gnu" => "Linux (ARM64)",
+            "x86_64-apple-darwin" => "macOS (Intel)",
+            "aarch64-apple-darwin" => "macOS (Apple Silicon)",
+            other => other,
+        }
+    }
 }
 
 fn hex(digest: impl AsRef<[u8]>) -> String {
@@ -289,13 +302,9 @@ pub fn offer_from(
     game: &Game,
     settings: &Settings,
 ) -> Result<Offer, String> {
-    let dir = home.join(DIR);
-    fs::create_dir_all(&dir).map_err(at(&dir))?;
-    let mut file = tempfile::Builder::new()
-        .prefix(".offer-")
-        .suffix(".part")
-        .tempfile_in(&dir)
-        .map_err(at(&dir))?;
+    // Not in the game folder: a launcher that is killed would leave it there.
+    let dir = std::env::temp_dir();
+    let mut file = tempfile::NamedTempFile::new_in(&dir).map_err(at(&dir))?;
     let copied = std::io::copy(&mut source.take(MAX_PACKAGE + 1), &mut file).map_err(at(&dir))?;
     if copied > MAX_PACKAGE {
         return Err(tr("The file is too big for a mod.").into());
