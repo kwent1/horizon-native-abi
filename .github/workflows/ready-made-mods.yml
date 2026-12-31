@@ -159,6 +159,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix: *systems
+    env:
+      RUSTUP_AUTO_INSTALL: '0'
     steps:
       - *checkout
       - *python
@@ -171,18 +173,58 @@ jobs:
           path: packages
       - name: Take Rust and the compilers away
         run: |
+          if [[ ${GITHUB_ACTIONS:-} != true || ${RUNNER_ENVIRONMENT:-} != github-hosted ]]; then
+            echo 'Compiler cleanup requires a disposable GitHub-hosted runner.' >&2; exit 1
+          fi
+          if [[ "$RUNNER_OS" == macOS && ( "${CARGO_HOME:-$HOME/.cargo}" != "$HOME/.cargo" ||
+                                            "${RUSTUP_HOME:-$HOME/.rustup}" != "$HOME/.rustup" ) ]]; then
+            echo 'Unexpected Rust homes on the clean Mac; not removing them.' >&2; exit 1
+          fi
           rm -rf "${CARGO_HOME:-$HOME/.cargo}" "${RUSTUP_HOME:-$HOME/.rustup}"
+          absent=(rustc cargo gcc cc clang)
           if [ "$RUNNER_OS" = Linux ]; then
             sudo rm -f /usr/bin/{cc,gcc,g++,c++,clang,ld}* /usr/bin/x86_64-linux-gnu-{gcc,g++,ld}*
           elif [ "$RUNNER_OS" = Windows ]; then
             rm -rf /c/mingw64 /c/msys64 /c/Strawberry '/c/Program Files/LLVM'
-          else
-            # What is left in /usr/bin only starts Xcode's tools.
-            sudo mkdir /private/var/no-compilers
+          elif [ "$RUNNER_OS" = macOS ]; then
+            # Remove Homebrew's real compiler installations, including keg-only versions.
+            if command -v brew >/dev/null; then
+              export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_AUTOREMOVE=1
+              installed=$(brew list --formula -1)
+              while IFS= read -r formula; do
+                case "$formula" in
+                  rust|rustup|rustup-init|rust@*|gcc|gcc@*|llvm|llvm@*) brew uninstall --formula --force --ignore-dependencies "$formula" ;;
+                esac
+              done <<< "$installed"
+            fi
+            # Even 'rustc --version' can install Rust again through a leftover proxy.
+            absent=(rustc cargo rustup)
+            hash -r
+            for tool in "${absent[@]}"; do
+              while found=$(type -P "$tool"); do
+                case "$found" in
+                  "$HOME"/*|/opt/homebrew/*|/usr/local/*) rm -f -- "$found" ;;
+                  *) echo "Unexpected $tool location: $found" >&2; exit 1 ;;
+                esac
+                if [[ -e "$found" || -L "$found" ]]; then echo "Could not remove $found" >&2; exit 1; fi
+                hash -r
+              done
+            done
+            # Keep the developer tools inaccessible even via their moved absolute paths.
+            sudo mkdir -m 700 /private/var/no-compilers
             sudo mv /Applications/Xcode*.app /Library/Developer/CommandLineTools /private/var/no-compilers/
+            if [[ -x /private/var/no-compilers ]]; then echo 'Developer tools are still accessible' >&2; exit 1; fi
+            for tool in cc gcc clang c++ g++ clang++; do
+              while IFS= read -r found; do
+                # Only Apple's inert system launchers may remain, even behind another PATH match.
+                if [[ "$found" == "/usr/bin/$tool" ]] && ! "$found" --version; then continue; fi
+                echo "Compiler is still present: $found" >&2; exit 1
+              done < <(type -aP "$tool" || :)
+            done
+          else
+            echo "Unsupported clean-player platform: $RUNNER_OS" >&2; exit 1
           fi
-          for tool in rustc cargo gcc cc clang; do
-            if [ "$RUNNER_OS" = macOS ] && ! "$tool" --version; then continue; fi
+          for tool in "${absent[@]}"; do
             if command -v "$tool"; then echo "$tool is still here"; exit 1; fi
           done
       - run: python tools/ci/ready_made_check.py play bin/horizon-launcher* prebuilt packages
