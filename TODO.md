@@ -1,6 +1,8 @@
 # Horizon native ABI roadmap
 
-**Goal** — A mod author writes ordinary Rust against `mod_api` and compiles once per supported platform. Players can run the same binary on compatible Horizon builds without installing Rust or Cargo. Preserve behavior and aim to match or beat the current native Rust dylib on equivalent workloads.
+**Goal** — Every native mod works as it does today, but ships ready to run, like a Java `.jar`: the player puts one file in and starts the game, and nothing is compiled on their computer. There are two routes. Mods that use only `mod_api` ship through this ABI, and one file runs on many game builds. Mods with mixins or game internals need a ready-made build for each game build.
+
+**For the ABI route** — A mod author writes ordinary Rust against `mod_api` and compiles once per supported platform. Players can run the same binary on compatible Horizon builds without installing Rust or Cargo. Preserve behavior and aim to match or beat the current native Rust dylib on equivalent workloads.
 
 **Next task** — Record the evidence of the two-game-build replay, then repeat it on builds of `main`. Keep `generated-native` opt-in while this work is in progress.
 
@@ -79,6 +81,7 @@ Use [coverage.tsv](prototype/coverage.tsv) as the work queue. Start with the [gu
 - [ ] Integrate automatic package selection and loading into the launcher. Test installation, upgrades and rollback on a clean machine without Rust or Cargo.
 - [ ] Build and test Windows, Linux and macOS targets independently. Verify platform-specific loader checks and reject wrong-platform artifacts. *[abi.yml](.github/workflows/abi.yml) does this for the loader on Windows x64, Linux x64 and both kinds of Mac. Left: a full game with a mod on macOS, and Windows and Linux on ARM64.*
 - [ ] Preserve WASM, builtins, exact-build Rust dylibs and advanced native mods. Keep mixins and direct Rust internals on the pinned route unless a stable public contract exists.
+- [ ] Ship mods with mixins or game internals without compiling them on the player's computer. Players get a library already built for their exact game build and platform, with the same functions as a local build, and a clear message when there is none for their build.
 
 ## Phase 6 — Production readiness
 
