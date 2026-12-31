@@ -47,7 +47,10 @@ bridge = 1
 ```
 
 `bridge` is the revision of the native bridge, which is 1 today. A mod with `[abi]` uses the mod API only, so it has no
-`[native]`, `[wasm]`, `[[internals]]`, `[[jar]]` or `builtin`.
+`[native]`, `[wasm]`, `[[internals]]`, `[[jar]]` or `builtin`. Its side follows the ordinary manifest:
+`client` is local to the player's game, `server` runs on a dedicated or integrated server without requiring joining
+clients to carry it, and `both` is required on both installations. The normal restrictions on a server-only mod's
+client hooks and registrations still apply.
 
 A mod that reads or writes the player's clipboard adds `clipboard = true` under `[abi]`. Without it a read answers
 `None` and a write `false`. With it the game's own rule stays: only while a key, mouse or typed-text event is handled.
@@ -131,7 +134,7 @@ your computer should stay private.
 
 ## Install a package
 
-In the launcher, for a Horizon instance whose game opens these packages, do one of these:
+In the launcher, for a Horizon instance whose game opens these packages, do one of these for client-only packages:
 
 - drop the `.hmod` on the window, or choose **Add a file** on Home's Installed mods;
 - put it into the instance's `horizon-mods/` folder, as with a Java jar: the launcher finds it there and asks;
@@ -173,13 +176,16 @@ HORIZON_EXPERIMENTAL_NATIVE_C=/path/to/my_mod.hmod target/release/horizon-client
 ```
 
 The game's data has to be prepared first. `horizon-prepare --prepare` needs a full JDK 25, not only a Java runtime.
+A server or two-sided package can be handed to the experimental loader in the same way on a dedicated server or a
+client with an integrated server. The launcher currently accepts only client-only packages. A dedicated server
+refuses a client-only package before it unpacks or executes any library code.
 
 **Only open packages you trust.** A library runs with all your rights from the moment it loads, before any
 compatibility check. SHA-256 shows that a file is damaged or changed. It doesn't show who made it.
 
 At startup the game:
 
-1. checks the zip's layout, the manifest, and that the manifest is the one the package was made with;
+1. checks the zip's layout, the manifest, that the manifest is the one the package was made with, and the installation side;
 2. takes the library for its own platform, and checks its SHA-256 and file type;
 3. writes it to `.horizon-abi-cache/<sha256>/` in the game folder, because the system loads libraries from files. A
    library already there is compared with the package's and replaced if it differs;
@@ -227,7 +233,7 @@ HORIZON_EXPERIMENTAL_NATIVE_C=/mods/first.hmod:/mods/second.hmod target/release/
 | `the mod is made for native bridge N; this Horizon has 1` | The mod and the game are of different bridge revisions: update the older one |
 | `native bridge descriptor mismatch: ...` | The library was compiled with another manifest, or for another platform or bridge: compile it again |
 | `this game changed or removed ... since the mod was built` | The mod uses a call that is different now: compile it against this game's SDK |
-| `the native bridge runs side = "client" mods only` | Server and two-sided mods need the pinned native route or WebAssembly |
+| `a client-only native mod cannot run on a dedicated server` | Leave the client-only package off the server |
 
 ### Older mods
 
@@ -251,16 +257,15 @@ There is no silent fallback. The game doesn't try another package or build the s
 
 | The mod needs | Route |
 | --- | --- |
-| The mod API on the client, compiled once | This package |
+| The mod API on the client or server, compiled once | This package (server and both-side packages through the experimental loader) |
 | Mixins, internals, bridges, added state | [Pinned native mod](modding/src/how-to/native-mods.md), built for one game build |
-| The server or both sides | Pinned native mod or [WebAssembly](modding/src/how-to/wasm-mods.md) |
 | Blocks, items, textures and data only | [Content mod](modding/src/how-to/content-mods.md) |
 
 [The method inventory](../prototype/coverage.tsv) lists what the bridge supports, method by method.
 
 ## Move an existing mod
 
-1. Remove what the bridge doesn't have: `[native]` tables, internals, server hooks, and calls marked unsupported,
+1. Remove what the bridge doesn't have: `[native]` tables, internals, and calls marked unsupported,
    excluded or denied in the inventory.
 2. Write the `[abi]` manifest beside the old one. Keep `id` the same, so settings and dependencies still find the mod.
 3. Make and run a package as above. The same Rust source can go on building as a pinned native mod.
@@ -268,7 +273,7 @@ There is no silent fallback. The game doesn't try another package or build the s
 ## Limits
 
 - The mod registry doesn't list these mods yet. Updates come from GitHub releases or a new file.
-- Client mods only.
+- Launcher installation is client-only. Server and both-side packages use the explicit experimental loader.
 - macOS is experimental until a full game there has run a package.
 - The older test folder with `native-bridge.json` still works on Windows and is unchanged.
 
@@ -290,8 +295,12 @@ cargo test --locked --manifest-path launcher/Cargo.toml --lib abi_mods
 python tools/launcher_abi_mod.py build /tmp/abi && python tools/launcher_abi_mod.py check /tmp/abi
 ```
 
-`native_abi_package.py` compiles four small mods to real libraries, packs them and loads the `.hmod` files with the
-game's loader. It runs one alone, then three together, and lets one of the three fail. `launcher_abi_mod.py check`
+`native_abi_package.py` compiles six small mods to real libraries, packs them and loads the `.hmod` files with the
+game's loader. It runs one alone, then three together, and lets one of the three fail. The two sided fixtures also
+run against the game's exact pinned Rust SDK and compare their registered network channels, replies, HUD/render
+dispatch, saved data after reopening, successful and refused reloads, and shutdown on isolated dedicated and
+integrated test hosts. The dedicated package run refuses a client-only package without stopping the other mods.
+These tests do not open a full graphical game. `launcher_abi_mod.py check`
 refuses to run where Rust is on the `PATH`. It installs, updates, rolls back and removes mods with the real launcher, one
 and two at a time, and loads them with the game's loader each time. It doesn't start a whole game, which needs
 Minecraft's files and an account.

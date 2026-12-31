@@ -42,7 +42,7 @@ class PackageTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     native_bridge.manifest_bytes(self.manifest)
 
-    def test_disallow_internal_and_server_mods(self):
+    def test_disallow_internals_and_legacy_server_mods(self):
         for data in [b'[native]\n', b'internals=["engine"]', b'builtin=true']:
             self.manifest.write_bytes(b'side="client"\ncapabilities=[]\n' + data)
             with self.assertRaises(ValueError):
@@ -61,6 +61,17 @@ class PackageTests(unittest.TestCase):
         self.manifest.write_bytes(b'side="client"\ncapabilities=[]\n[abi]\nbridge=1\n')
         with self.assertRaises(ValueError):
             native_bridge.wrap(self.mod, self.manifest, self.root / "bare")
+
+    def test_sided_abi_manifests_only_go_into_packages(self):
+        for side in ("server", "both"):
+            self.manifest.write_bytes(
+                f'side="{side}"\ncapabilities=["registries"]\n[abi]\nbridge=1\n'.encode()
+            )
+            output = self.root / side
+            native_bridge.wrap(self.mod, self.manifest, output)
+            self.assertEqual((output / "native-c.toml").read_bytes(), self.manifest.read_bytes())
+            with self.assertRaisesRegex(ValueError, "pack-abi"):
+                native_bridge.stage(self.manifest, self.manifest, self.root / "staged")
 
     def test_staging_validates_header_and_binds_digest(self):
         dll = self.root / "probe.dll"

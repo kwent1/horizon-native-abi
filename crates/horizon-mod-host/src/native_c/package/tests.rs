@@ -74,13 +74,12 @@ fn a_packaged_library_runs_and_other_packages_are_refused() {
     let mut mods = Vec::new();
 
     // Refused before the library runs: nothing is loaded, and what is added hears nothing.
-    let server = MANIFEST.replace("side = \"client\"", "side = \"both\"");
-    let path = package(&project, "server.hmod", &server, &library);
-    let (id, why) = install(&path, &game, &mut native, &mut mods)
+    let path = package(&project, "client-on-server.hmod", MANIFEST, &library);
+    let (id, why) = install(&path, Side::Server, &game, &mut native, &mut mods)
         .unwrap()
         .unwrap();
     assert!(
-        id == "bridge_package" && why.contains("side = \"client\""),
+        id == "bridge_package" && why.contains("client-only native mod"),
         "{why}"
     );
     assert!(!game.exists());
@@ -97,7 +96,7 @@ fn a_packaged_library_runs_and_other_packages_are_refused() {
     // one image takes one mod for the whole process.
     let second = [library.as_slice(), &[0]].concat();
     let path = package(&project, "renamed.hmod", &renamed, &second);
-    let (_, why) = install(&path, &game, &mut native, &mut mods)
+    let (_, why) = install(&path, Side::Client, &game, &mut native, &mut mods)
         .unwrap()
         .unwrap();
     assert!(why.contains("descriptor mismatch"), "{why}");
@@ -105,7 +104,7 @@ fn a_packaged_library_runs_and_other_packages_are_refused() {
     (native, mods) = Default::default();
 
     let path = package(&project, "probe.hmod", MANIFEST, &library);
-    let refused = install(&path, &game, &mut native, &mut mods).unwrap();
+    let refused = install(&path, Side::Client, &game, &mut native, &mut mods).unwrap();
     assert_eq!(refused, None);
     assert_eq!(native.built()[0].id, "bridge_package");
     assert_eq!(native.packages()[0].path, path);
@@ -140,7 +139,7 @@ fn a_packaged_library_runs_and_other_packages_are_refused() {
     }
     assert_eq!(*SEEN.lock().unwrap(), ["package_probe", "minecraft:pig"]);
 
-    let error = install(&path, &game, &mut native, &mut mods).unwrap_err();
+    let error = install(&path, Side::Client, &game, &mut native, &mut mods).unwrap_err();
     assert!(error.to_string().contains("installed twice"), "{error}");
     let _ = fs::remove_dir_all(&scratch);
 }
