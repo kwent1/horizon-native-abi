@@ -1,0 +1,15 @@
+id = "uses_internal"
+name = "Beside the ABI: internals"
+version = "0.1.0"
+description = "Calls a function of the game that is not in the mod API (tools/native_abi_routes.py)"
+authors = []
+api = "0.2"
+side = "both"
+capabilities = ["registries"]
+
+[native]
+game = "GAME"
+horizon = "HEAD"
+
+[[internals]]
+path = "horizon_core::random::hash::seed_from_hash"

@@ -1,0 +1,9 @@
+[package]
+name = "uses-internal"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+horizon-internals = { path = ".horizon/sdk/api/crates/horizon-internals" }
+horizon-mod-api = { path = ".horizon/sdk/api/crates/horizon-mod-api" }
