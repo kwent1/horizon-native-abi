@@ -9372,7 +9372,11 @@ impl Game<'_> {
             && self.pending_save.is_none()
         {
             let mut gui_only = false;
+            #[cfg(feature = "native-frame-bench")]
+            let start = crate::frame_bench::enter();
             self.native_render_frame(&mut gui_only);
+            #[cfg(feature = "native-frame-bench")]
+            crate::frame_bench::leave(start, gui_only);
             if gui_only {
                 self.native_camera_frame = None;
                 self.locator_camera = None;

@@ -908,7 +908,13 @@ pub(super) fn content_overlay(
         &overrides,
     )
     .map_err(|error| error.to_string())?;
-    let order = resolution.order;
+    // In-memory API-only listeners participate in dependency resolution, but
+    // have no content to overlay. Builtins can still declare content in code.
+    let mut order = resolution.order;
+    order.retain(|&index| {
+        let source = &packages[index];
+        source.manifest.builtin || !source.path.as_os_str().is_empty()
+    });
     // Hooks are queried on the calling thread, never from a content reader.
     let native = native_declared();
     let requests: Vec<_> = order

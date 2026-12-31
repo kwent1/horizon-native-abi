@@ -3110,6 +3110,8 @@ dependencies = [
  "horizon-guest-stack",
  "horizon-hooks",
  "horizon-mod-api",
+ "horizon-mod-native-bridge",
+ "horizon-mod-native-c",
  "horizon-mod-package",
  "horizon-mod-points",
  "horizon-mod-render",
@@ -3118,9 +3120,36 @@ dependencies = [
  "horizon-pregen-runner",
  "libloading",
  "log",
+ "object 0.39.1",
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "toml",
+ "wat",
+]
+
+[[package]]
+name = "horizon-mod-native-bridge"
+version = "0.1.0"
+dependencies = [
+ "horizon-core",
+ "horizon-mod-api",
+ "horizon-mod-api-gen",
+ "libloading",
+ "log",
+ "serde_json",
+ "sha2 0.10.9",
+]
+
+[[package]]
+name = "horizon-mod-native-c"
+version = "0.1.0"
+dependencies = [
+ "quote",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "syn 2.0.119",
 ]
 
 [[package]]

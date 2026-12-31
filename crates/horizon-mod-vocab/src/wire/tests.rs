@@ -286,6 +286,26 @@ fn handwritten_seeds_do_not_depend_on_source_paths() {
 }
 
 #[test]
+fn fixed_numeric_arrays_keep_exact_unframed_bytes() {
+    let ids = std::array::from_fn::<u32, 64, _>(|i| u32::MAX - i as u32);
+    let bytes = ids.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<_>>();
+    let mut out = Writer::new();
+    out.put(&ids);
+    assert_eq!(out.bytes(), bytes);
+    out.clear();
+    out.put_owned(ids);
+    assert_eq!(out.bytes(), bytes);
+    assert_eq!(Reader::decode::<[u32; 64]>(&bytes).unwrap(), ids);
+    assert_eq!(
+        Reader::decode::<[u32; 64]>(&bytes[..255]),
+        Err(WireError::Eof)
+    );
+    round([0.5f64, -33., 1.]);
+    round([0u32; 0]);
+    round([String::from("first"), String::from("last")]);
+}
+
+#[test]
 fn golden_value_bytes() {
     fn bytes<T: super::Wire>(value: T, expected: &[u8]) {
         let mut out = super::Writer::new();

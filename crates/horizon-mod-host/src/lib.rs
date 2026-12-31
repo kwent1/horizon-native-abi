@@ -2,6 +2,14 @@
 //! The platform prepares the engine, loads mods here, then makes one engine start call.
 #![deny(unsafe_code)]
 
+#[cfg(feature = "native-frame-bench")]
+#[allow(unsafe_code)]
+mod flight_alloc;
+#[cfg(feature = "native-frame-bench")]
+mod frame_bench;
+#[cfg(feature = "experimental-native-c")]
+#[allow(unsafe_code)]
+mod native_c;
 #[allow(unsafe_code)]
 mod native_libraries;
 pub use native_libraries::{GAME_BUILD_ID, RUSTC_VERSION, main};

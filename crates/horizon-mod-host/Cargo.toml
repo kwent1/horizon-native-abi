@@ -8,6 +8,7 @@ publish = false
 description = "The mod host above the engine: loading, Host implementations, registries and hook dispatch (arismoko/horizon#2534)"
 
 [dependencies]
+wat = { version = "1.261", optional = true }
 horizon-antidupe = { path = "../horizon-antidupe" }
 # The dedicated server's chat filter: `main_with` installs its word list into the engine's hook
 # (`horizon_server_files::chat_guard`). Chat itself is the chat-guard mod's.
@@ -30,6 +31,10 @@ mod-api = { package = "horizon-mod-api", path = "../horizon-mod-api" }
 
 log = "0.4"
 libloading = "0.8"
+horizon-mod-native-bridge = { path = "../horizon-mod-native-bridge", optional = true, features = ["host"] }
+horizon-mod-native-c = { path = "../horizon-mod-native-c", optional = true }
+object = { version = "0.39", default-features = false, features = ["read_core", "pe"], optional = true }
+toml = { version = "1.1", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
@@ -38,6 +43,9 @@ sha2 = "0.10"
 workspace = true
 
 [features]
+native-frame-bench = ["experimental-native-c", "dep:wat", "horizon-mod-wasm/runtime-fixture"]
+generated-native = ["experimental-native-c", "dep:horizon-mod-native-bridge"]
+experimental-native-c = ["dep:horizon-mod-native-c", "dep:object", "dep:toml"]
 default = ["audio", "controllers", "horizon-extras"]
 audio = ["horizon-client/audio"]
 controllers = ["horizon-client/controllers"]

@@ -118,6 +118,8 @@
     "horizon-game": "platform",
     "horizon-ios": "platform",
     "horizon-mod-host": "platform",
+    "horizon-mod-native-bridge": "platform",
+    "horizon-mod-native-c": "platform",
     "horizon-telemetry": "horizon",
     "horizon-telemetry-server": "horizon",
     "horizon-mod-vocab": "engine",
