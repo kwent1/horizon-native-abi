@@ -118,7 +118,7 @@ def run_package_tests(libraries: dict[str, Path]) -> None:
     # allocator independently exercises every packaged behavior assertion.
     for key in ("HORIZON_ABI_SIDED_PINNED", "HORIZON_ABI_SIDED_CHILD", "HORIZON_ABI_SIDED_TRACE"):
         env.pop(key, None)
-    cargo(*DEFAULT_HOST, "native_c::package", "--", "--ignored", env=env)
+    cargo(*DEFAULT_HOST, "native_c::package", "--", "--include-ignored", env=env)
 
     # The untimed Rust control is an ordinary Rust library, not the stable ABI.
     # Build it from the exact artifact graph of a matching system-allocator host.

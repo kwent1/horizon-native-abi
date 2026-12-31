@@ -1,4 +1,4 @@
-//! Run the ignored test with `python tools/native_abi_package.py`, which builds the library.
+//! Run the ignored test too with `python tools/native_abi_package.py`, which builds the library.
 use super::*;
 use horizon_mod_package::abi::pack_to;
 use mod_api::{ClientTickPostEvent, HudMode};
@@ -70,6 +70,15 @@ fn a_packaged_library_runs_and_other_packages_are_refused() {
     let project = scratch.join("project");
     fs::create_dir_all(&project).unwrap();
     let game = scratch.join("game");
+    // A real library named as the other CPU's is refused when it is packed.
+    let (other, _) = other_cpu();
+    let wrong = BTreeMap::from([(other.to_owned(), library.clone())]);
+    let output = project.join("mislabeled.hmod");
+    assert!(matches!(
+        pack_to(&project, MANIFEST, &wrong, false, &output),
+        Err(horizon_mod_package::abi::AbiError::WrongFormat { target }) if target == other
+    ));
+    assert!(!output.exists());
     let mut native = Runtime::default();
     let mut mods = Vec::new();
 
@@ -144,13 +153,9 @@ fn a_packaged_library_runs_and_other_packages_are_refused() {
     let _ = fs::remove_dir_all(&scratch);
 }
 
-// Exercise the real package loader on native ARM64 as well as x64. A process cannot
-// load a library built for the other CPU even where the OS can emulate that CPU.
-#[test]
-#[ignore = "needs the compiled package_probe library in HORIZON_ABI_PROBE"]
-fn a_package_for_the_other_cpu_is_refused_before_loading() {
-    use horizon_mod_package::abi::AbiError;
-    let (other, machine) = match bridge::TARGET {
+/// The other CPU's name for this system, and its number in a library's header.
+fn other_cpu() -> (&'static str, u32) {
+    match bridge::PACKAGE_TARGET {
         "aarch64-pc-windows-msvc" => ("x86_64-pc-windows-msvc", 0x8664_u32),
         "x86_64-pc-windows-msvc" => ("aarch64-pc-windows-msvc", 0xaa64),
         "aarch64-unknown-linux-gnu" => ("x86_64-unknown-linux-gnu", 62),
@@ -158,23 +163,20 @@ fn a_package_for_the_other_cpu_is_refused_before_loading() {
         "aarch64-apple-darwin" => ("x86_64-apple-darwin", 0x0100_0007),
         "x86_64-apple-darwin" => ("aarch64-apple-darwin", 0x0100_000c),
         target => panic!("no opposite CPU fixture for {target}"),
-    };
-    let library = std::env::var_os("HORIZON_ABI_PROBE").expect("HORIZON_ABI_PROBE");
-    let library = fs::read(library).unwrap();
+    }
+}
+
+// Exercise the real package loader on native ARM64 as well as x64. A process cannot
+// load a library built for the other CPU even where the OS can emulate that CPU.
+#[test]
+fn a_package_for_the_other_cpu_is_refused_before_loading() {
+    let (other, machine) = other_cpu();
     let scratch =
         std::env::temp_dir().join(format!("horizon-abi-other-cpu-{}", std::process::id()));
     let project = scratch.join("project");
     let game = scratch.join("game");
     fs::create_dir_all(&project).unwrap();
     let output = scratch.join("wrong.hmod");
-
-    // Mislabeling the actual independently compiled guest must fail at packing time.
-    let wrong = BTreeMap::from([(other.to_owned(), library)]);
-    assert!(matches!(
-        pack_to(&project, MANIFEST, &wrong, false, &output),
-        Err(AbiError::WrongFormat { target }) if target == other
-    ));
-    assert!(!output.exists());
 
     // A header is enough to make a package for the other CPU. No system loader may see
     // this image: the current game's target is absent from the package's library list.
@@ -215,7 +217,7 @@ fn a_package_for_the_other_cpu_is_refused_before_loading() {
         why,
         format!(
             "the mod has no library for this platform ({}); it has {other}",
-            bridge::TARGET
+            bridge::PACKAGE_TARGET
         )
     );
     assert!(!game.exists(), "a refused library must not be extracted");
