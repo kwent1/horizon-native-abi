@@ -147,6 +147,57 @@ jobs:
           cargo test --locked -p horizon-mod-package --lib abi
           cargo test --locked -p cargo-horizon-mod --bin cargo-horizon-mod abi
           python tools/native_abi_package.py
+  memory:
+    name: memory (${{ matrix.check }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [address, thread, miri]
+    env:
+      # The checkers come with nightly only. Fixed, so a new nightly can't fail a pull request.
+      NIGHTLY: nightly-2026-12-31
+      TARGET: x86_64-unknown-linux-gnu
+    steps:
+      - *checkout
+      - *rust
+      - name: Install the checker
+        run: rustup toolchain install "$NIGHTLY" --profile minimal --component miri,rust-src --no-self-update
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ${{ matrix.check }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # Freed or foreign memory, and leaks, in both halves of the bridge.
+      - name: Test the bridge with AddressSanitizer
+        if: matrix.check == 'address'
+        run: >-
+          RUSTFLAGS=-Zsanitizer=address ASAN_OPTIONS=detect_stack_use_after_return=1
+          cargo "+$NIGHTLY" test --locked --target "$TARGET" --lib --features host,guest
+          -p horizon-mod-native-bridge
+      # Without the leak check: each test here installs mods on its own thread, and a game thread keeps its mods
+      # until the program ends.
+      - name: Test the mod API with AddressSanitizer
+        if: matrix.check == 'address'
+        run: >-
+          RUSTFLAGS=-Zsanitizer=address ASAN_OPTIONS=detect_stack_use_after_return=1:detect_leaks=0
+          cargo "+$NIGHTLY" test --locked --target "$TARGET" --lib --features wasm-guest,testing
+          -p horizon-mod-api
+      - name: Test calls on several threads with ThreadSanitizer
+        if: matrix.check == 'thread'
+        run: >-
+          RUSTFLAGS=-Zsanitizer=thread
+          cargo "+$NIGHTLY" test -Zbuild-std --locked --target "$TARGET" --lib --features host,guest
+          -p horizon-mod-native-bridge
+      # Aliasing and pointer lifetimes, which the sanitizers can't see. It interprets the code, so it runs the
+      # tests that cross the bridge and not the ones that walk the whole catalog. The bridge forgets a mod's panic
+      # payload on purpose, which counts as a leak.
+      - name: Test the calls with Miri
+        if: matrix.check == 'miri'
+        run: >-
+          RUSTFLAGS= MIRIFLAGS="-Zmiri-disable-isolation -Zmiri-ignore-leaks"
+          cargo "+$NIGHTLY" miri test --locked --lib --features host,guest -p horizon-mod-native-bridge
+          -- nested_calls a_native_module refuses_bad a_panic_while
   rules:
     name: repository rules
     runs-on: ubuntu-24.04

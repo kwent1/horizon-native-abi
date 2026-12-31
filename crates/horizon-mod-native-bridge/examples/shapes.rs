@@ -141,9 +141,15 @@ fn main() {
         vec![],
     );
     // SAFETY: the probe is a process-lifetime cdylib made by `export!`.
-    let native =
-        unsafe { Module::attach(library, include_bytes!("shared/manifest.toml"), package) }
-            .unwrap();
+    let native = unsafe {
+        Module::attach(
+            library,
+            include_bytes!("shared/manifest.toml"),
+            package.id(),
+        )
+    }
+    .unwrap();
+    native.initialize(&[package]).unwrap();
     // SAFETY: `shared/shapes.rs` exports this exact function.
     let select = unsafe {
         *library
