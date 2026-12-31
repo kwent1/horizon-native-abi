@@ -85,6 +85,7 @@ pub fn install_native(
         NATIVE.set((hooks, exchange, scalar, in_call)).is_ok(),
         "native guest already installed"
     );
+    crate::native_calls::set_separate();
 }
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "native-guest"))]
@@ -896,6 +897,18 @@ pub use native_held::Held;
 #[cfg(all(not(target_arch = "wasm32"), feature = "native-guest"))]
 #[path = "native_held.rs"]
 mod native_held;
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "native-guest"))]
+#[path = "native_scope.rs"]
+mod native_scope;
+#[cfg(all(not(target_arch = "wasm32"), feature = "native-guest"))]
+pub(crate) use native_scope::remote_scope;
+
+/// Whether the game is calling this module on this thread, so it answers calls.
+#[cfg(all(not(target_arch = "wasm32"), feature = "native-guest"))]
+fn in_native_call() -> bool {
+    NATIVE.get().is_some_and(|(.., in_call)| in_call())
+}
 
 /// The game's buffer for the call about to run, `len` bytes.
 pub fn input(len: usize) -> *mut u8 {

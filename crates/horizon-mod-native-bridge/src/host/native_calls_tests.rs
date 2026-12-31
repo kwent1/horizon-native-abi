@@ -8,6 +8,7 @@ use mod_api::prelude::{
 use mod_api::*;
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
+mod late_calls;
 
 /// What the module saw, for the test that called it.
 static SEEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -136,6 +137,20 @@ impl Hooks for Probe {
         r.register_chunk_generator("bands", Bands);
         r.register_feature_type("boulder", vec![], Boulder);
         r.entity_part("minecraft:zombie", Brain);
+        r.register_biome_mapper_type("mirage", late_calls::MirageType);
+    }
+    fn living_damage_post(
+        &self,
+        level: &mut dyn LevelRandomHost,
+        _: &mut LivingDamagePostEvent<'_>,
+    ) {
+        late_calls::read_hit(level);
+    }
+    fn validate_tickets(&self, _: &mut dyn ServerHost, event: &mut ValidateTicketsEvent<'_>) {
+        saw((event.controller.slot(), event.controller.id()));
+    }
+    fn client_tick_post(&self, host: &mut dyn ClientHost, _: &mut ClientTickPostEvent) {
+        late_calls::tick(host);
     }
     fn client_setup(&self, host: &mut dyn ClientHost, _: &mut ClientSetupEvent) {
         let socket = host.open_udp_socket().unwrap();
@@ -630,6 +645,7 @@ fn a_native_module_has_the_calls_webassembly_does_not() {
     assert_eq!(seen(), [r#""closed""#]);
 
     registered_handlers(&module);
+    late_calls::run(&module);
     assert!(!module.is_stopped());
 }
 

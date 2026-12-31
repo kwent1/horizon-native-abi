@@ -52,8 +52,7 @@ impl Held {
 }
 impl Drop for Held {
     fn drop(&mut self) {
-        let in_call = NATIVE.get().is_some_and(|(.., in_call)| in_call());
-        if in_call && self.is_here() && !std::thread::panicking() {
+        if in_native_call() && self.is_here() && !std::thread::panicking() {
             Self::release(self.id);
         } else if let Some(thread) = self.thread.upgrade() {
             let mut ids = thread.ids.lock().unwrap_or_else(PoisonError::into_inner);

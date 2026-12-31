@@ -12,7 +12,7 @@ mod several_tests;
 mod tests;
 use boundary::{Cx, Frame};
 use link::{Linked, Unanswered};
-use mod_api::{HookId, Listener};
+use mod_api::{HookId, Listener, profiling::GameScopes};
 use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
@@ -184,9 +184,12 @@ struct Scope {
     call: *mut Call,
     module: *const Module,
     active: Option<(u64, *mut Call)>,
+    /// The profiler scopes the module opens during the call come after this one.
+    scopes: u64,
 }
 impl Drop for Scope {
     fn drop(&mut self) {
+        GameScopes::close_since(self.scopes);
         ACTIVE.set(self.active);
         DEPTH.set(DEPTH.get() - 1);
         // SAFETY: the call outlives its scope, and nothing it lent is in use once it returned.
@@ -402,6 +405,7 @@ impl Module {
                 call,
                 module,
                 active: ACTIVE.replace(Some((token, call))),
+                scopes: GameScopes::mark(),
             };
             // SAFETY: Scope restores the frame after the resource codec drops.
             let _resources =
