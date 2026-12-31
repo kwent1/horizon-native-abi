@@ -64,6 +64,8 @@ pub enum Verdict {
         why: Option<&'static str>,
         age: Age,
     },
+    /// Its package leaves its source out and has no ready-made build for this one.
+    NotReady { made_for: String, age: Age },
     /// It touches game code, and items it uses changed in this build.
     DoesNotFit {
         made_for: String,
@@ -102,6 +104,10 @@ impl Verdict {
                 made_for,
                 age: Age::Newer,
                 ..
+            }
+            | Self::NotReady {
+                made_for,
+                age: Age::Newer,
             }
             | Self::DoesNotFit {
                 made_for,
@@ -549,6 +555,10 @@ pub fn line(name: &str, verdict: &Verdict, build: &str) -> String {
     match verdict {
         Verdict::Patch { why, .. } => why.clone(),
         Verdict::MadeFor => tr("Made for this game.").to_string(),
+        Verdict::NotReady { .. } => trf(
+            "{mod} comes ready-made for other versions of the game only. Its author has to make it for this one.",
+            &[("mod", name)],
+        ),
         Verdict::Fits { made_for } => trf(
             "Made for {made_for}. Fits this game too.",
             &[("made_for", &made(made_for))],
@@ -650,9 +660,10 @@ pub fn headline(name: &str, verdict: &Verdict, build: &str) -> String {
     match verdict {
         Verdict::MadeFor | Verdict::Fits { .. } => trf("{mod} fits this game.", &[("mod", name)]),
         Verdict::Untested { .. } => untested().to_owned(),
-        Verdict::Patch { .. } | Verdict::Exact { .. } | Verdict::NoList { .. } => {
-            trf("{mod} works on another version only.", &[("mod", name)])
-        }
+        Verdict::Patch { .. }
+        | Verdict::Exact { .. }
+        | Verdict::NoList { .. }
+        | Verdict::NotReady { .. } => trf("{mod} works on another version only.", &[("mod", name)]),
         Verdict::DoesNotFit { .. } => trf(
             "{mod} isn't compatible with {build}.",
             &[("mod", name), ("build", build)],
@@ -730,6 +741,7 @@ fn short(verdict: &Verdict) -> String {
             ..
         } => tr("its package doesn't list the game code it touches").to_owned(),
         Verdict::NoList { .. } => tr("its package doesn't say what it uses").to_owned(),
+        Verdict::NotReady { .. } => tr("it isn't made for this version of the game").to_owned(),
         Verdict::DoesNotFit { misfits, .. } => changes(misfits),
     }
 }

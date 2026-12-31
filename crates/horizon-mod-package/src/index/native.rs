@@ -474,6 +474,48 @@ mod tests {
         );
     }
 
+    /// A ready-made build travels in the package, comes back out of a folder it was unpacked to,
+    /// and lets a mod leave its source out. A library anywhere else stays refused.
+    #[test]
+    fn ready_made_builds_may_stand_in_for_the_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = format!(
+            "prebuilt/{}/x86_64-unknown-linux-gnu/libveinminer.so",
+            "a".repeat(40)
+        );
+        let cargo = b"[package]\nname='veinminer'\nversion='1'\n".as_slice();
+        let elf = b"\x7fELF not checked before it is used".as_slice();
+        let pack = |files: &[(&str, &[u8])]| crate::Package::write_files(&manifest(), files);
+        let path = dir.path().join("veinminer.hmod");
+        std::fs::write(
+            &path,
+            pack(&[("Cargo.toml", cargo), (&library, elf)]).unwrap(),
+        )
+        .unwrap();
+        let bundle = Bundle::read(&path).unwrap();
+        assert_eq!(bundle.files[&library], elf);
+
+        let folder = dir.path().join("veinminer");
+        zip::ZipArchive::new(std::fs::File::open(&path).unwrap())
+            .unwrap()
+            .extract(&folder)
+            .unwrap();
+        let read = crate::Package::read(&folder).unwrap();
+        assert_eq!(read.directory_files(&folder).unwrap(), bundle.files);
+
+        assert!(pack(&[("Cargo.toml", cargo)]).is_err(), "no code at all");
+        for stray in ["prebuilt/libveinminer.so", "src/libveinminer.so"] {
+            let files = [
+                ("Cargo.toml", cargo),
+                ("src/lib.rs", b"".as_slice()),
+                (stray, elf),
+            ];
+            assert!(pack(&files).is_err(), "{stray}");
+        }
+        let content = manifest().split("[native]").next().unwrap().to_owned();
+        assert!(crate::Package::write_files(&content, &[(&library, elf)]).is_err());
+    }
+
     #[test]
     fn manifest_is_read_without_the_payload_that_fails_a_full_read() {
         // A payload file the full read refuses (a blob under src/) leaves the manifest readable alone.

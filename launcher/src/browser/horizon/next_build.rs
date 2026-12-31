@@ -672,6 +672,10 @@ fn native_refusal(
         crate::i18n::tr("The build's mod tools couldn't be read. Check your internet connection.")
             .to_owned()
     })?;
+    let ready = crate::native_mods::ready::in_files(&bundle.manifest, &bundle.files, &build.commit);
+    if matches!(ready, Ok(Some(_))) {
+        return Ok(None);
+    }
     let patch = bundle
         .manifest
         .native

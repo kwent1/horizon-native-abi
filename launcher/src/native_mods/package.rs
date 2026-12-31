@@ -128,9 +128,18 @@ pub(super) fn snapshot(
 }
 
 /// The package's files and its uses table, which is no source file: a copy is judged against
-/// another game build as the package was.
+/// another game build as the package was. Its ready-made builds stay out: the game loads the
+/// libraries installed beside it, and one from before them refuses their folder. It also expects
+/// a source folder, which a package can leave out.
 pub(super) fn copy(bundle: &Bundle, to: &Path) -> Result<(), String> {
-    copy_files(to, checked_files(bundle)?)
+    let files = checked_files(bundle)?;
+    copy_files(
+        to,
+        files
+            .into_iter()
+            .filter(|(name, _)| !horizon_platform::mod_package::prebuilt::holds(name)),
+    )?;
+    fs::create_dir_all(to.join("src")).map_err(|e| e.to_string())
 }
 
 /// Only code enters the tool; runtime resource packs stay with the package.
@@ -142,6 +151,11 @@ pub(super) fn copy_tool_input(bundle: &Bundle, to: &Path) -> Result<(), String> 
                 || bundle.native().mixin.iter().any(|row| row.helper == *name)
         }),
     )
+}
+
+/// Writes a package's `files` into the new folder `to`.
+pub(super) fn unpack(to: &Path, files: Files) -> Result<(), String> {
+    copy_files(to, files)
 }
 
 fn copy_files(to: &Path, files: impl IntoIterator<Item = (String, Vec<u8>)>) -> Result<(), String> {
