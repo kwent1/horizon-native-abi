@@ -393,5 +393,43 @@ class HarnessTests(unittest.TestCase):
                     server.check_startup(0, text, resources, sdk.side == "server")
 
 
+class HostedWorkflow(unittest.TestCase):
+    def test_server_pairs_use_one_exact_run_and_the_existing_clean_player_pipeline(self):
+        workflow = (server.ROOT / ".github/workflows/ready-made-mods.yml").read_text(encoding="utf-8")
+        # These are machine-consumed CI contracts; actionlint checks YAML and aliases.
+        preamble, _, jobs = workflow.partition("\njobs:\n")
+        sdk, _, rest = jobs.partition("\n  launcher:\n")
+        launcher, _, rest = rest.partition("\n  pack:\n")
+        pack, _, rest = rest.partition("\n  play:\n")
+        play, _, dedicated = rest.partition("\n  server-sdk:\n")
+        self.assertIn("      server:\n", preamble)
+        self.assertIn("!(inputs.server && inputs.macos)", sdk)
+        self.assertIn("if: inputs.server && (inputs.macos || inputs.sdk_run != '')", launcher)
+        self.assertLess(launcher.index("Refuse unsupported dedicated SDK combinations"), launcher.index("cargo build"))
+        self.assertIn("inputs.server && !inputs.sdk_run && !inputs.macos", dedicated)
+        self.assertIn("matrix: *systems", dedicated)
+        self.assertIn("*game-rust", dedicated)
+        self.assertIn("python tools/prebuilt_game.py build prebuilt-server --server", dedicated)
+        self.assertIn("sdk-server-${{ matrix.name }}", dedicated)
+        self.assertIn("needs: [sdk, server-sdk, launcher]", pack)
+        self.assertIn("if: ${{ !cancelled() && needs.launcher.result == 'success' }}", pack)
+        # No run-id override on either new role-specific artifact. sdk_run
+        # remains valid for ordinary client-only requests, not server tests.
+        download = pack.split("- &get-server-sdk", 1)[1].split("- &unpack-server-sdk", 1)[0]
+        self.assertIn("if: inputs.server", download)
+        self.assertIn("sdk-server-${{ matrix.name }}", download)
+        self.assertNotIn("run-id:", download)
+        self.assertIn("prebuilt_server_check.py pack", pack)
+        self.assertIn("server-packages-${{ matrix.name }}", pack)
+        self.assertIn("network_guard.c -ldl -o server-packages/network-guard.so", pack)
+        self.assertLess(play.index("Take Rust and the compilers away"), play.index("prebuilt_server_check.py play"))
+        self.assertIn("*get-server-sdk", play)
+        self.assertIn("server-packages-${{ matrix.name }}", play)
+        self.assertIn("--network-guard", play)
+        self.assertEqual(workflow.count("python tools/prebuilt_game.py build prebuilt-server --server"), 1)
+        self.assertEqual(workflow.count("prebuilt_server_check.py pack"), 1)
+        self.assertEqual(workflow.count("prebuilt_server_check.py play"), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

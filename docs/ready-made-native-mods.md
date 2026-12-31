@@ -192,5 +192,8 @@ asks the same approval for it. It can't show that a library was really made from
   both archive forms, mixed-role variants, real headless dedicated/client startup markers,
   and refusal without compilation/export; the fixture stops at intentionally absent
   prepared game files, so it is not a gameplay, integrated-server tick, save or FPS test.
-  Use the same-run free SDK/launcher artifacts; this new acceptance harness still needs
-  its authentic SDK/game execution, not just its focused unit tests.
+  In the existing ready-made mods workflow, select `server=true`, leave `sdk_run`
+  empty and set `macos=false`. The optional dedicated SDK legs share the same fresh
+  client SDK and launcher jobs as the ordinary checks; on Linux the author also
+  provides the clean player's network guard. Authentic SDK/game execution is still
+  required; focused tests alone are not that evidence.
