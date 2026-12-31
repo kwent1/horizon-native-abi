@@ -91,7 +91,7 @@ fn every_kind() {
         .collect();
     let paths = std::env::join_paths(&packages).unwrap();
     let game = scratch.join("game");
-    let installed = install_paths(&paths, &game, &mut native, &mut mods).unwrap();
+    let installed = install_paths(&paths, Side::Client, &game, &mut native, &mut mods).unwrap();
     assert!(installed.refused.is_empty(), "{:?}", installed.refused);
 
     let wasm = std::path::PathBuf::from(path("HORIZON_ABI_WASM"));
