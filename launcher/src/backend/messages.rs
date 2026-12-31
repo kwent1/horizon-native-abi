@@ -102,6 +102,8 @@ pub enum Msg {
     ImportedPacks(u64, Vec<crate::modpacks::Imported>),
     /// The modpacks other launchers keep on this computer (`modpacks::found_on_this_computer`).
     FoundPacks(Vec<crate::other_launchers::Found>),
+    /// The native build has to download the compiler first.
+    NativeCompiler,
     /// Where the native-mods build is (`native_mods::Step::label`), and how far along.
     NativeProgress(String, crate::native_mods::Progress),
     NativeRegistryConsent(

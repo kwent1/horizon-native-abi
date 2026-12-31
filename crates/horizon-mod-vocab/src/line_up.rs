@@ -31,18 +31,35 @@ pub fn order(places: &[Place<'_>]) -> Vec<usize> {
             .then(a.mod_id.cmp(b.mod_id))
             .then(a.row.cmp(b.row))
     });
+    // Whether a mod asked to run before another, itself or through the mods between them.
+    let asked = |from: &str, to: &str| {
+        let mut seen = vec![from];
+        let mut at = 0;
+        while let Some(id) = seen.get(at).copied() {
+            for place in places.iter().filter(|place| place.mod_id == id) {
+                if place.before.contains(&to) {
+                    return true;
+                }
+                let new: Vec<_> = (place.before.iter().copied())
+                    .filter(|id| !seen.contains(id))
+                    .collect();
+                seen.extend(new);
+            }
+            at += 1;
+        }
+        false
+    };
+    // Mods that each ask to be before the other keep the order of their numbers.
+    let first = |a: usize, b: usize| {
+        let (a, b) = (places[a].mod_id, places[b].mod_id);
+        asked(a, b) && !asked(b, a)
+    };
     let mut out = Vec::with_capacity(left.len());
     while !left.is_empty() {
         // The next by its number, or the first that has asked to run before it, or before that one.
-        // Mods that each ask to be before the other keep the order of their numbers.
         let mut next = 0;
-        let mut passed = vec![places[left[0]].mod_id];
-        while let Some(at) = left.iter().position(|index| {
-            let place = &places[*index];
-            place.before.contains(&places[left[next]].mod_id) && !passed.contains(&place.mod_id)
-        }) {
+        while let Some(at) = left.iter().position(|one| first(*one, left[next])) {
             next = at;
-            passed.push(places[left[at]].mod_id);
         }
         out.push(left.remove(next));
     }
@@ -211,6 +228,13 @@ mod tests {
         // Two that each want to be first keep their numbers' order.
         let places = [place("a", 1, &["b"]), place("b", 2, &["a"])];
         assert_eq!(ordered(&places), ["b", "a"]);
+        // A third that asks to be before one of them still is.
+        let places = [
+            place("a", 1, &["b"]),
+            place("b", 2, &["a"]),
+            place("c", 0, &["a"]),
+        ];
+        assert_eq!(ordered(&places), ["c", "b", "a"]);
     }
 
     static ROOT: AtomicUsize = AtomicUsize::new(0);
