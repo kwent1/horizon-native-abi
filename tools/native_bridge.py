@@ -17,12 +17,15 @@ def manifest_bytes(path: Path) -> bytes:
     manifest = tomllib.loads(data.decode("utf-8"))
     # A .hmod's manifest is an ordinary one, so it has the marker every API 0.2 manifest needs.
     # It asks for the clipboard in its [abi] table.
-    allowed = [["registries"]] if "abi" in manifest else [[], ["clipboard"]]
-    if (manifest.get("side") != "client" or manifest.get("capabilities") not in allowed
+    packaged = "abi" in manifest
+    allowed = [["registries"]] if packaged else [[], ["clipboard"]]
+    sides = ("client", "server", "both") if packaged else ("client",)
+    if (manifest.get("side") not in sides or manifest.get("capabilities") not in allowed
             or any(field in manifest for field in ("native", "wasm", "internals", "jar"))
             or manifest.get("builtin")):
         choices = " or ".join(json.dumps(choice) for choice in allowed)
-        raise ValueError(f"expected an API-only client manifest with capabilities = {choices}")
+        side_choices = ", ".join(sides)
+        raise ValueError(f"expected an API-only manifest (side: {side_choices}) with capabilities = {choices}")
     return data
 
 

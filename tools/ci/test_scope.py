@@ -93,8 +93,11 @@ READERS = {
     "horizon-mod-host": [
         "crates/horizon-mod-native-bridge/examples/shared", "crates/horizon-mod-native-c/examples/native-c.toml",
     ],
-    # Its build script runs the generator, and it shares the prepared hooks' source.
-    "horizon-mod-native-bridge": [*MOD_API_GEN, "crates/horizon-mod-wasm/src/prepared.rs"],
+    # Its build script runs the generator, and it shares the prepared hooks' source. An example mod does the
+    # benchmark's work.
+    "horizon-mod-native-bridge": [
+        *MOD_API_GEN, "crates/horizon-mod-wasm/src/prepared.rs", "tools/native_frame_bench/abi_workload.rs",
+    ],
     "horizon-mod-package": [
         "Cargo.lock", "docs/modding/src/how-to/native-mods/07-local-developer-builds.md",
     ],
@@ -120,6 +123,8 @@ READERS = {
     ],
     "horizon-server-launch": ["docs/hosting.md"],
     "horizon-shader-api": ["docs/api/shaders-reference-0.2.md", "tools/fixtures/shaderpacks"],
+    # The lower-trait staging test copies the vocabulary line-up source into its fixture.
+    "horizon-stage": ["crates/horizon-mod-vocab/src/line_up.rs"],
     # The preset-pack catalog test reads the packs under tools/fixtures.
     "horizon-world": ["tools/fixtures/worldgen_preset_packs"],
     # Commands (tokens, icons, package), not tests: listed so the scan finds nothing unexplained.

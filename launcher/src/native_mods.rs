@@ -47,6 +47,8 @@ mod pipe;
 mod prebuilt;
 pub mod prepare_first;
 pub(crate) mod ready;
+mod ready_policy;
+mod ready_runtime;
 pub use ready::{Pack, Packed};
 pub mod sdk_cache;
 
@@ -2366,6 +2368,8 @@ pub struct Asked {
     pub caller: Caller,
     pub back_up: BackUp,
     pub diagnostics: Diagnostics,
+    /// Install only exact ready-made native images, never compile mod source.
+    pub prebuilt_only: bool,
 }
 
 impl Failed {
@@ -2507,6 +2511,8 @@ struct BuildOptions<'a> {
     diagnostics: Diagnostics,
     /// Makes ready-made builds of the mods instead of installing a game with them.
     pack: Option<&'a Pack>,
+    /// Require an entirely ready-made client build, including isolation retries.
+    prebuilt_only: bool,
 }
 
 /// What the player agreed to about the worlds saved with mods a build switches off.
@@ -2873,6 +2879,9 @@ fn pipeline(
     progress: &impl Fn(Step),
 ) -> Result<Built, Failed> {
     let started = std::time::Instant::now();
+    if options.prebuilt_only && (target != Target::Client || options.pack.is_some()) {
+        return Err(Failed::Other(tr("--prebuilt-only is for client installs; it cannot export a server or compile packages for an author.").into()));
+    }
     let _lists = Operation::start();
     let built_on = checked_about(base)?;
     backend::ready(base).map_err(|not| match not {
@@ -3032,6 +3041,11 @@ fn pipeline(
     // without what doesn't fit) still builds the stock game, recording
     // them as left out; only a build that never had native mods to begin
     // with has nothing to do (#24310).
+    // In ready-only mode, don't send an empty isolation retry down the legacy stock-game
+    // compilation route. Leave the current instance selected and retain its refusal reasons.
+    if options.prebuilt_only && mods.is_empty() {
+        return Err(Failed::Other(tr("No native mods remain to install in --prebuilt-only mode. The instance was not rebuilt.").into()));
+    }
     if mods.is_empty()
         && options.skip.is_empty()
         && requested.iter().all(|b| b.manifest.wasm.is_none())
@@ -3136,6 +3150,7 @@ fn pipeline(
         mods.iter().map(|b| b.manifest.id.as_str()).collect();
     let choose = |usable: &dyn Fn(&horizon_platform::mod_package::prebuilt::Build) -> bool| {
         let mut candidates = Vec::new();
+        let mut invalid = std::collections::HashMap::new();
         for &index in &resolution.order {
             let bundle = &mods[index];
             // The builds are of the game a player starts, not of a dedicated server.
@@ -3143,21 +3158,40 @@ fn pipeline(
                 true => ready::of(bundle, &revision),
                 false => Ok(None),
             };
-            let build = build.unwrap_or_else(|why| {
-                let _ = append_log(&trf(
-                    "{mod}: its ready-made build isn't used: {why}",
-                    &[("mod", &bundle.manifest.id), ("why", &why)],
-                ));
-                None
-            });
+            let build = match build {
+                Ok(Some(build)) if usable(&build) => Some(build),
+                // `usable` is either the initial all-build pass or the second pass matching
+                // the actual compiled game's record digest. Keep that reason for strict mode.
+                Ok(Some(_)) => {
+                    invalid.insert(
+                        bundle.manifest.id.clone(),
+                        tr("it was made with another compile of this game").to_owned(),
+                    );
+                    None
+                }
+                Ok(None) => None,
+                Err(why) => {
+                    let _ = append_log(&trf(
+                        "{mod}: its ready-made build isn't used: {why}",
+                        &[("mod", &bundle.manifest.id), ("why", &why)],
+                    ));
+                    invalid.insert(bundle.manifest.id.clone(), why);
+                    None
+                }
+            };
             candidates.push(ready::Candidate::of(
                 bundle,
                 &declared[index],
                 &present,
-                build.filter(usable),
+                build,
             ));
         }
-        ready::choose(candidates).map_err(|unusable| {
+        let chosen = if options.prebuilt_only {
+            ready::choose_prebuilt_only(candidates, &invalid)
+        } else {
+            ready::choose(candidates)
+        };
+        chosen.map_err(|unusable| {
             if target == Target::Server {
                 return Failed::Other(unusable.why);
             }
@@ -3405,8 +3439,9 @@ fn pipeline(
         }
         Ok(compiled)
     };
-    // A server export leaves nothing out.
-    if target == Target::Client {
+    // A server export leaves nothing out. A strict ready-only build has no
+    // source tool to select; its exact images are checked instead.
+    if target == Target::Client && !options.prebuilt_only {
         // Without the list nothing is known about a revision, and the build says so below.
         let known = |revision: &str| {
             let key = format!("horizon-mixins@{revision}");
@@ -3431,14 +3466,16 @@ fn pipeline(
             return Err(blame_on(Stopped::because(id, why), found));
         }
     }
-    let mixins = newest(
-        &mods,
-        "horizon-mixins",
-        |b| Some(&b.native().mixins),
-        || Ok(MIXINS_REV.into()),
-        Some(MIXINS_REV),
-        |r| committed(&format!("horizon-mixins@{r}")),
-    )?;
+    let mixins = ready_policy::mixins_identity(options.prebuilt_only, || {
+        newest(
+            &mods,
+            "horizon-mixins",
+            |b| Some(&b.native().mixins),
+            || Ok(MIXINS_REV.into()),
+            Some(MIXINS_REV),
+            |r| committed(&format!("horizon-mixins@{r}")),
+        )
+    })?;
     timed("native.pins", pinning)?;
     let lookup = std::time::Instant::now();
     // Keep developer provenance distinct from a signed base at the same source commit.
@@ -3463,7 +3500,7 @@ fn pipeline(
         });
     let key = linked.as_deref().or(platform_key);
     let trial_key = trial_build.then(|| trial_key(key.unwrap_or_default(), &left_out));
-    let version = version_by(
+    let mut version = version_by(
         RULES,
         &revision,
         &mixins,
@@ -3475,16 +3512,22 @@ fn pipeline(
         &requested,
     )?;
     let mut compiling = compiled(&ready)?;
-    // Reuse only after the current policy, fit and consent checks. The version covers every
-    // requested mod, but isolation can change which of them the executable actually contains.
+    // Reuse only after the current policy, fit and consent checks. A prebuilt-only client
+    // deliberately bypasses this legacy compiled-cache path: the actual game/SDK digest
+    // hasn't been checked yet. It reinstalls the verified ready images instead of trusting
+    // a prior build record (even a record claiming to be ready).
+    // The version covers every requested mod, but isolation can change which of them the
+    // executable actually contains.
     let directory = target.directory(&version);
     let marker = directory.join(".installed");
-    let kept =
-        (options.pack.is_none() && marker.is_file() && directory.join(target.binary()).is_file())
-            .then(|| about_in(&directory))
-            .flatten()
-            .filter(|record| {
-                record.target == target
+    let kept = (!options.prebuilt_only
+        && options.pack.is_none()
+        && marker.is_file()
+        && directory.join(target.binary()).is_file())
+    .then(|| about_in(&directory))
+    .flatten()
+    .filter(|record| {
+        record.target == target
                 && record.horizon == revision
                 && left_out
                     .iter()
@@ -3496,7 +3539,7 @@ fn pipeline(
                     !matches!(old.why, Why::Unfit(_) | Why::Newer(_) | Why::DidNotBuild(None))
                         || left_out.iter().any(|left| left.id == old.id)
                 })
-            });
+    });
     timed("native.lookup", lookup)?;
     check_cancelled()?;
     if !approval::granted(&backend::Settings::load(), &authorization.grant) {
@@ -3582,6 +3625,9 @@ fn pipeline(
     let (mut game, mut sdk_index_sha256) = fetch(prebuilt::Route::of(&compiling.projects))?;
     // A ready-made build plays beside the very libraries it was linked to. A game compiled again
     // from the same commit, as a developer's is, has others.
+    if options.prebuilt_only {
+        ready::check_sdk_runtime_path(&game)?;
+    }
     let sdk_digest = ready::sdk_digest(&game)?;
     if ready.values().any(|build| build.sdk_sha256 != sdk_digest) {
         append_log(tr(
@@ -3594,6 +3640,26 @@ fn pipeline(
         if route != before {
             (game, sdk_index_sha256) = fetch(route)?;
         }
+    }
+    if options.prebuilt_only {
+        // The exact compiled SDK and admitted set define a distinct installation. A prior
+        // local compile (or an older SDK compiled from the same commit) may not share it.
+        let strict_key = ready_policy::version_key(
+            trial_key.as_deref().or(key),
+            &sdk_digest,
+            ready.keys().map(String::as_str),
+        );
+        version = version_by(
+            RULES,
+            &revision,
+            &mixins,
+            profile,
+            target,
+            Some(&strict_key),
+            recovery_key.as_deref().or(sdk_key),
+            options.external_source,
+            &requested,
+        )?;
     }
     timed("Checking the prebuilt game", fetching)?;
     check_cancelled()?;
@@ -3608,6 +3674,8 @@ fn pipeline(
             "rust": rust_toolchain::VERSION,
             "profile": profile.name(),
             "route": route,
+            "prebuilt_only": options.prebuilt_only,
+            "ready_sdk_sha256": (route == "ready").then_some(sdk_digest.as_str()),
             "external_source": options.external_source,
             "rules": RULES,
             "trial_build": trial_build,
@@ -3655,19 +3723,42 @@ fn pipeline(
             &[("mod", &build.id)],
         ))?;
     }
-    if compiling.projects.is_empty() && !ready_mods.is_empty() {
+    let installation = ready_policy::route(
+        options.prebuilt_only,
+        ready_mods.len(),
+        compiling.projects.len(),
+    )
+    .map_err(|why| {
+        let message = match why {
+            ready_policy::CannotInstall::NoneReady => {
+                tr("No native mods remain to install in --prebuilt-only mode.")
+            }
+            ready_policy::CannotInstall::NeedsCompilation => tr(
+                "A native mod requires compilation; --prebuilt-only did not rebuild the instance.",
+            ),
+        };
+        Failed::Other(message.into())
+    })?;
+    if installation == ready_policy::Route::Ready {
         // Nothing to compile: no Rust, no linker, and only the game's own libraries.
-        progress(Step::Install);
+        if !options.prebuilt_only {
+            progress(Step::Install);
+        }
         let installing = std::time::Instant::now();
+        let executable = prebuilt::executable(&game);
         let mut libraries =
             prebuilt::game_libraries(&prebuilt::identity(&game.runtime)?, &game.runtime)?;
+        if options.prebuilt_only {
+            ready::check_sdk_runtime(&game, &sdk_digest, &executable, &libraries)?;
+            progress(Step::Install);
+        }
         libraries.extend(ready::libraries(&ready_mods, &libraries)?);
         let ordered: Vec<_> = resolution.order.iter().map(|&i| mods[i].clone()).collect();
         install(
             base,
             &version,
             target,
-            &prebuilt::executable(&game),
+            &executable,
             &libraries,
             &about("ready", &internals::Catalog::read(&game.api)?, &[]),
             &ordered,
@@ -4214,6 +4305,7 @@ pub fn build_then<R>(
         caller,
         mut back_up,
         diagnostics,
+        prebuilt_only,
     } = asked;
     if let Some(retry) = back_up.recovery() {
         if switch.is_some()
@@ -4275,6 +4367,7 @@ pub fn build_then<R>(
                         worlds: Some(&instance.home),
                         back_up: back_up.clone(),
                         diagnostics,
+                        prebuilt_only,
                         ..BuildOptions::default()
                     },
                     &progress,
@@ -5600,6 +5693,7 @@ pub(crate) mod tests {
                 None,
                 Asked {
                     caller: Caller::Window,
+                    prebuilt_only: false,
                     back_up,
                     diagnostics: Diagnostics::default(),
                 },
@@ -5865,6 +5959,82 @@ pub(crate) mod tests {
         assert_eq!(built.version, version);
         assert_eq!(built.left_out, [unfit]);
         assert_eq!(calls, 2);
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn prebuilt_only_refuses_source_only_and_never_reuses_a_legacy_build_or_compiles_stock() {
+        if !in_own_home(
+            "native_mods::tests::prebuilt_only_refuses_source_only_and_never_reuses_a_legacy_build_or_compiles_stock",
+        ) {
+            return;
+        }
+        let _guard = scratch_state();
+        let _offline = Operation::with(Err("offline".into()));
+        backend::Settings::load().allow_native_mods().unwrap();
+        trust_native_code();
+        let base = "developer-prebuilt-only";
+        let old_failure = LeftOut {
+            id: "earshot".into(),
+            version: "0.3.0".into(),
+            why: isolate::Why::DidNotBuild(Some("Old cached compiler failure".into())),
+        };
+        let (folder, version) = kept_build(base, &old_failure);
+        let output = backend::version_dir(&version);
+        let lease = crate::native_cache::Cache::acquire(&backend::build_dir()).unwrap();
+        let steps = std::cell::RefCell::new(Vec::new());
+        let result = isolated(
+            |skip| {
+                pipeline(
+                    &lease,
+                    base,
+                    &folder,
+                    Profile::Optimized,
+                    Target::Client,
+                    BuildOptions {
+                        prebuilt_only: true,
+                        skip,
+                        ..BuildOptions::default()
+                    },
+                    &|step| steps.borrow_mut().push(step),
+                )
+            },
+            &|step| steps.borrow_mut().push(step),
+        );
+        let error = String::from(result.unwrap_err());
+        assert!(error.contains("earshot"), "{error}");
+        assert!(error.contains("no ready-made build"), "{error}");
+        assert!(error.contains("No native mods remain"), "{error}");
+        assert!(!error.contains("Old cached compiler failure"), "{error}");
+        assert!(
+            !steps.borrow().iter().any(|step| matches!(
+                step,
+                Step::Rust(_)
+                    | Step::Tool
+                    | Step::Source(_)
+                    | Step::Mixins
+                    | Step::Compile { .. }
+                    | Step::Crates
+                    | Step::PrebuiltMods(_)
+                    | Step::Mod { .. }
+                    | Step::Install
+                    | Step::Plan(Plan::UpToDate, _)
+            )),
+            "{:?}",
+            steps.borrow()
+        );
+        // The legacy build remains untouched. Nothing else was installed.
+        assert_eq!(
+            fs::read(output.join(backend::CLIENT)).unwrap(),
+            b"stock game"
+        );
+        assert_eq!(
+            backend::installed()
+                .iter()
+                .filter(|tag| is_native(tag))
+                .collect::<Vec<_>>(),
+            [&version]
+        );
         fs::remove_dir_all(folder).unwrap();
     }
 
@@ -6681,6 +6851,57 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn prebuilt_only_does_not_resolve_obsolete_mixin_source_pins() {
+        let root = dir("ready-only-old-mixins");
+        let first = "c".repeat(40);
+        let second = "d".repeat(40);
+        write_native(&root.join("first"), "first", A, &first);
+        write_native(&root.join("second"), "second", A, &second);
+        let mods = bundles(&root).unwrap();
+        let empty = std::collections::BTreeMap::new();
+        let ready: Vec<_> = mods
+            .iter()
+            .map(|bundle| ready_policy::Input {
+                id: &bundle.manifest.id,
+                source: !ready::sourceless(&bundle.dir),
+                links: &[],
+                image: Some(ready_policy::Image {
+                    link: &bundle.manifest.id,
+                    links: &empty,
+                    patches: &[],
+                }),
+            })
+            .collect();
+        // Compatibility admission is still required; only selecting the unused
+        // compile-time tool from the source list is skipped by the ready path.
+        assert!(ready_policy::validate(&ready, str::to_owned).is_ok());
+        let calls = std::cell::Cell::new(0);
+        let resolve = || {
+            newest(
+                &mods,
+                "horizon-mixins",
+                |b| Some(&b.native().mixins),
+                || Ok(MIXINS_REV.into()),
+                Some(MIXINS_REV),
+                |_| {
+                    calls.set(calls.get() + 1);
+                    Err("offline source list".into())
+                },
+            )
+        };
+        assert_eq!(
+            ready_policy::mixins_identity(true, resolve).unwrap(),
+            "prebuilt-only"
+        );
+        assert_eq!(calls.get(), 0);
+        assert!(ready_policy::mixins_identity(false, resolve)
+            .unwrap_err()
+            .contains("offline source list"));
+        assert!(calls.get() > 0);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn native_mods_for_another_game_revision_are_rejected() {
         let root = dir("revision-mismatch");
         write_native(&root.join("matching"), "matching", A, B);
@@ -7290,6 +7511,7 @@ pub(crate) mod tests {
                 None,
                 Asked {
                     caller: Caller::Window,
+                    prebuilt_only: false,
                     back_up: BackUp::Ask,
                     diagnostics: Diagnostics::default(),
                 },
@@ -7790,6 +8012,7 @@ pub(crate) mod tests {
             None,
             Asked {
                 caller: Caller::CommandLine,
+                prebuilt_only: false,
                 back_up: BackUp::Ask,
                 diagnostics: Diagnostics::default(),
             },
@@ -7870,6 +8093,7 @@ pub(crate) mod tests {
                 choice,
                 Asked {
                     caller: Caller::CommandLine,
+                    prebuilt_only: false,
                     back_up: BackUp::Ask,
                     diagnostics: Diagnostics::default(),
                 },
@@ -8147,6 +8371,7 @@ pub(crate) mod tests {
             None,
             Asked {
                 caller: Caller::Window,
+                prebuilt_only: false,
                 back_up: BackUp::Ask,
                 diagnostics: Diagnostics::default(),
             },
@@ -8189,6 +8414,7 @@ pub(crate) mod tests {
             None,
             Asked {
                 caller: Caller::Window,
+                prebuilt_only: false,
                 back_up: BackUp::Ask,
                 diagnostics: Diagnostics::default(),
             },
@@ -8250,6 +8476,7 @@ pub(crate) mod tests {
             None,
             Asked {
                 caller: Caller::Window,
+                prebuilt_only: false,
                 back_up: BackUp::Ask,
                 diagnostics: Diagnostics::default(),
             },
@@ -8332,6 +8559,7 @@ pub(crate) mod tests {
             None,
             Asked {
                 caller: Caller::Window,
+                prebuilt_only: false,
                 back_up: waiting.snapshot.back_up.clone(),
                 diagnostics: Diagnostics::default(),
             },
@@ -8404,6 +8632,7 @@ pub(crate) mod tests {
             None,
             Asked {
                 caller: Caller::Window,
+                prebuilt_only: false,
                 back_up: BackUp::Ask,
                 diagnostics: Diagnostics::default(),
             },
@@ -8443,6 +8672,7 @@ pub(crate) mod tests {
             None,
             Asked {
                 caller: Caller::Window,
+                prebuilt_only: false,
                 back_up: BackUp::Ask,
                 diagnostics: Diagnostics::default(),
             },
@@ -8487,6 +8717,7 @@ pub(crate) mod tests {
             None,
             Asked {
                 caller: Caller::CommandLine,
+                prebuilt_only: false,
                 back_up: BackUp::Ask,
                 diagnostics: Diagnostics::default(),
             },
@@ -8589,6 +8820,7 @@ pub(crate) mod tests {
             None,
             Asked {
                 caller: Caller::Window,
+                prebuilt_only: false,
                 back_up: BackUp::Ask,
                 diagnostics: Diagnostics::default(),
             },
@@ -8742,6 +8974,7 @@ pub(crate) mod tests {
             None,
             Asked {
                 caller: Caller::CommandLine,
+                prebuilt_only: false,
                 back_up: BackUp::Ask,
                 diagnostics: Diagnostics::default(),
             },

@@ -23,6 +23,7 @@ impl Hooks for LeftOut {
 /// that is no mod of its own: unreadable, or of an id already there.
 pub(super) fn install(
     path: &Path,
+    side: Side,
     game_dir: &Path,
     native: &mut Runtime,
     mods: &mut Vec<ModEntry>,
@@ -33,7 +34,7 @@ pub(super) fn install(
     if native.built().iter().any(|m| m.id == package.manifest.id) {
         return Err(format!("{} is installed twice", package.manifest.id).into());
     }
-    let (listener, refused): (Box<dyn Hooks>, _) = match load(&mut package, game_dir) {
+    let (listener, refused): (Box<dyn Hooks>, _) = match load(&mut package, side, game_dir) {
         Ok(listener) => (listener, None),
         Err(why) => (
             Box::new(LeftOut),
@@ -61,7 +62,7 @@ pub(super) fn install(
             "generated-native id={} package={} sha256={} entry_us={}",
             built.id,
             path.display(),
-            package.digest(bridge::TARGET)?,
+            package.digest(bridge::PACKAGE_TARGET)?,
             started.elapsed().as_micros()
         );
     }
@@ -69,13 +70,16 @@ pub(super) fn install(
 }
 
 /// Unpacks and attaches the package's library for this platform.
-fn load(package: &mut AbiPackage, game_dir: &Path) -> Result<Box<dyn Hooks>> {
-    if package.manifest.side != Side::Client {
-        return Err("the native bridge runs side = \"client\" mods only".into());
+fn load(package: &mut AbiPackage, side: Side, game_dir: &Path) -> Result<Box<dyn Hooks>> {
+    // A client-only package must never execute in a dedicated server process.
+    // Server packages are also valid on client installations (integrated servers).
+    // Check this before extracting or loading anything: DLL constructors run on load.
+    if side == Side::Server && package.manifest.side == Side::Client {
+        return Err("a client-only native mod cannot run on a dedicated server".into());
     }
-    let digest = package.digest(bridge::TARGET)?.to_owned();
-    let folder = fs::canonicalize(package.extract(bridge::TARGET, &game_dir.join(CACHE))?)?;
-    let file = library_name(bridge::TARGET).ok_or("unsupported platform")?;
+    let digest = package.digest(bridge::PACKAGE_TARGET)?.to_owned();
+    let folder = fs::canonicalize(package.extract(bridge::PACKAGE_TARGET, &game_dir.join(CACHE))?)?;
+    let file = library_name(bridge::PACKAGE_TARGET).ok_or("unsupported platform")?;
     let library = load_library(&folder.join(file), &digest)?;
     let clipboard = package.manifest.abi.is_some_and(|abi| abi.clipboard);
     attach(
@@ -88,5 +92,7 @@ fn load(package: &mut AbiPackage, game_dir: &Path) -> Result<Box<dyn Hooks>> {
 
 #[cfg(test)]
 mod several_tests;
+#[cfg(test)]
+mod sided_tests;
 #[cfg(test)]
 mod tests;

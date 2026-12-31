@@ -10,6 +10,9 @@ fn game() -> Game {
         (3, "ItemPart::item_subscribed"),
         (4, "ItemPart::can_equip"),
         (5, "Goal::start"),
+        (6, "ItemPart::prepare_can_equip"),
+        (4, "ItemPart::ask_can_equip"), // alias of the same guest entry
+        (7, "ItemPart::release_can_equip"),
     ];
     Game::new(NOW.to_vec(), &[("Host::a", 11)], &[("can_equip", 40)], IDS)
 }
@@ -63,7 +66,6 @@ fn an_export_the_mod_answers_otherwise_is_never_called() {
     assert_eq!(linked.unanswered(2), Some(Changed("Hooks::tick")));
     assert_eq!(linked.unanswered(5), Some(Missing));
     assert_eq!(linked.unanswered(4), None);
-    assert!(!linked.exports.contains("Hooks::tick"));
 
     let changed = older(&[("Hooks::subscribed", 0)]);
     assert!(game().link(changed, true).is_err());
@@ -71,21 +73,36 @@ fn an_export_the_mod_answers_otherwise_is_never_called() {
 
 #[test]
 fn a_changed_prepared_layout_costs_only_its_hook() {
-    use super::link::Unanswered::Changed;
+    use super::link::Unanswered::{Changed, Missing};
     let key = format!("{PREPARED}can_equip");
     let same = game().link(older(&[]), true).unwrap();
-    assert_eq!(same.unanswered(4), None);
+    for entry in [4, 6, 7] {
+        assert_eq!(same.unanswered(entry), None);
+    }
     let changed = older(&[(&key, 41)]);
     let mut unprepared = older(&[]);
     unprepared.retain(|call| call.0 != key);
     for calls in [changed, unprepared.clone()] {
         let linked = game().link(calls, true).unwrap();
-        assert_eq!(linked.unanswered(4), Some(Changed("ItemPart::can_equip")));
-        assert!(linked.exports.contains("Hooks::tick"));
+        for entry in [4, 6, 7] {
+            assert_eq!(
+                linked.unanswered(entry),
+                Some(Changed("ItemPart::can_equip"))
+            );
+        }
+        assert_eq!(linked.unanswered(2), None);
     }
     // The first libraries had the prepared layouts in their core, which was compared already.
     let first = game().link(unprepared, false).unwrap();
-    assert_eq!(first.unanswered(4), None);
+    for entry in [4, 6, 7] {
+        assert_eq!(first.unanswered(entry), None);
+    }
+    let mut missing = older(&[]);
+    missing.retain(|call| call.0 != "ItemPart::can_equip");
+    let missing = game().link(missing, true).unwrap();
+    for entry in [4, 6, 7] {
+        assert_eq!(missing.unanswered(entry), Some(Missing));
+    }
 }
 
 /// The revision before drawn text kinds and fluid tints were added.

@@ -517,14 +517,12 @@ pub(super) fn install(
     let Some(paths) = std::env::var_os("HORIZON_EXPERIMENTAL_NATIVE_C") else {
         return Ok(Installed::default());
     };
-    if side != Side::Client {
-        return Err("expected a client launch for native-c packages".into());
-    }
-    install_paths(&paths, game_dir, native, mods)
+    install_paths(&paths, side, game_dir, native, mods)
 }
 
 fn install_paths(
     paths: &std::ffi::OsStr,
+    side: Side,
     #[cfg_attr(not(feature = "generated-native"), allow(unused_variables))] game_dir: &Path,
     native: &mut Runtime,
     mods: &mut Vec<ModEntry>,
@@ -543,6 +541,16 @@ fn install_paths(
     if paths.is_empty() {
         return Err("expected an absolute native-c package path".into());
     }
+    // Unpacked C prototypes stay client-only. Validate that constraint for
+    // the whole list before any valid package's DLL constructors can run.
+    if side != Side::Client {
+        #[cfg(not(feature = "generated-native"))]
+        return Err("expected a client launch for unpacked native-c packages".into());
+        #[cfg(feature = "generated-native")]
+        if paths.iter().any(|path| !path.is_file()) {
+            return Err("expected a client launch for unpacked native-c packages".into());
+        }
+    }
     #[cfg_attr(not(feature = "generated-native"), expect(unused_mut))]
     let mut installed = Installed {
         started: Some(started),
@@ -551,7 +559,7 @@ fn install_paths(
     for path in paths {
         #[cfg(feature = "generated-native")]
         if path.is_file() {
-            match package::install(&path, game_dir, native, mods) {
+            match package::install(&path, side, game_dir, native, mods) {
                 Ok(refused) => installed.refused.extend(refused),
                 // Without an id of its own it has no row on the Mods page.
                 Err(error) => {
