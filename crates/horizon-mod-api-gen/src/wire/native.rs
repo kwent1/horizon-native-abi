@@ -4,7 +4,7 @@
 //!
 //! The WebAssembly tables never see any of it: generation is in this mode only inside [`Mode`].
 use super::ty::{Ty, Types};
-use super::{borrowed, calls, codecs, names, surface_with_index};
+use super::{borrowed, calls, codecs, names, prepared, surface_with_index};
 use crate::index::Index;
 use std::cell::Cell;
 use std::collections::HashSet;
@@ -295,6 +295,10 @@ pub(crate) fn generate(
         .into_iter()
         .filter_map(|hook| hook.prepared.map(|field| (hook.name, field)))
         .collect::<Vec<_>>();
+    wire.push_str(&core(
+        &codecs,
+        &prepared::describe(&surface.methods, &prepared)?,
+    ));
     let mut guest = calls::guest(
         &surface.types,
         &surface.methods,
@@ -311,6 +315,30 @@ pub(crate) fn generate(
         guest: renamed(&guest),
         sources,
     })
+}
+
+/// What a native module and the game compare beside the calls: the transport, which has to be the
+/// same, and each prepared hook's own entries, which matter only to a mod with that hook.
+fn core(codecs: &codecs::Codecs, abis: &[prepared::Abi]) -> String {
+    let mut code = format!(
+        "/// What every native module and the game must agree on exactly.\n#[doc(hidden)]\npub fn native_core_layout() -> u64 {{ let mut hash = crate::wire::layout_mix(crate::wire::layout_name(\"native core\"), {:#x}); {} for &(name, value) in crate::wire::PROTOCOL {{ hash = crate::wire::layout_mix(crate::wire::layout_mix(hash, crate::wire::layout_name(name)), value); }} hash }}\n/// Each prepared hook, with the layout of the calls that prepare, ask and release it.\n#[doc(hidden)]\npub fn native_prepared_layouts() -> ::std::vec::Vec<(&'static str, u64)> {{ vec![",
+        super::core(
+            codecs.shared(&super::CONTROL_OWNED.join(" ")),
+            super::FILE_ROOTS
+        ),
+        super::control(),
+    );
+    for abi in abis {
+        let abi = std::slice::from_ref(abi);
+        code.push_str(&format!(
+            "({:?}, crate::wire::layout_mix({{ {} }}, {:#x})),",
+            abi[0].hook,
+            prepared::layout_code(abi),
+            codecs.reached(&super::core_owned(abi).join(" ")),
+        ));
+    }
+    code.push_str("] }\n");
+    code
 }
 
 /// The vocabulary holds both boundaries' helpers and tables side by side, numbered apart.

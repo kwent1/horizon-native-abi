@@ -809,19 +809,7 @@ pub(super) fn generate_with_index<'a>(
     guest.push_str(&calls::dispatch(&surface.types, &surface.methods, &prepared).0);
     let abis = prepared::describe(&surface.methods, &prepared)?;
     let codecs = codecs::Codecs::read(root, &surface.types.index)?;
-    // The transport's own payloads, by the aliases both sides use: no call's signature names
-    // them. `HOST_RELEASE` takes one `Id`; `HOST_LOG`'s text and a refusal's reason are a
-    // `String`, `HOST_LOG` leading with its level byte.
-    let control = [
-        "crate::wire::InitInput",
-        "crate::wire::ReleaseInput",
-        "crate::wire::Id",
-        "String",
-        "crate::wire::CallsAnswer",
-    ]
-    .iter()
-    .map(|ty| format!("hash = crate::wire::layout_mix(hash, <{ty} as crate::wire::Wire>::layout(&mut vec![]));"))
-    .collect::<String>();
+    let control = control();
     let _ = writeln!(
         wire,
         "/// What every mod of a group and the game must agree on exactly; each call is checked on\n/// its own (`call_layouts`).\n#[doc(hidden)]\npub fn wire_core_layout() -> u64 {{ wire_core_layout_with(crate::wire::PROTOCOL) }}\n/// [`wire_core_layout`] with `protocol` for the transport's values.\n#[doc(hidden)]\npub fn wire_core_layout_with(protocol: &[(&str, u64)]) -> u64 {{ let mut hash = {:#x}; {control} for &(name, value) in protocol {{ hash = crate::wire::layout_mix(crate::wire::layout_mix(hash, crate::wire::layout_name(name)), value); }} hash }}\nconst _: () = assert!(crate::wire::PREPARE == {:#x} && crate::wire::RELEASE_PREPARED == {:#x}, \"the generator's prepared ids are the transport's\");",
@@ -854,6 +842,22 @@ pub(super) fn generate_with_index<'a>(
         guest,
         sources,
     })
+}
+
+/// Mixes the layouts of the transport's own payloads into `hash`, by the aliases both sides use: no
+/// call's signature names them. `HOST_RELEASE` takes one `Id`; `HOST_LOG`'s text and a refusal's
+/// reason are a `String`, `HOST_LOG` leading with its level byte.
+fn control() -> String {
+    [
+        "crate::wire::InitInput",
+        "crate::wire::ReleaseInput",
+        "crate::wire::Id",
+        "String",
+        "crate::wire::CallsAnswer",
+    ]
+    .iter()
+    .map(|ty| format!("hash = crate::wire::layout_mix(hash, <{ty} as crate::wire::Wire>::layout(&mut vec![]));"))
+    .collect()
 }
 
 /// The owned types the transport's control payloads reach, which no call names: `InitInput`, what
