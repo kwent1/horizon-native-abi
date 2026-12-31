@@ -5,7 +5,7 @@ player's game opens it without Rust, Cargo or a build. The libraries speak the
 [generated native bridge](../crates/horizon-mod-native-bridge/README.md), so one package works on every game build
 the bridge is compatible with.
 
-Only a game built with `--features generated-native` opens these packages, and only the one it is told to open. The
+Only a game built with `--features generated-native` opens these packages, and only those it is told to open. The
 launcher, the mod registry and ordinary games refuse them (see [Who opens it](#who-opens-it)).
 
 ## What is in the file
@@ -151,8 +151,32 @@ At startup the game:
 4. loads it, then compares the bridge revision, the manifest identity and the signatures of the calls;
 5. adds the mod, with its content read from the `.hmod`.
 
-A failure in any step stops the start with the reason. The cache may be deleted while the game is closed. Old versions
+A package that fails in any step is left out, with the reason in the console and on the Mods page, and the game starts
+without it. A path that is wrong stops the start. The cache may be deleted while the game is closed. Old versions
 of a mod's library stay in it until then.
+
+### Several mods
+
+Separate the paths as in `PATH`: `;` on Windows, `:` elsewhere.
+
+```sh
+HORIZON_EXPERIMENTAL_NATIVE_C=/mods/first.hmod:/mods/second.hmod target/release/horizon-client ...
+```
+
+- **Order.** An event goes to the listener with the highest `priority` first. Equal ones follow the mods' dependencies,
+  then the order of the paths. Each listener gets the event as the one before left it.
+- **Cancelling.** A cancelled event skips the listeners after it, except those marked `receive_cancelled`, which can
+  bring it back. This is the order of every Horizon mod: native, WebAssembly and packaged mods share one list.
+- **What a mod sees.** `mods()` names every mod of the game in that order, from registration on.
+- **A mod that can't load** is left out. So is a mod that needs it, by its manifest's dependencies. The same id twice
+  keeps the first. A file that isn't a readable package is named in the console only, since it has no id for the Mods page.
+- **A mod that fails later**, by a panic or a wrong answer, is stopped until the game restarts, and the Mods page says so.
+  The event it failed in goes on as if it hadn't heard it. What it did before stays, such as a changed setting, and what
+  it registered answers with the default. The other mods go on.
+- **Switching a mod off and on** on the Mods page works as for any native mod. Its library stays loaded: replacing a
+  library takes a restart.
+- **Mods don't call each other.** Each library has its own copy of the SDK and its own memory. They meet in the game's
+  events, registries and capabilities.
 
 ### Messages
 
@@ -208,7 +232,7 @@ There is no silent fallback. The game doesn't try another package or build the s
 
 ## Limits
 
-- One package at a time, through the environment variable. The launcher doesn't install or update these mods yet.
+- Packages come through the environment variable only. The launcher doesn't install or update these mods yet.
 - Client mods only.
 - macOS is experimental until a full game there has run a package.
 - The older test folder with `native-bridge.json` still works on Windows and is unchanged.
@@ -228,7 +252,8 @@ python tools/test_native_bridge.py
 python tools/native_abi_package.py
 ```
 
-The last one compiles a small mod to a real library, packs it, loads the `.hmod` with the game's loader and calls a hook.
+The last one compiles four small mods to real libraries, packs them and loads the `.hmod` files with the game's loader. It
+runs one alone, then three together, and lets one of the three fail.
 
 A change that an older game can't read needs a new `version` in `abi.json` or a new `bridge`. Both are checked before any
 library is unpacked. Adding a platform needs neither: older games look only for their own.
