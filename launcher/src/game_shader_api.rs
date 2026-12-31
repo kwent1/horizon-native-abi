@@ -292,6 +292,17 @@ fn ask_game(tag: String) -> Option<Vec<String>> {
     reply(game, PATIENCE, |reply| lines_of(reply).is_some()).and_then(|reply| lines_of(&reply))
 }
 
+/// What the game at `program` answers to `--launch-api`.
+pub(crate) fn launch_api(program: &std::path::Path) -> Option<serde_json::Value> {
+    let read = |reply: &[u8]| serde_json::from_slice(reply).ok();
+    let mut game = crate::process::command(program);
+    game.arg("--launch-api");
+    reply(game, PATIENCE, |bytes| {
+        read(bytes).is_some_and(|v: serde_json::Value| v.is_object())
+    })
+    .and_then(|bytes| read(&bytes))
+}
+
 #[cfg(test)]
 fn test_game(tag: &str) -> Option<Vec<String>> {
     tests::says(tag)

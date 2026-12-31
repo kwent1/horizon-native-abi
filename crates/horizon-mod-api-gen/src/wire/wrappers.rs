@@ -309,7 +309,7 @@ pub(super) fn read(
             let path = entry.map_err(|e| e.to_string())?.path();
             let stem = path.file_stem().unwrap_or_default().to_string_lossy();
             // Only a native module has these, which no WebAssembly check asks about.
-            let native = matches!(&*stem, "native_calls" | "native_held");
+            let native = matches!(&*stem, "native_calls" | "native_held" | "native_scope");
             if native || stem == "tests" || stem.ends_with("_tests") {
                 continue;
             }

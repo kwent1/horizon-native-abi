@@ -19,3 +19,5 @@ arc_handler!(dyn StructurePlacementType, "StructurePlacementType");
 arc_handler!(dyn ErasedHolderSetKind, "ErasedHolderSetKind");
 arc_handler!(dyn FaceSpritePicker, "FaceSpritePicker");
 arc_handler!(dyn InventorySlot, "InventorySlot");
+arc_handler!(dyn BiomeMapperType, "BiomeMapperType");
+arc_handler!(dyn BiomeMapper, "BiomeMapper");

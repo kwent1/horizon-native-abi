@@ -1,7 +1,7 @@
 /// A wasm guest builds an `EntityTypeKey` from its slot without the native `from_slot`
 /// (`entity/types.rs`), in code neither hash reads and no native test runs (#18400). It is
 /// pinned here as written; it is the only wasm-only branch of the projections
-/// `wire_layout_tests` covers outside the codec module (`AttachmentBatch::query`'s is no codec).
+/// `wire_layout_tests` covers outside the codec module.
 #[test]
 fn a_guest_keeps_an_entity_type_keys_slot() {
     let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -28,10 +28,7 @@ fn a_guest_keeps_an_entity_type_keys_slot() {
     .collect();
     assert_eq!(
         branches,
-        [
-            ("crates/horizon-mod-vocab/src/entity/attachment_query.rs", 1),
-            ("crates/horizon-mod-vocab/src/entity/types.rs", 1),
-        ],
+        [("crates/horizon-mod-vocab/src/entity/types.rs", 1)],
         "a new wasm-only branch in a projection's helpers needs pinning here"
     );
     let file = syn::parse_file(&read("crates/horizon-mod-vocab/src/entity/types.rs")).unwrap();

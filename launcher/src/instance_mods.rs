@@ -50,6 +50,8 @@ pub(super) struct ModRow {
     pub(super) required_by: Vec<String>,
     /// Required dependencies of this mod that are missing or disabled.
     pub(super) missing_deps: Vec<String>,
+    /// A ready-made native mod, which no other source lists.
+    pub(super) ready: Option<Arc<ready_mods::ReadyRow>>,
 }
 
 impl ModRow {
@@ -65,6 +67,15 @@ impl ModRow {
         match (&self.kind, &self.native) {
             (Some((ModKind::Native, id)), _) => Some(id.as_str()),
             (_, Some(n)) if n.native() => Some(n.id.as_str()),
+            _ => None,
+        }
+    }
+
+    /// The GitHub release or commit it came from.
+    pub(super) fn origin(&self) -> Option<&horizon_launcher::github_mods::Origin> {
+        match (&self.native, &self.ready) {
+            (Some(native), _) => native.origin.as_ref(),
+            (_, Some(ready)) => ready.installed.current.origin.as_ref(),
             _ => None,
         }
     }
@@ -356,6 +367,7 @@ impl InstanceMods {
 fn read_reporting(
     home: &Path,
     java_instance: bool,
+    tag: Option<&str>,
     mut found: impl FnMut(&str),
 ) -> Result<Vec<ModRow>, String> {
     let installed = installed::Installed::load(home)?;
@@ -403,6 +415,7 @@ fn read_reporting(
                         kind: None,
                         required_by: Vec::new(),
                         missing_deps: Vec::new(),
+                        ready: None,
                     }
                 })
             })
@@ -443,6 +456,7 @@ fn read_reporting(
                         .map(|p| (ModKind::of(&p.manifest), p.manifest.id.clone())),
                     required_by: Vec::new(),
                     missing_deps: Vec::new(),
+                    ready: None,
                 }
             })
             .inspect(|row| found(&row.name))
@@ -467,15 +481,22 @@ fn read_reporting(
                 on: java::is_enabled(home, &native.id),
                 entry: None,
                 icon: icon.image,
-                error: native.note().map(String::from).or(icon.error),
+                error: match horizon_launcher::abi_mods::is_package(&home.join(&native.file)) {
+                    true => Some(ready_mods::waiting().into()),
+                    false => native.note().map(String::from).or(icon.error),
+                },
                 missing: false,
                 kind: kind.map(|kind| (kind, native.id.clone())),
                 internals: native.internals.clone(),
                 native: Some(native),
                 required_by: Vec::new(),
                 missing_deps: Vec::new(),
+                ready: None,
             }
         }));
+    }
+    if !java_instance {
+        rows.extend(ready_mods::rows(home, tag));
     }
     populate_row_dependencies(home, &mut rows);
     rows.sort_by_key(|r| r.name.to_lowercase());
@@ -636,6 +657,7 @@ impl Launcher {
             return;
         };
         let (home, java_instance) = (i.home.clone(), i.java.is_some());
+        let tag = self.selected().cloned();
         let m = &mut self.instance_mods;
         if m.home.as_ref() != Some(&home) {
             *m = InstanceMods {
@@ -652,7 +674,8 @@ impl Launcher {
         let fingerprint = if java_instance {
             java_fingerprint(&home)
         } else {
-            native_status::fingerprint(&home, None)
+            // The version too: a ready-made mod runs in one game and not in another.
+            native_status::fingerprint(&home, tag.as_deref())
         };
         let now = Instant::now();
         m.observe_fingerprint(fingerprint, now);
@@ -677,7 +700,7 @@ impl Launcher {
         let read_fingerprint = m.begin_read();
         let (names, mut pending) = tokio::sync::mpsc::unbounded_channel();
         let task = cx.background_executor().spawn(async move {
-            let list = read_reporting(&home, java_instance, |name| {
+            let list = read_reporting(&home, java_instance, tag.as_deref(), |name| {
                 let _ = names.send(name.to_owned());
             });
             (home, list)
@@ -701,6 +724,7 @@ impl Launcher {
                     Ok(list) => {
                         this.instance_mods
                             .complete_read(&home, &read_fingerprint, list);
+                        this.ready_put_in(&home, cx);
                         let ids = this
                             .instance_mods
                             .list
@@ -744,7 +768,12 @@ impl Launcher {
         let files: Vec<String> = m
             .list
             .iter()
-            .filter(|row| !row.missing && row.native_id().is_none() && row.file.ends_with(".hmod"))
+            .filter(|row| {
+                !row.missing
+                    && row.ready.is_none()
+                    && row.native_id().is_none()
+                    && row.file.ends_with(".hmod")
+            })
             .map(|row| row.file.clone())
             .collect();
         if files.is_empty() {

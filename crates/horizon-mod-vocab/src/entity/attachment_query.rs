@@ -6,7 +6,8 @@ use horizon_mod_runtime::attachments::{self as runtime, index};
 /// Later changes require a fresh query. This is a residency view: removed but
 /// unswept entities may appear, and stale writes fail. Native acquisition neither
 /// clones values nor decodes saved payloads; iteration decodes lazily.
-/// Codec-less attachment types are native-only; their rows do not cross to wasm.
+/// Codec-less attachment types are read by mods built with the game only; their rows cross to no
+/// library of a mod's own.
 // no wire: transfers only saved rows as scoped tokens plus network NBT; decode requires a complete compound envelope and rebuilds runtime entries.
 #[derive(Clone)]
 #[non_exhaustive]
@@ -23,8 +24,7 @@ impl AttachmentBatch {
         self,
         key: &AttachmentType<T>,
     ) -> Result<AttachmentQuery<'_, T>, AttachmentError> {
-        #[cfg(target_arch = "wasm32")]
-        if key.codec.is_none() {
+        if crate::native_calls::separate() && key.codec.is_none() {
             return Err(AttachmentError::Decode);
         }
         self.0.query(key)

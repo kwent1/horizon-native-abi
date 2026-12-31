@@ -326,7 +326,9 @@ impl Launcher {
         }
         let breakdown = card;
         let mut card = crate::glass::plate(horizon_theme::glass::radius::PANEL).p(px(8.));
-        if self.settings.native_mods_allowed_at.is_some() {
+        if self.settings.native_mods_allowed_at.is_some()
+            || horizon_launcher::abi_mods::any_trusted(&self.settings)
+        {
             // Turn off asks first: it switches mods off in every instance, and each comes back
             // only from its own instance. Counting and switching off read every instance's
             // mods, so both run off the window's thread.
@@ -449,7 +451,11 @@ impl Launcher {
         let task = cx.background_executor().spawn(async move {
             let counts: Vec<usize> = instances::list_with_removed()
                 .iter()
-                .map(|i| native_status::enabled(&i.home).len())
+                .map(|i| {
+                    let ready = horizon_launcher::abi_mods::list(&i.home);
+                    native_status::enabled(&i.home).len()
+                        + ready.iter().filter(|m| m.enabled).count()
+                })
                 .filter(|n| *n > 0)
                 .collect();
             (counts.iter().sum::<usize>(), counts.len())
@@ -491,6 +497,9 @@ impl Launcher {
                     if let Err(error) = browser::java::set_enabled(&instance.home, &id, false) {
                         failure.get_or_insert((id, instance.name.clone(), error));
                     }
+                }
+                if let Err((id, error)) = horizon_launcher::abi_mods::turn_off(&instance.home) {
+                    failure.get_or_insert((id, instance.name.clone(), error));
                 }
             }
             failure

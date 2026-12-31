@@ -17,8 +17,12 @@ pub mod profiler;
 
 /// Installs the built-in profiler provider before native mods start.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn install_profile_spans(provider: fn(&'static str) -> Option<Box<dyn std::any::Any>>) {
-    crate::profiling::install(provider);
+/// `observed` tells whether anything would see a scope, before one is named.
+pub fn install_profile_spans(
+    observed: fn() -> bool,
+    provider: fn(&'static str) -> Box<dyn std::any::Any>,
+) {
+    crate::profiling::install(observed, provider);
 }
 
 /// Install platform instrumentation before any mod registration or dispatch.

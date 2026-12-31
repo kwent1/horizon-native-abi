@@ -70,6 +70,9 @@ impl TryFrom<u32> for EntityTypeKey {
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
+            if crate::native_calls::separate() {
+                return Ok(Self(slot));
+            }
             Self::from_slot(slot)
         }
     }

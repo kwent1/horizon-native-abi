@@ -572,10 +572,8 @@ fn unrecorded_code_mod_ids(manifests: &[&horizon_mod_package::Manifest]) -> Vec<
 /// A mod's profiler scope is the game's span, boxed only while something would see it: with
 /// spans off and no sampler it costs one check and no allocation.
 fn install_native_profile_spans() {
-    mod_api::__private::install_profile_spans(|name| {
-        use horizon_client::spans;
-        spans::observed().then(|| Box::new(spans::guard(name)) as Box<dyn std::any::Any>)
-    });
+    use horizon_client::spans;
+    mod_api::__private::install_profile_spans(spans::observed, |name| Box::new(spans::guard(name)));
 }
 
 #[cfg(test)]
