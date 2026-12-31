@@ -3,6 +3,10 @@ name: ready-made mods
 # launcher and game: one computer with Rust packs the mods of tools/ci/ready-made-check/, and another one without Rust
 # installs and starts them. On GitHub's free runners; it holds no secrets, has a read-only token and publishes nothing.
 on:
+  # Only until the Mac run has passed.
+  push:
+    branches: [claude/project-thread-ep0v72]
+    paths: [.github/workflows/ready-made-mods.yml]
   workflow_dispatch:
     inputs:
       sdk_run:
@@ -38,7 +42,7 @@ jobs:
       fail-fast: false
       matrix: &systems
         include: >-
-          ${{ fromJSON(inputs.macos
+          ${{ fromJSON((inputs.macos || github.event_name == 'push')
           && '[{"name":"macos","os":"macos-26","target":"aarch64-apple-darwin"}]'
           || '[{"name":"linux","os":"ubuntu-24.04","target":"x86_64-unknown-linux-gnu"},
           {"name":"windows","os":"windows-2025","target":"x86_64-pc-windows-gnu"}]') }}
