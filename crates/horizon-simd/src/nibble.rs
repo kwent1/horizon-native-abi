@@ -524,6 +524,8 @@ pub fn merge_nibble_rows_with_isa(sky: &[u64], block: &[u64], out: &mut [u8], is
 
     let full_rows = out.len() / 16;
     let full_bytes = full_rows * 16;
+    // Never set where the platform has no vector code, such as wasm32 without simd128.
+    #[allow(unused_mut)]
     let mut handled_full = false;
 
     #[cfg(all(

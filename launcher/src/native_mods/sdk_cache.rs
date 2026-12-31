@@ -13,6 +13,7 @@
 //! What is kept, under the launcher's native build folder:
 //! - `sdk/<build id>/`: `sdk.json` (as verified), `surface.json`, `build-data/`; a few MB, kept,
 //!   so a mod's fit is told without a download once a build was seen.
+//!   A mod's author gets `api-source/` there too.
 //! - `sdk/versions/<game version>`: the build id that version's release named.
 //! - `prebuilt/<build id>-<target>[-server]/`: the compiled slices (`runtime/`, `api/`,
 //!   `engine/`), each with `<slice>.stamp` beside it, written while the build lease is held; the
@@ -916,6 +917,25 @@ pub(super) fn game_fingerprints(
             why,
         }
     })
+}
+
+/// The mod API's source of build `commit`, for an author's mod: its folder in the launcher's copy
+/// of that SDK, fetched and unpacked like any other SDK file ([`fetch_into`]).
+pub(crate) fn api_source(commit: &str) -> Result<PathBuf, String> {
+    let base = reader();
+    index(&base, commit)
+        .and_then(|sdk| api_source_of(&sdk, &base))
+        .map_err(|refusal| refusal.to_string())
+}
+
+fn api_source_of(sdk: &Sdk, base: &Base) -> Result<PathBuf, Refusal> {
+    let into = sdk.dir.join("api-source");
+    let name = "api-source.tar.xz";
+    let mut fetched = Fetched::default();
+    fetch_into(sdk, base, name, &into, true, &mut fetched, &|_| {}, &|| {
+        Ok(())
+    })?;
+    Ok(into)
 }
 
 /// What a download reports as it goes: bytes done of the whole route's.

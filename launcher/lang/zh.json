@@ -1440,6 +1440,7 @@
   "{mod} uses game internals and needs an update for Minecraft {game}.": "{mod} 使用了游戏内部接口，需要更新才能用于 Minecraft {game}。",
   "{mod} uses {count} game internals: {paths}": "{mod} 使用了 {count} 个游戏内部接口：{paths}",
   "{mod}: Cargo.toml has no horizon-mod-api dependency.": "{mod}：Cargo.toml 没有 horizon-mod-api 依赖。",
+  "{mod}: Cargo.toml has no [package.metadata.horizon] sdk, the Horizon build whose SDK the mod uses.": "{mod}：Cargo.toml 没有 [package.metadata.horizon] sdk，即该模组所用 SDK 的 Horizon 构建。",
   "{mod}: Cargo.toml has no package name.": "{mod}：Cargo.toml 没有包名称。",
   "{mod}: layout mismatch in library {library} for type {type}": "{mod}：库 {library} 中类型 {type} 的布局不匹配",
   "{mod}: {error}": "{mod}：{error}",

@@ -620,7 +620,9 @@ def check(api: Path, scratch: Path) -> None:
     if api_closure(game) != api_closure(ours):
         raise Refusal("E_CLOSURE", f"the prebuilt game's API closure {sorted(api_closure(game) - api_closure(ours))} "
                                    f"against the API source's {sorted(api_closure(ours) - api_closure(game))}")
-    closure_keys = {f"{name} {version}" for name, version in api_closure(game)}
+    # Metadata names every platform's packages: rustix takes libc, but not on Linux.
+    closure_keys = ({f"{name} {version}" for name, version in api_closure(game)}
+                    & target_features(tree(ROOT, API)).keys())
     differing = feature_disagreements(target_features(tree(ROOT, prebuilt_game.GAME)),
                                       target_features(tree(mod, "mod-starter", environment)), closure_keys)
     if differing:
