@@ -51,8 +51,9 @@ ids = [
 
 [[declaration]]
 class = "local"
-why = "A WebAssembly mod keeps the registry slots and ticket controllers the game sent. So does a native library, by `native_calls::separate`: that file stays split because its text is part of every published call's hash."
+why = "A WebAssembly mod keeps the registry slots and ticket controllers the game sent. So does a native library, by `native_calls::separate`: the files stay split because a WebAssembly mod has no table to look in."
 ids = [
+    "guest:entity/types.rs",
     "guest:wire/wire_types.rs",
 ]
 

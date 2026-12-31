@@ -806,6 +806,29 @@ mod tests {
     /// A codec written with a qualified path (`impl crate::wire::Wire for …`) is in the core
     /// hash: an edit to its body alone, the bytes it writes, moves it (#18400).
     #[test]
+    fn a_key_kept_in_a_mods_own_library_leaves_the_published_hash() {
+        let key = "crates/horizon-mod-vocab/src/wire/wire_types.rs";
+        let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let text = std::fs::read_to_string(repo.join(key)).unwrap();
+        let asked = "if crate::native_calls::separate()";
+        assert_eq!(text.matches(asked).count(), 2);
+        // As it was published: neither codec asked.
+        let mut published = text.clone();
+        while let Some(at) = published.find(asked) {
+            let (mut depth, body) = (0, &published[at..]);
+            let end = body.find(|c| {
+                depth += i32::from(c == '{') - i32::from(c == '}');
+                c == '}' && depth == 0
+            });
+            published.replace_range(at..=at + end.unwrap(), "");
+        }
+        assert_eq!(core_hash_of(key, &text), core_hash_of(key, &published));
+        // Anything else the two do still counts.
+        let other = text.replace(asked, "if !crate::native_calls::separate()");
+        assert_ne!(core_hash_of(key, &text), core_hash_of(key, &other));
+    }
+
+    #[test]
     fn a_qualified_wire_impls_body_is_in_the_core_hash() {
         let key = "crates/horizon-mod-vocab/src/entity/attachment_query.rs";
         let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
