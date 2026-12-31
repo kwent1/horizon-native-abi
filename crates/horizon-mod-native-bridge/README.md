@@ -190,6 +190,18 @@ The same calls take 1 to 29 ns in a Rust build of the probe. In the paired
 comparison above, the extra cost fell from 355 to 130 ns for a tick, from 431
 to 233 ns for a batch and from 521 to 283 ns for a scan.
 
+### The check on GitHub
+
+`python tools/native_call_cost.py` builds `shapes` before and after a change and
+measures both on the same machine. The native ABI workflow runs it on every pull
+request. It fails when an empty hook or one of the nine calls takes 10% more
+instructions, or 1.5 times as long. It needs Linux and Valgrind. When a call has
+to cost more, say why in a line of a commit message, and the check only reports:
+
+```text
+Slower-calls: the reply is checked twice
+```
+
 ## Fast edit and test loop
 
 For a new parameter or return shape, start with its generator or codec test.

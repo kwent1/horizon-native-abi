@@ -87,7 +87,7 @@ Use [coverage.tsv](prototype/coverage.tsv) as the work queue. Start with the [gu
 ## Phase 6 — Production readiness
 
 - [ ] Review every unsafe boundary for pointer lifetimes, aliasing, allocator ownership, panic containment, invalid descriptors, malformed buffers and thread safety. Native code runs with the player's privileges. *The code on main is reviewed: three errors fixed with tests, and AddressSanitizer, ThreadSanitizer and Miri now run on every pull request (`memory` in [abi.yml](.github/workflows/abi.yml)). Left: the unsafe code still arriving with missing calls, call speed and the launcher.*
-- [ ] Add automated compatibility replay and performance regression checks. [abi.yml](.github/workflows/abi.yml) builds, tests and loads a compiled mod on Linux, Windows and macOS. The inherited workflows stay off. It also [replays older mods](tools/native_older_mods.py). *Left: performance checks.*
+- [ ] Add automated compatibility replay and performance regression checks. [abi.yml](.github/workflows/abi.yml) builds, tests and loads a compiled mod on Linux, Windows and macOS. The inherited workflows stay off. It also [replays older mods](tools/native_older_mods.py). It [measures native calls](tools/native_call_cost.py) before and after each change, and fails when they get slower. *Left: frame times in a whole game.*
 - [ ] Test existing mod packs and record compatibility, crashes, memory growth and performance across long sessions.
 - [ ] Document author migration, supported APIs, packaging, licensing, diagnostics, fallback behavior and developer workflows.
 - [ ] Prepare a focused upstream PR when authorized. Include the compatibility matrix, reproducible results and unresolved limits.
