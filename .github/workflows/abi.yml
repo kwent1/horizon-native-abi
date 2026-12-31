@@ -169,6 +169,10 @@ jobs:
       group: native-abi-${{ github.event_name == 'push' && github.ref || github.run_id }}-game
     runs-on: ubuntu-24.04
     timeout-minutes: 120
+    env:
+      # The standard four-core runner must not oversubscribe on the large client test crate.
+      CARGO_BUILD_JOBS: "1"
+      RUSTFLAGS: "-Zthreads=1"
     steps:
       - *checkout
       - *rust
@@ -179,7 +183,13 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo test --locked -p horizon-client --lib --bins
+      - name: Test the whole game with bounded compiler parallelism
+        run: |
+          nproc
+          free -h
+          df -h .
+          if [ -r /sys/fs/cgroup/memory.max ]; then cat /sys/fs/cgroup/memory.max; fi
+          cargo test --locked -p horizon-client --lib --bins
   memory:
     name: memory (${{ matrix.check }})
     needs: changes
