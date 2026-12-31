@@ -4,6 +4,7 @@ mod progress;
 use progress::{native_progress, progress};
 
 use clap::{Parser, Subcommand};
+use horizon_launcher::abi_mods;
 use horizon_launcher::account::{self, Accounts};
 use horizon_launcher::backend::{self, InstallMode, Release};
 use horizon_launcher::github_mods;
@@ -645,6 +646,25 @@ enum ModsCmd {
         /// Allow native code for this install (remembered; revoke in Settings, Storage)
         #[arg(long)]
         trust_native_code: bool,
+    },
+    /// Install or update a ready-made native mod from its .hmod file (docs/native-abi-package.md).
+    /// It needs no build. Without --trust-native-code it says what the file is and installs nothing
+    AddFile {
+        file: PathBuf,
+        /// The instance (default: the selected one)
+        #[arg(long)]
+        instance: Option<String>,
+        /// Allow exactly this file to run (remembered; revoke in Settings, Storage)
+        #[arg(long)]
+        trust_native_code: bool,
+    },
+    /// Go back to the version of a ready-made native mod from before its last update (a second
+    /// time returns to the newer one)
+    Rollback {
+        id: String,
+        /// The instance (default: the selected one)
+        #[arg(long)]
+        instance: Option<String>,
     },
     /// Look for newer versions of the native mods installed from GitHub (the latest release, or the
     /// default branch's head for a mod installed from a commit), and install them
@@ -2669,6 +2689,8 @@ fn mods(action: ModsCmd, as_json: bool) -> Result<(), String> {
         | ModsCmd::Update { instance, .. }
         | ModsCmd::Remove { instance, .. }
         | ModsCmd::AddGithub { instance, .. }
+        | ModsCmd::AddFile { instance, .. }
+        | ModsCmd::Rollback { instance, .. }
         | ModsCmd::UpdateGithub { instance, .. }
         | ModsCmd::Enable { instance, .. }
         | ModsCmd::Disable { instance, .. } => match instance {
@@ -2708,14 +2730,48 @@ fn mods(action: ModsCmd, as_json: bool) -> Result<(), String> {
         }
     }
     let on = matches!(action, ModsCmd::Enable { .. });
+    // The game is asked only when a mod is installed for it.
+    let game = || {
+        instance
+            .as_ref()
+            .and_then(|i| i.resolve_version(None).ok())
+            .map_or(abi_mods::Game::Unknown, |tag| {
+                abi_mods::Game::of_version(&tag)
+            })
+    };
+    let ready = |id: &str| java.is_none() && abi_mods::installed(&home, id).is_ok();
     match action {
         ModsCmd::List { .. } => {
             let list = installed::Installed::load(&home)?.entries;
+            let made = if java.is_none() {
+                abi_mods::list(&home)
+            } else {
+                Vec::new()
+            };
             if as_json {
-                json(list.iter().map(entry_json).collect());
-            } else if list.is_empty() && github_mods::origins(&home).is_empty() {
+                json(
+                    list.iter()
+                        .map(entry_json)
+                        .chain(made.iter().map(ready_json))
+                        .collect(),
+                );
+            } else if list.is_empty() && made.is_empty() && github_mods::origins(&home).is_empty() {
                 println!(
                     "Nothing installed from the browser yet: horizon-launcher mods search <text>"
+                );
+            }
+            for m in made.iter().filter(|_| !as_json) {
+                println!(
+                    "{}{}  {}  (ready-made native mod{})\n  {}",
+                    m.id,
+                    if m.enabled { "" } else { " (off)" },
+                    m.current.version,
+                    m.current
+                        .origin
+                        .as_ref()
+                        .map(|o| format!(", from GitHub: {}", o.label()))
+                        .unwrap_or_default(),
+                    m.file()
                 );
             }
             for o in horizon_launcher::github_mods::origins(&home)
@@ -3081,7 +3137,24 @@ fn mods(action: ModsCmd, as_json: bool) -> Result<(), String> {
                 mod_id.as_deref(),
                 all,
                 trust_native_code,
+                &game(),
             )?;
+        }
+        ModsCmd::AddFile {
+            file,
+            trust_native_code,
+            ..
+        } => {
+            if java.is_some() {
+                return Err("Ready-made native mods are for Horizon instances.".into());
+            }
+            let settings = backend::Settings::load();
+            let offer = abi_mods::offer(&home, &file, &game(), &settings)?;
+            ready_native(offer, settings, trust_native_code, as_json)?;
+        }
+        ModsCmd::Rollback { id, .. } => {
+            let done = abi_mods::rollback(&home, &id)?;
+            said(&done, as_json, "Went back to");
         }
         ModsCmd::UpdateGithub {
             id,
@@ -3093,6 +3166,11 @@ fn mods(action: ModsCmd, as_json: bool) -> Result<(), String> {
                 return Err("Native mods from GitHub are for Horizon instances.".into());
             }
             let mut origins = github_mods::origins(&home);
+            origins.extend(
+                abi_mods::list(&home)
+                    .into_iter()
+                    .filter_map(|m| m.current.origin),
+            );
             origins.retain(|o| id.as_deref().is_none_or(|i| o.id == i));
             if origins.is_empty() {
                 return Err(match id {
@@ -3114,9 +3192,34 @@ fn mods(action: ModsCmd, as_json: bool) -> Result<(), String> {
                     )
                 );
                 if !check {
-                    github_native(&home, false, &latest, Some(&o.id), false, trust_native_code)?;
+                    github_native(
+                        &home,
+                        false,
+                        &latest,
+                        Some(&o.id),
+                        false,
+                        trust_native_code,
+                        &game(),
+                    )?;
                 }
             }
+        }
+        ModsCmd::Remove { project, .. } if ready(&project) => {
+            abi_mods::remove(&home, &project)?;
+            println!("Removed {project}.");
+        }
+        ModsCmd::Enable { project, .. } | ModsCmd::Disable { project, .. } if ready(&project) => {
+            let found = abi_mods::installed(&home, &project)?;
+            if on
+                && !abi_mods::trusted(&backend::Settings::load(), &found.id, &found.current.sha256)
+            {
+                return Err(format!(
+                    "{project} isn't allowed to run: horizon-launcher mods add-file {} --trust-native-code",
+                    home.join(found.file()).display()
+                ));
+            }
+            horizon_launcher::browser::java::set_enabled(&home, &project, on)?;
+            println!("{project} is {}.", if on { "on" } else { "off" });
         }
         ModsCmd::Remove { project, .. }
             if java.is_none() && github_mods::origin(&home, &project).is_some() =>
@@ -3679,6 +3782,13 @@ fn instance(action: InstanceCmd, as_json: bool) -> Result<(), String> {
                         "Added {} to {}: turn it on with horizon-launcher packs on",
                         p.title, i.name
                     );
+                }
+                // Native code, which this command never allows for the player either.
+                Dropped::ReadyMod => {
+                    return Err(trf(
+                        "{file} is a ready-made native mod: horizon-launcher mods add-file {file}",
+                        &[("file", &file.display().to_string())],
+                    ));
                 }
                 Dropped::DataPack => {
                     return Err(format!(
@@ -5066,7 +5176,9 @@ mod catalog_tests;
 
 #[path = "cli_native_permission.rs"]
 mod native_permission_impl;
-use native_permission_impl::{github_native, native_permission, registry_consent};
+use native_permission_impl::{
+    github_native, native_permission, ready_json, ready_native, registry_consent, said,
+};
 
 mod developer_builds;
 

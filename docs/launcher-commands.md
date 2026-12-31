@@ -958,6 +958,29 @@ Install a native mod from a GitHub link (docs/modding/src/how-to/native-mods.md,
 
 MCP: none: the player's switch.
 
+## `horizon-launcher mods add-file`
+
+Install or update a ready-made native mod from its .hmod file (docs/native-abi-package.md). It needs no build. Without --trust-native-code it says what the file is and installs nothing.
+
+    horizon-launcher mods add-file <FILE>
+
+- `FILE`
+- `--instance`: The instance (default: the selected one)
+- `--trust-native-code`: Allow exactly this file to run (remembered; revoke in Settings, Storage)
+
+MCP: none: the player's switch.
+
+## `horizon-launcher mods rollback`
+
+Go back to the version of a ready-made native mod from before its last update (a second time returns to the newer one).
+
+    horizon-launcher mods rollback <ID>
+
+- `ID`
+- `--instance`: The instance (default: the selected one)
+
+MCP: none: the player's switch.
+
 ## `horizon-launcher mods update-github`
 
 Look for newer versions of the native mods installed from GitHub (the latest release, or the default branch's head for a mod installed from a commit), and install them.

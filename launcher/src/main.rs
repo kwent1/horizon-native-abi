@@ -91,6 +91,7 @@ mod picture_cache;
 mod plate;
 mod play_step;
 mod profile_heads;
+mod ready_mods;
 mod screenshots_page;
 mod scrollbar;
 mod servers_page;
@@ -428,6 +429,10 @@ struct Launcher {
     /// between staying and backing those worlds up first, shown with `native_error`.
     native_worlds: Option<native_mods::AtStake>,
     pending_consent: Option<PendingConsent>,
+    /// Ready-made native mods still to be asked about.
+    ready_queue: ready_mods::Queue,
+    /// Those found in a mods folder and asked about since the launcher started.
+    ready_asked: std::collections::HashSet<std::path::PathBuf>,
     /// Why the last Allow or Cancel failed, shown inside the dialog that the page is behind.
     consent_error: Option<String>,
     /// The instance (id) the build under way, or the last one's error, is for.

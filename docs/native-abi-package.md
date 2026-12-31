@@ -6,7 +6,8 @@ player's game opens it without Rust, Cargo or a build. The libraries speak the
 the bridge is compatible with.
 
 Only a game built with `--features generated-native` opens these packages, and only those it is told to open. The
-launcher, the mod registry and ordinary games refuse them (see [Who opens it](#who-opens-it)).
+launcher installs them once the player allows the exact file ([Install a package](#install-a-package)). The mod
+registry and ordinary games refuse them (see [Who opens it](#who-opens-it)).
 
 ## What is in the file
 
@@ -128,7 +129,41 @@ read. Nothing compiles it on the player's computer. Without the option no source
 and text from its source, such as panic messages with file paths. Compile with `--remap-path-prefix` if the paths of
 your computer should stay private.
 
-## Run a package
+## Install a package
+
+In the launcher, for a Horizon instance whose game opens these packages, do one of these:
+
+- drop the `.hmod` on the window, or choose **Add a file** on Home's Installed mods;
+- put it into the instance's `horizon-mods/` folder, as with a Java jar: the launcher finds it there and asks;
+- add the link of a GitHub release that holds it (**Add from GitHub** on the Mods page);
+- `horizon-launcher mods add-file my_mod.hmod --trust-native-code`.
+
+Before anything is installed, the launcher checks the package and asks. The question names the mod with its id, its
+version, author, source, platform and SHA-256, whether it may use the clipboard, and that it runs with the player's
+rights. Nobody at Horizon has checked it. No Rust, compiler or build is needed.
+
+The answer is for exactly that file:
+
+- An update asks again. Until it is allowed, the installed version keeps running.
+- **Go back to {version}** in the mod's menu, or `mods rollback <id>`, returns to the version before the last update.
+  That one was already allowed, so it doesn't ask. The launcher keeps two versions.
+- Allowing one never allows mods that are built on the computer, or the other way round.
+- **Settings > Storage > Native mods > Turn off** takes every permission back and switches these mods off.
+
+Packages are kept in `horizon-abi-mods/<id>/<sha256>.hmod` in the instance's folder, with `mod.json` naming the current
+and the previous one. `horizon-mods.txt` turns a mod on and off, as for any other.
+
+At every start the launcher asks the game which platform and bridge revisions it opens (`content.native_abi` in
+[`--launch-api`](api/content.md#what-a-build-loads)), so an x86-64 game on Windows on ARM or Apple Silicon gets the
+x86-64 library. It then compares each package with the SHA-256 the player allowed. A mod that was changed, isn't
+allowed, has no library for this game or needs a mod that is missing stays out. The game starts without it, and the
+mod's row says why. The others go to the game together, which orders them as in
+[Several mods](#several-mods).
+
+Released Horizon versions are built without `generated-native`, so there the launcher says that the version can't open
+these mods.
+
+## Run a package without the launcher
 
 Build the game with the feature and give it the absolute path of the `.hmod`:
 
@@ -208,7 +243,7 @@ with "no program code", and install it without asking. Native code must not arri
 before this format refuse it as well, since they don't know the `[abi]` field.
 
 The one reader is `horizon_mod_package::abi::AbiPackage`. A launcher that installs these packages has to call it by
-name, and ask for the same permission as for a native mod before it turns one on.
+name, and ask the player before it turns one on. Horizon's launcher does both in `launcher/src/abi_mods.rs`.
 
 ## If a mod doesn't fit
 
@@ -232,7 +267,7 @@ There is no silent fallback. The game doesn't try another package or build the s
 
 ## Limits
 
-- Packages come through the environment variable only. The launcher doesn't install or update these mods yet.
+- The mod registry doesn't list these mods yet. Updates come from GitHub releases or a new file.
 - Client mods only.
 - macOS is experimental until a full game there has run a package.
 - The older test folder with `native-bridge.json` still works on Windows and is unchanged.
@@ -244,16 +279,22 @@ There is no silent fallback. The game doesn't try another package or build the s
 | Reading, packing, unpacking | `crates/horizon-mod-package/src/abi.rs` |
 | Loading in the game | `crates/horizon-mod-host/src/native_c/package.rs` |
 | `pack-abi` | `crates/cargo-horizon-mod/src/abi.rs` |
+| Installing, permission, choosing the library | `launcher/src/abi_mods.rs`, its window in `launcher/src/ready_mods.rs` |
 
 ```sh
 cargo test --locked -p horizon-mod-package --lib abi
 cargo test --locked -p cargo-horizon-mod --bin cargo-horizon-mod abi
 python tools/test_native_bridge.py
 python tools/native_abi_package.py
+cargo test --locked --manifest-path launcher/Cargo.toml --lib abi_mods
+python tools/launcher_abi_mod.py build /tmp/abi && python tools/launcher_abi_mod.py check /tmp/abi
 ```
 
-The last one compiles four small mods to real libraries, packs them and loads the `.hmod` files with the game's loader. It
-runs one alone, then three together, and lets one of the three fail.
+`native_abi_package.py` compiles four small mods to real libraries, packs them and loads the `.hmod` files with the
+game's loader. It runs one alone, then three together, and lets one of the three fail. `launcher_abi_mod.py check`
+refuses to run where Rust is on the `PATH`. It installs, updates, rolls back and removes mods with the real launcher, one
+and two at a time, and loads them with the game's loader each time. It doesn't start a whole game, which needs
+Minecraft's files and an account.
 
 A change that an older game can't read needs a new `version` in `abi.json` or a new `bridge`. Both are checked before any
 library is unpacked. Adding a platform needs neither: older games look only for their own.
