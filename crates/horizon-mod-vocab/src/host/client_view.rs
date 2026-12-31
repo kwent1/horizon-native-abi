@@ -12,6 +12,10 @@ pub trait ClientViewHost {
 #[horizon_mod_api_macros::host_area]
 pub trait ClientViewClientHost {
     /// Side: client.
+    /// Always true. An unrelated addition that shifts the import order for the two-build replay.
+    #[access(ClientSetup)]
+    fn replay_marker(&self) -> bool;
+    /// Side: client.
     /// Read effective HUD visibility independently of first-person hands.
     #[access(ClientSetup)]
     fn hud_mode(&self) -> HudMode;
