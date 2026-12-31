@@ -9,9 +9,12 @@ use mod_api::__private as api;
 use mod_api::__private::game::*;
 use mod_api::*;
 
-// Two copies, so that each of the two linked mods counts its own reloads.
 #[path = "../../../../horizon-mod-native-bridge/examples/shared/several.rs"]
 mod several_built_in;
+#[expect(
+    clippy::duplicate_mod,
+    reason = "each of the two linked mods counts its own reloads"
+)]
 #[path = "../../../../horizon-mod-native-bridge/examples/shared/several.rs"]
 mod several_pinned;
 
