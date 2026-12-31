@@ -15,7 +15,21 @@ mod baking;
 mod biomes;
 mod brain;
 mod handlers;
+mod profiler;
 mod values;
+
+/// Set once in a mod's own library. The game never sets it, and a WebAssembly mod is separate
+/// by its target.
+static SEPARATE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Whether this code runs in a mod's own library: its registry tables are then empty copies, so
+/// a slot the game sent is carried as it is, and only the game checks the one it gets back.
+pub(crate) fn separate() -> bool {
+    cfg!(target_arch = "wasm32") || SEPARATE.load(std::sync::atomic::Ordering::Relaxed)
+}
+/// This library is a mod's own: called before it decodes anything.
+pub fn set_separate() {
+    SEPARATE.store(true, std::sync::atomic::Ordering::Relaxed);
+}
 
 pub use baking::{BakedModelCalls, OwnedBakedModel, OwnedBakedModelKey, RemoteBakedModels};
 pub(crate) use biomes::biome_cell;
@@ -24,3 +38,4 @@ pub use brain::{
     BehaviorCalls, BehaviorCxCalls, GoalCalls, GoalCxCalls, RemoteBehaviorCx,
     RemoteBehaviorRegistrar, RemoteGoalCx,
 };
+pub use profiler::ProfilerCalls;

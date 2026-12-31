@@ -4,7 +4,10 @@
 //! trust it. Mods installed that way list where they came from, with "Check for updates".
 use super::line_edit::{self, Key, LineEdit};
 use super::*;
-use horizon_launcher::github_mods::{self, Origin, Packed, Plan as GithubPlan, Resolved};
+use horizon_launcher::abi_mods;
+use horizon_launcher::github_mods::{
+    self, Fetched, Origin, Packed, Plan as GithubPlan, Resolved, Want,
+};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -16,6 +19,10 @@ enum Event {
     /// The chosen mods fetched and checked, what else they require, and the home it is for.
     Planned(Resolved, Vec<Packed>, GithubPlan, PathBuf),
     Installed(Result<String, String>),
+    /// The release holds a ready-made mod: the player is asked about that file.
+    Ready(Result<Box<abi_mods::Offer>, String>),
+    /// It holds a mod that is built here, which needs the permission for those first.
+    NeedsPermission(Resolved, Option<String>),
 }
 
 enum Stage {
@@ -137,7 +144,7 @@ impl Launcher {
                 Event::Resolved(Ok(found), None) => self.github.stage = Stage::Review(found, None),
                 Event::Resolved(Ok(found), Some(id)) => {
                     self.github.stage = Stage::Idle;
-                    let have = github_mods::origin(&self.mods.home(), &id);
+                    let have = github_mods::any_origin(&self.mods.home(), &id);
                     if have
                         .as_ref()
                         .is_some_and(|o| github_mods::is_update(o, &found))
@@ -155,6 +162,17 @@ impl Launcher {
                     self.github.stage = Stage::Idle;
                     self.github.message = Some(Err(e));
                 }
+                Event::Ready(offer) => {
+                    self.github.stage = Stage::Idle;
+                    match offer {
+                        Ok(offer) => self.ready_ask(*offer),
+                        Err(error) => self.github.message = Some(Err(error)),
+                    }
+                }
+                Event::NeedsPermission(found, only) => {
+                    self.github.stage = Stage::Idle;
+                    self.pending_consent = Some(PendingConsent::Github(found, only));
+                }
                 Event::Installed(result) => {
                     self.github.stage = Stage::Idle;
                     if result.is_ok() {
@@ -169,6 +187,11 @@ impl Launcher {
             }
         }
         changed
+    }
+
+    /// Forgets the update that was just installed.
+    pub(super) fn github_installed_ready(&mut self) {
+        self.github.newer.clear();
     }
 
     /// Resolves what the field holds, through GitHub's API on a thread.
@@ -199,16 +222,36 @@ impl Launcher {
 
     /// Downloads and checks what the player agreed to; installs it unless there is a choice.
     pub(super) fn github_install(&mut self, found: Resolved, only: Option<String>) {
-        if self.settings.native_mods_allowed_at.is_none() {
+        let allowed = self.settings.native_mods_allowed_at.is_some();
+        // Source always builds here. What a release file is shows only once it was read.
+        if !allowed && found.assets.is_empty() {
             self.pending_consent = Some(PendingConsent::Github(found, only));
             return;
         }
+        let tag = self.selected().cloned();
         self.github.stage =
             Stage::Working(trf("Downloading {source}…", &[("source", &found.label())]));
         let tx = self.github.tx.clone();
         let home = self.mods.home();
         std::thread::spawn(move || {
-            let fetched = github_mods::fetch(&found, only.as_deref());
+            let want = Want::of(&home, only.as_deref());
+            let fetched = match github_mods::fetch(&found, only.as_deref(), want) {
+                Ok(Fetched::Ready(ready)) => {
+                    let game = tag
+                        .as_deref()
+                        .map_or(abi_mods::Game::Unknown, abi_mods::Game::of_version);
+                    let settings = backend::Settings::load();
+                    let offer = abi_mods::offer_github(&home, &found, &ready, &game, &settings);
+                    let _ = tx.send(Event::Ready(offer.map(Box::new)));
+                    return;
+                }
+                Ok(Fetched::Mods(_)) if !allowed => {
+                    let _ = tx.send(Event::NeedsPermission(found, only));
+                    return;
+                }
+                Ok(Fetched::Mods(mods)) => Ok(mods),
+                Err(error) => Err(error),
+            };
             let event = match fetched {
                 Ok(mods) if mods.len() == 1 || only.is_some() => {
                     match github_mods::choose(&mods, only.as_deref(), false) {

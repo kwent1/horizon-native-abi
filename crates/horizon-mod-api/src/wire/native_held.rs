@@ -52,8 +52,7 @@ impl Held {
 }
 impl Drop for Held {
     fn drop(&mut self) {
-        let in_call = NATIVE.get().is_some_and(|(.., in_call)| in_call());
-        if in_call && self.is_here() && !std::thread::panicking() {
+        if in_native_call() && self.is_here() && !std::thread::panicking() {
             Self::release(self.id);
         } else if let Some(thread) = self.thread.upgrade() {
             let mut ids = thread.ids.lock().unwrap_or_else(PoisonError::into_inner);
@@ -65,6 +64,14 @@ impl Drop for Held {
 
 /// Gives back what was dropped since this thread's last call.
 pub(super) fn give_back() {
+    // Almost always nothing, which a plain read says for less than a swap.
+    if RETURNED.with(|here| here.any.load(Ordering::Relaxed)) {
+        release_returned();
+    }
+}
+#[cold]
+#[inline(never)]
+fn release_returned() {
     let ids = RETURNED.with(|here| {
         if !here.any.swap(false, Ordering::Acquire) {
             return Vec::new();

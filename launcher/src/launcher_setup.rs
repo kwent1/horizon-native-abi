@@ -211,6 +211,8 @@ impl Launcher {
             native_unreadable: Vec::new(),
             native_worlds: None,
             pending_consent: None,
+            ready_queue: Default::default(),
+            ready_asked: Default::default(),
             consent_error: None,
             native_for: None,
             native_failed_request: None,

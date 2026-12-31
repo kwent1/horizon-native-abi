@@ -71,9 +71,11 @@ and integrity checks stay in their original path.
   host import is refused. An invalid reply or unwinding panic stops dispatch.
   A panic configured to abort, an invalid pointer or a fault in trusted code
   can still terminate the game.
-* Hot paths borrow validated string arguments, reuse thread-local buffers,
-  use a small stack buffer for parameterless primitive reads and generate a
-  contiguous little-endian encoding for `Option<(u32, [u32; N])>` results.
+* Hot paths borrow validated string arguments and reuse thread-local buffers.
+  Each side reads the other's bytes where they were written. While a module
+  reads an answer it cannot call the game, so nothing overwrites that answer.
+  Arguments that are all numbers, or arrays of them, are written on the stack.
+  `Option<(u32, [u32; N])>` results have a contiguous little-endian encoding.
   The published codec and its compatibility fingerprint remain unchanged.
   The host still checks scope, load phase and permission before dispatch.
 * A module reads and writes the clipboard only if its manifest says
@@ -156,6 +158,38 @@ cargo test --locked -p horizon-mod-native-bridge --features host,guest -p horizo
 cargo check --locked -p horizon-mod-host --no-default-features --features generated-native
 python tools/test_native_bridge.py
 ```
+
+### Cost by stage and argument shape
+
+`shapes` times an empty hook, a resource scope, the phase check, the codec, a
+copy and nine kinds of call. Every check stays on. Give it a shape's number
+(9 for the empty hook) to repeat that one under a sampling profiler.
+
+```powershell
+cargo build --release --locked -p horizon-mod-native-bridge --features host,guest --example shapes_probe --example shapes
+& "$bin\shapes.exe" "$bin\shapes_probe.dll"
+```
+
+Medians of three runs on a 4-core Linux cloud machine, in nanoseconds. They
+show direction only: the numbers to publish come from a Windows PC.
+
+| Stage or call | Before | After |
+| --- | ---: | ---: |
+| Enter and leave an empty hook | 182 | 54 |
+| Open and close one resource scope | 39 | 11 |
+| `() -> bool` | 53 | 24 |
+| `() -> enum` | 67 | 24 |
+| `(enum) -> ()` | 66 | 28 |
+| `([f32; 2]) -> bool` | 70 | 25 |
+| `([f64; 3]) -> Option<[f32; 3]>` | 98 | 47 |
+| `(EntityRef) -> bool` | 80 | 37 |
+| `(&str) -> Option<LevelRef>` | 104 | 59 |
+| `(&str) -> Option<String>` | 112 | 75 |
+| `(LevelRef, box) -> 64 ids` | 156 | 137 |
+
+The same calls take 1 to 29 ns in a Rust build of the probe. In the paired
+comparison above, the extra cost fell from 355 to 130 ns for a tick, from 431
+to 233 ns for a batch and from 521 to 283 ns for a scan.
 
 ## Fast edit and test loop
 

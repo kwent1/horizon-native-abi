@@ -23,6 +23,9 @@ const NOT_TOOLS: &[&str] = &[
     // They install native code nobody reviewed, and say it first: the player's decision.
     "mods add-github",
     "mods update-github",
+    "mods add-file",
+    // It switches to native code the player allowed earlier.
+    "mods rollback",
     "play",
     "server",
     "account sign-in",

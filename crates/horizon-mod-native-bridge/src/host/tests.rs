@@ -1,4 +1,5 @@
 use super::*;
+use mod_api::Host;
 
 unsafe extern "C" fn refuse(_: u64, _: Option<Serve>, _: u32, _: Bytes, _: *mut Bytes) -> i32 {
     REFUSED
@@ -79,10 +80,13 @@ fn refuses_bad_lifetimes_and_contains_panics() {
         assert_eq!(serve(7, 0, Bytes::default(), &mut out), BAD_CALL);
     }
     let mut local = Local::default();
+    let mut buffers = Buffers {
+        args: Writer::new(),
+        reply: Writer::new(),
+    };
     let mut call = Call {
         local: &mut local,
-        args: Writer::default(),
-        reply: Writer::default(),
+        buffers: &mut buffers,
     };
     ACTIVE.set(Some((17, &mut call)));
     // SAFETY: a mismatched token and a different thread cannot enter this frame.
@@ -149,6 +153,68 @@ fn catalog_agrees_with_generated_ordinals_and_coverage() {
 }
 
 #[test]
+fn arrays_read_as_the_published_codec_reads_them() {
+    let position = [1.5f64, -2.0, f64::MIN];
+    let mut sent = Writer::new();
+    sent.put(&position);
+    let bytes = sent.bytes();
+    assert_eq!(take_array(&mut Reader::new(bytes)), Ok(position));
+    for end in 0..bytes.len() {
+        assert_eq!(
+            take_array::<f64, 3>(&mut Reader::new(&bytes[..end])),
+            Err(WireError::Eof)
+        );
+    }
+    for bytes in [[1, 0, 1], [0, 2, 3]] {
+        assert_eq!(
+            take_array(&mut Reader::new(&bytes)),
+            Reader::decode::<[bool; 3]>(&bytes)
+        );
+    }
+}
+
+#[test]
+fn a_frame_lends_what_was_last_set_and_only_as_its_own_kind() {
+    struct W;
+    impl Host for W {}
+    mod_api::impl_host_areas!(W);
+    impl mod_api::ClientHost for W {}
+    mod_api::impl_client_host_areas!(W);
+    let mut w = W;
+    let mut frame = Frame::default();
+    // SAFETY: `w` outlives every use of the frame.
+    unsafe {
+        assert!(frame.client_host().is_err() && frame.server_host().is_err());
+        frame.set_client_host(&w);
+        assert!(frame.client_host().is_ok() && frame.host().is_ok());
+        assert!(frame.client_host_mut().is_err(), "lent to read only");
+        // More times than the frame has places of its own.
+        for _ in 0..5 {
+            frame.set_client_host_mut(&mut w);
+        }
+        assert!(frame.client_host_mut().is_ok());
+        assert!(frame.server_host().is_err());
+        frame.set_client_host(&w);
+        assert!(frame.client_host_mut().is_err() && frame.client_host().is_ok());
+    }
+}
+
+#[test]
+fn no_two_calls_of_any_thread_have_one_token() {
+    let taken = || {
+        (0..70_000)
+            .map(|_| next_token().unwrap())
+            .collect::<Vec<_>>()
+    };
+    let mut all = thread::scope(|s| {
+        let threads = [s.spawn(taken), s.spawn(taken)];
+        threads.map(|t| t.join().unwrap()).concat()
+    });
+    all.sort_unstable();
+    assert!(all[0] != 0 && all.windows(2).all(|pair| pair[0] != pair[1]));
+}
+
+#[test]
 fn packed_batches_are_identical_to_the_published_codec() {
     for batch in [
         None,
@@ -165,4 +231,103 @@ fn packed_batches_are_identical_to_the_published_codec() {
             Ok(batch)
         );
     }
+}
+
+/// A module of `invoke` alone, linked to nothing.
+fn bare(key: usize, invoke: Invoke) -> Module {
+    Module {
+        inner: Arc::new(Instance {
+            key,
+            id: "bare".into(),
+            invoke,
+            revision: wire::REVISION,
+            linked: OnceLock::new(),
+            left_out: Mutex::default(),
+            stopped: AtomicBool::new(false),
+            clipboard: AtomicBool::new(false),
+            clipboard_refused: AtomicBool::new(false),
+            slots: Mutex::default(),
+            releases: Releases::default(),
+        }),
+        subscribed: &[],
+        listeners: &[],
+    }
+}
+
+#[test]
+fn a_panic_while_the_game_writes_a_call_leaves_later_calls_whole() {
+    unsafe extern "C" fn accept(_: u64, _: Option<Serve>, _: u32, _: Bytes, _: *mut Bytes) -> i32 {
+        0
+    }
+    let module = bare(1 << 21, accept);
+    let write = |args: fn(&mut Writer)| {
+        module.call(
+            CallClass::Hook,
+            Frame::default(),
+            1,
+            None,
+            |w| w.nested(args),
+            |_| Ok(()),
+        )
+    };
+    for _ in 0..=wire::MAX_DEPTH {
+        let written = catch_unwind(AssertUnwindSafe(|| write(|_| panic!("fixture"))));
+        assert!(written.is_err());
+    }
+    assert_eq!(write(|w| w.put(&1u8)), Some(()));
+    assert!(!module.is_stopped());
+}
+
+/// Bytes that are no call's arguments: noise, small numbers, and tags and lengths at their limits.
+fn noise(state: &mut u64) -> Vec<u8> {
+    let mut next = || {
+        *state ^= *state << 13;
+        *state ^= *state >> 7;
+        *state ^= *state << 17;
+        *state
+    };
+    let (len, kind) = (next() as usize % 120, next() % 3);
+    let mut bytes = Vec::new();
+    while bytes.len() < len {
+        let value = (next() >> 9) as u32;
+        match (kind, next() % 4) {
+            (0, _) => bytes.push(value as u8),
+            (1, 0) => bytes.extend(u32::MAX.to_le_bytes()),
+            (1, 1) => bytes.push(value as u8 % 3),
+            _ => bytes.extend((value % 6).to_le_bytes()),
+        }
+    }
+    bytes
+}
+
+#[test]
+fn broken_arguments_are_refused_by_every_call_without_a_panic() {
+    mod_api::__private::initialize().unwrap();
+    let _world = mod_api::__private::PhaseOwner::scope(mod_api::__private::ModPhase::World);
+    let calls = mod_api::native_call_layouts();
+    let mut state = 0x1234_5678_9abc_def1;
+    let mut read = 0;
+    for (id, (name, ..)) in calls.iter().filter(|(.., export)| !export).enumerate() {
+        for _ in 0..60 {
+            let bytes = noise(&mut state);
+            let mut cx = Cx::default();
+            // The call has no game behind it: arguments that can be read end at its absence.
+            let frame = Frame::default();
+            cx.frames.push(&raw const frame);
+            let cx = std::ptr::addr_of_mut!(cx);
+            let status = contain(|| {
+                // SAFETY: the context outlives both, and its frame lends nothing.
+                unsafe {
+                    let _resources = boundary::resource_scope(cx, true);
+                    boundary::serve(id as u32, cx, &bytes, &mut Writer::new())
+                }
+                .map_err(|error| {
+                    read += u32::from(matches!(error, boundary::ServeError::Missing(_)));
+                    REFUSED
+                })
+            });
+            assert_ne!(status, PANIC, "{name}: {bytes:?}");
+        }
+    }
+    assert!(read > 1000, "only {read} inputs were read to their end");
 }
