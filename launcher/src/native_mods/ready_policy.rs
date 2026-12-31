@@ -143,6 +143,22 @@ pub(super) fn route(
     Ok(Route::Compile)
 }
 
+/// The mixins tool selected for this installation. In strict mode the caller
+/// has already selected only ready images. No source tool is used, so their
+/// historical tool pins need not be resolvable in today's signed source list.
+/// The executable and library identities, SDK digest and package files are
+/// still checked by the ready path, and the final route gate forbids compilation.
+pub(super) fn mixins_identity(
+    prebuilt_only: bool,
+    resolve: impl FnOnce() -> Result<String, String>,
+) -> Result<String, String> {
+    if prebuilt_only {
+        Ok("prebuilt-only".into())
+    } else {
+        resolve()
+    }
+}
+
 /// A distinct key for the ready-only installation. The caller adds this to the
 /// normal version hash *after* reading the actual compiled game's SDK digest,
 /// not just the signed index or the commit. Include the admitted set as two
@@ -359,6 +375,37 @@ mod tests {
         assert_eq!(route(false, 2, 1), Ok(Route::Compile));
         assert_eq!(route(false, 0, 0), Ok(Route::Compile));
         assert_eq!(route(false, 2, 0), Ok(Route::Ready));
+    }
+
+    #[test]
+    fn ready_only_uses_no_source_tool_but_legacy_still_requires_its_resolution() {
+        let empty = BTreeMap::new();
+        let ready = ["first", "second"].map(|id| Input {
+            id,
+            source: false,
+            links: &[],
+            image: Some(Image {
+                link: id,
+                links: &empty,
+                patches: &[],
+            }),
+        });
+        assert_eq!(validate(&ready, str::to_owned), Ok(()));
+        let calls = std::cell::Cell::new(0);
+        let unavailable = || {
+            calls.set(calls.get() + 1);
+            Err("unresolvable obsolete source-tool pins".into())
+        };
+        assert_eq!(
+            mixins_identity(true, unavailable),
+            Ok("prebuilt-only".into())
+        );
+        assert_eq!(calls.get(), 0);
+        assert_eq!(
+            mixins_identity(false, unavailable),
+            Err("unresolvable obsolete source-tool pins".into())
+        );
+        assert_eq!(calls.get(), 1);
     }
 
     #[test]

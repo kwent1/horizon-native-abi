@@ -18,6 +18,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod platform;
+pub use platform::canonical_target;
+
 /// The package's list of libraries and their digests.
 pub const RECORD: &str = "abi.json";
 /// The folder of the libraries: `abi/<target>/<file>`.

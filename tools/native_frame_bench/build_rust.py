@@ -21,10 +21,13 @@ def main():
             for name in e["filenames"] if name.endswith(".rlib")]
     dirs = sorted({str(Path(name).parent) for e in artifacts
                    for name in e["filenames"] if name.endswith((".rlib", ".dll"))})
+    abi_fixture = "--abi-workload" in sys.argv[2:]
+    if abi_fixture and "--release" not in sys.argv[2:]:
+        raise ValueError("ABI comparator requires the release build")
     out = root / "frame-rust"
-    out.mkdir(exist_ok=True)
+    out.mkdir(exist_ok=not abi_fixture)
     dll = out / "fixture.dll"
-    src = Path(__file__).resolve().with_name("dylib.rs")
+    src = Path(__file__).resolve().with_name("abi_pinned.rs" if abi_fixture else "dylib.rs")
     lto = "thin" if "--release" in sys.argv[2:] else "off"
     args = ["--edition=2024", "--crate-type=dylib",
             "-C", "opt-level=3", "-C", f"lto={lto}", "-C", "codegen-units=1", "--extern", "mod_api=" + api]
@@ -57,6 +60,13 @@ def main():
     (folder / "Cargo.toml").write_text(
         "[package]\nname='fixture'\nversion='1.0.0'\nedition='2024'\npublish=false\n", encoding="utf-8")
     shutil.copyfile(src, folder / "src/lib.rs")
+    if abi_fixture:
+        workload = src.with_name("abi_workload.rs")
+        shutil.copyfile(workload, folder / "src/abi_workload.rs")
+        build = dict(mode="abi-full-game", revision=revision, release=release, lto=lto,
+                     binary=record["sha256"], workload=hashlib.sha256(workload.read_bytes()).hexdigest(),
+                     source=hashlib.sha256(src.read_bytes()).hexdigest())
+        (out / "fixture-build.json").write_text(json.dumps(build, indent=2) + "\n", encoding="utf-8")
 
 
 if __name__ == "__main__":

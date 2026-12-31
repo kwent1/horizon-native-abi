@@ -3439,8 +3439,9 @@ fn pipeline(
         }
         Ok(compiled)
     };
-    // A server export leaves nothing out.
-    if target == Target::Client {
+    // A server export leaves nothing out. A strict ready-only build has no
+    // source tool to select; its exact images are checked instead.
+    if target == Target::Client && !options.prebuilt_only {
         // Without the list nothing is known about a revision, and the build says so below.
         let known = |revision: &str| {
             let key = format!("horizon-mixins@{revision}");
@@ -3465,14 +3466,16 @@ fn pipeline(
             return Err(blame_on(Stopped::because(id, why), found));
         }
     }
-    let mixins = newest(
-        &mods,
-        "horizon-mixins",
-        |b| Some(&b.native().mixins),
-        || Ok(MIXINS_REV.into()),
-        Some(MIXINS_REV),
-        |r| committed(&format!("horizon-mixins@{r}")),
-    )?;
+    let mixins = ready_policy::mixins_identity(options.prebuilt_only, || {
+        newest(
+            &mods,
+            "horizon-mixins",
+            |b| Some(&b.native().mixins),
+            || Ok(MIXINS_REV.into()),
+            Some(MIXINS_REV),
+            |r| committed(&format!("horizon-mixins@{r}")),
+        )
+    })?;
     timed("native.pins", pinning)?;
     let lookup = std::time::Instant::now();
     // Keep developer provenance distinct from a signed base at the same source commit.
@@ -6844,6 +6847,57 @@ pub(crate) mod tests {
         assert_eq!(of(&["odd"]), None);
         assert_eq!(of(&["odd", "odd_too"]), None);
         assert_eq!(of(&["odd", "other_odd"]).as_deref(), Some("other_odd"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn prebuilt_only_does_not_resolve_obsolete_mixin_source_pins() {
+        let root = dir("ready-only-old-mixins");
+        let first = "c".repeat(40);
+        let second = "d".repeat(40);
+        write_native(&root.join("first"), "first", A, &first);
+        write_native(&root.join("second"), "second", A, &second);
+        let mods = bundles(&root).unwrap();
+        let empty = std::collections::BTreeMap::new();
+        let ready: Vec<_> = mods
+            .iter()
+            .map(|bundle| ready_policy::Input {
+                id: &bundle.manifest.id,
+                source: !ready::sourceless(&bundle.dir),
+                links: &[],
+                image: Some(ready_policy::Image {
+                    link: &bundle.manifest.id,
+                    links: &empty,
+                    patches: &[],
+                }),
+            })
+            .collect();
+        // Compatibility admission is still required; only selecting the unused
+        // compile-time tool from the source list is skipped by the ready path.
+        assert!(ready_policy::validate(&ready, str::to_owned).is_ok());
+        let calls = std::cell::Cell::new(0);
+        let resolve = || {
+            newest(
+                &mods,
+                "horizon-mixins",
+                |b| Some(&b.native().mixins),
+                || Ok(MIXINS_REV.into()),
+                Some(MIXINS_REV),
+                |_| {
+                    calls.set(calls.get() + 1);
+                    Err("offline source list".into())
+                },
+            )
+        };
+        assert_eq!(
+            ready_policy::mixins_identity(true, resolve).unwrap(),
+            "prebuilt-only"
+        );
+        assert_eq!(calls.get(), 0);
+        assert!(ready_policy::mixins_identity(false, resolve)
+            .unwrap_err()
+            .contains("offline source list"));
+        assert!(calls.get() > 0);
         fs::remove_dir_all(root).unwrap();
     }
 

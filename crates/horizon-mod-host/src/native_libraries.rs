@@ -250,6 +250,25 @@ fn load(
         .collect()
 }
 
+// Uses the production hash, identity and symbol checks for the exact-build ABI test control.
+#[cfg(all(test, feature = "generated-native", feature = "system-allocator"))]
+pub(super) fn sided_fixture(
+    folder: &Path,
+) -> (
+    Vec<mod_api::__private::native::BuiltMod>,
+    Vec<mod_api::ModEntry>,
+) {
+    let mut built = Vec::new();
+    let mut entries = Vec::new();
+    for library in load(folder).unwrap() {
+        assert!((library.installs)().is_empty());
+        assert!((library.slots)().is_empty());
+        built.extend_from_slice(library.built);
+        entries.extend((library.entries)());
+    }
+    (built, entries)
+}
+
 /// Start the fixed executable, registering checked native libraries before the engine seal.
 pub fn main() {
     horizon_guest_stack::run_main(|| {

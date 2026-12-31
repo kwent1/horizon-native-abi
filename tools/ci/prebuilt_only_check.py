@@ -11,12 +11,15 @@ source-less packages. Source-bearing missing images and SDK mismatches must
 refuse the actual mod and keep the others without a compile; a set with no
 usable images cannot compile a stock game. A stale cached ready installation
 is deliberately corrupted in scratch and must be reinstalled from verified
-images before it is started. No Minecraft data or player's home is needed.
+images before it is started. The actual bytes of a source-less ready image
+must remain usable offline even with an unresolvable historical mixins-tool pin.
+No Minecraft data or player's home is needed.
 """
 import argparse
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -65,6 +68,9 @@ def packages(root, source):
 def unavailable(source, destination, revision, target, *, sdk):
     """Mutate only a scratch copy. The source remains present in both mutants."""
     require(not destination.exists() and source != destination, "refuse overwriting a fixture")
+    # Exact-build Rust images retain the SDK's exact compiler triple. On
+    # Windows the generated C ABI's canonical package target is not an alias
+    # for packages linked to Rust libraries.
     record_name = f"prebuilt/{revision}/{target}/build.json"
     with zipfile.ZipFile(source) as original:
         names = original.namelist()
@@ -81,6 +87,47 @@ def unavailable(source, destination, revision, target, *, sdk):
                     continue
                 if sdk and name == record_name:
                     out.writestr(name, json.dumps(record, separators=(",", ":")))
+                else:
+                    with original.open(name) as inp, out.open(name, "w") as file:
+                        shutil.copyfileobj(inp, file)
+
+
+def obsolete_source_tool(source, destination):
+    """Change only a closed package's declared mixins pin, never its real image.
+
+    The author workflow supplies the original compiled image. This mutation
+    tests admission when an old source-tool pin cannot be resolved; it does
+    not claim the image was built with the synthetic revision.
+    """
+    require(not destination.exists() and source != destination, "refuse overwriting a fixture")
+    with zipfile.ZipFile(source) as original:
+        names = original.namelist()
+        require(len(names) == len(set(names)), "duplicate entries")
+        require(not any(name.startswith("src/") for name in names), "test needs a source-less package")
+        require(any(name.startswith("prebuilt/") and name.endswith("/build.json") for name in names),
+                "test needs a ready image record")
+        manifest_name = "horizon-mod.toml"
+        text = original.read(manifest_name).decode("utf-8")
+        expected = tomllib.loads(text)
+        require(expected["id"] == FIRST, "wrong source-less fixture")
+        old = expected["native"]["mixins"]
+        require(re.fullmatch("[0-9a-fA-F]{40}", old) is not None, "invalid original tool pin")
+        # An all-zero Git object ID is not a real commit. Choose another unused
+        # revision if the input already named that ID.
+        new = "0" * 40 if old != "0" * 40 else "1" * 40
+        changed, occurrences = re.subn(
+            rf"(?m)^(\s*mixins\s*=\s*)([\"']){re.escape(old)}\2(?=\s*(?:#.*)?$)",
+            rf"\g<1>\g<2>{new}\g<2>", text,
+        )
+        require(occurrences == 1, "can't identify exactly one historical tool pin")
+        expected["native"]["mixins"] = new
+        require(tomllib.loads(changed) == expected, "mutation changed other manifest fields")
+        with zipfile.ZipFile(destination, "x", compression=zipfile.ZIP_DEFLATED) as out:
+            for name in names:
+                if name.endswith("/"):
+                    continue
+                if name == manifest_name:
+                    out.writestr(name, changed)
                 else:
                     with original.open(name) as inp, out.open(name, "w") as file:
                         shutil.copyfileobj(inp, file)
@@ -176,6 +223,15 @@ def play(launcher, sdk, artifacts, work):
                     "stale cached game image was not restored")
         player.start()
         print(f"PASS matching {name} packages (strict route and real callbacks)")
+
+    historical = work / "historical-tool.hmod"
+    obsolete_source_tool(closed[FIRST], historical)
+    player = clean_player(launcher, sdk, work / "historical-tool", {**closed, FIRST: historical})
+    run(player, True)
+    _, record = check_record(player, IDS, digest)
+    require(record.get("horizon_mixins") == "prebuilt-only", "reported an unnecessary source tool")
+    player.start()
+    print("PASS source-less ready images with an unresolvable historical tool pin (real callbacks)")
 
     for name, sdk_mismatch, reason in (
         ("missing-image", False, "no ready-made build"),

@@ -28,6 +28,7 @@ jobs:
     outputs:
       build: ${{ steps.files.outputs.build }}
       systems: ${{ steps.systems.outputs.systems }}
+      abi_systems: ${{ steps.systems.outputs.abi_systems }}
     steps:
       - id: files
         env:
@@ -58,6 +59,10 @@ jobs:
             systems+=',{"name":"macos-arm64","os":"macos-26"},{"name":"macos-intel","os":"macos-26-intel"}'
           fi
           echo "systems=[$systems]" | tee -a "$GITHUB_OUTPUT"
+          # Test the native bridge/loader independently on both ARM64 hosts. The launcher keeps its
+          # existing clean-machine scope, and batch/main/manual builds still use Macs.
+          arm='{"name":"linux-arm64","os":"ubuntu-24.04-arm"},{"name":"windows-arm64","os":"windows-11-arm"}'
+          echo "abi_systems=[$systems,$arm]" | tee -a "$GITHUB_OUTPUT"
   bridge:
     name: bridge (${{ matrix.name }})
     needs: changes
@@ -69,8 +74,8 @@ jobs:
     timeout-minutes: 60
     strategy:
       fail-fast: false
-      matrix: &systems
-        include: ${{ fromJSON(needs.changes.outputs.systems) }}
+      matrix: &abi_systems
+        include: ${{ fromJSON(needs.changes.outputs.abi_systems) }}
     defaults:
       run:
         shell: bash
@@ -83,15 +88,31 @@ jobs:
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
+          # Python runs the harness only; the Rust host assertion below proves native execution.
+          architecture: ${{ runner.os == 'Windows' && 'x64' || runner.arch == 'ARM64' && 'arm64' || 'x64' }}
       - &rust
         name: Install Rust
         run: |
-          rustup toolchain install stable --profile minimal --no-self-update
-          rustup default stable
+          toolchain=stable
+          case "$RUNNER_OS-$RUNNER_ARCH" in
+            Linux-ARM64) toolchain=stable-aarch64-unknown-linux-gnu ;;
+            Windows-ARM64) toolchain=stable-aarch64-pc-windows-msvc ;;
+          esac
+          rustup toolchain install "$toolchain" --profile minimal --no-self-update
+          rustup default "$toolchain"
           rustc -vV
           # The generator runs for seconds here; optimizing it takes minutes.
           mkdir -p "${CARGO_HOME:-$HOME/.cargo}"
           printf '[profile.dev.package.horizon-mod-api-gen]\nopt-level = 0\n' >> "${CARGO_HOME:-$HOME/.cargo}/config.toml"
+      - &arm_check
+        name: Verify the native ARM64 Rust host
+        if: matrix.name == 'linux-arm64' || matrix.name == 'windows-arm64'
+        env:
+          EXPECTED_HOST: ${{ matrix.name == 'linux-arm64' && 'aarch64-unknown-linux-gnu' || 'aarch64-pc-windows-msvc' }}
+        run: |
+          # Windows ARM runners can also execute x64 Rust. Never count an emulated x64 build as native ARM64.
+          test "$RUNNER_ARCH" = ARM64
+          rustc -vV | tr -d '\r' | grep -Fx "host: $EXPECTED_HOST"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -104,17 +125,44 @@ jobs:
       - name: Load a compiled mod and compare it with direct Rust
         run: |
           build=(--locked -p horizon-mod-native-bridge)
-          cargo build "${build[@]}" --features guest --example generated_probe
+          cargo build "${build[@]}" --features guest --example generated_probe --example shape_probe
           case "$RUNNER_OS" in
             # The unoptimized dispatch needs more than Windows' 1 MB main-thread stack.
-            Windows) probe=generated_probe.dll exe=.exe link=(-- -Clink-arg=/STACK:16777216) ;;
-            macOS) probe=libgenerated_probe.dylib exe= link=() ;;
-            *) probe=libgenerated_probe.so exe= link=() ;;
+            Windows) probe=generated_probe.dll shapes=shape_probe.dll pinned=pinned_shape_probe.dll exe=.exe link=(-- -Clink-arg=/STACK:16777216) ;;
+            macOS) probe=libgenerated_probe.dylib shapes=libshape_probe.dylib pinned=libpinned_shape_probe.dylib exe= link=() ;;
+            *) probe=libgenerated_probe.so shapes=libshape_probe.so pinned=libpinned_shape_probe.so exe= link=() ;;
           esac
           # Built after the mod and with other features, as a separate host would be.
-          cargo rustc "${build[@]}" --features host --example compare ${link[@]+"${link[@]}"}
+          cargo rustc "${build[@]}" --features host,shape-fixtures --example compare --message-format=json-render-diagnostics ${link[@]+"${link[@]}"} > shape-cargo-events.jsonl
           out=target/debug/examples
           python tools/native_frame_bench/replay_bridge.py --host "$out/compare$exe" --probe "$out/$probe"
+          python tools/native_frame_bench/build_bridge_control.py shape-cargo-events.jsonl "$out/$pinned" --shape-fixtures
+          python tools/native_frame_bench/replay_shape_fixtures.py --host "$out/compare$exe" --abi "$out/$shapes" --rust "$out/$pinned"
+      # The real game timing is only on the owner's Windows PC. This quick
+      # Linux check runs the controller/audit tests and loads the actual guest.
+      - name: Validate full-game benchmark tooling
+        if: matrix.name == 'linux'
+        run: |
+          python -S -B -m unittest discover -s tools/native_frame_bench
+          cargo build --locked -p horizon-mod-native-bridge --features guest --example generated_frame_probe
+          probe=target/debug/examples/libgenerated_frame_probe.so
+          digest=$(sha256sum "$probe" | cut -d' ' -f1)
+          cargo run --locked -p horizon-mod-native-bridge --features host --example frame_probe_check -- "$probe" "$digest"
+      # native-pack uses the managed GNU Rust on Windows. Its generated guest must
+      # also speak the actual C descriptor/callback protocol to the MSVC host above.
+      - name: Compare a Windows GNU guest with the MSVC host
+        if: matrix.name == 'windows'
+        run: |
+          compiler=stable-x86_64-pc-windows-gnu
+          rustup toolchain install "$compiler" --profile minimal --no-self-update
+          rustc -vV | grep -Fx 'host: x86_64-pc-windows-msvc'
+          rustc +"$compiler" -vV | grep -Fx 'host: x86_64-pc-windows-gnu'
+          diff <(rustc -vV | grep -E '^(release|commit-hash):') <(rustc +"$compiler" -vV | grep -E '^(release|commit-hash):')
+          cargo +"$compiler" build --locked -p horizon-mod-native-bridge --features guest --example generated_probe \
+            --target x86_64-pc-windows-gnu --target-dir target/cross-windows-gnu
+          python tools/native_frame_bench/replay_bridge.py \
+            --host target/debug/examples/compare.exe \
+            --probe target/cross-windows-gnu/x86_64-pc-windows-gnu/debug/examples/generated_probe.dll
       # Compiled mods stay the same while the game changes: one of an earlier commit here, and one of this commit in
       # a next game with a new wire revision.
       - name: Load older compiled mods in a newer game
@@ -122,7 +170,9 @@ jobs:
           git fetch --no-tags --depth=1 origin $(python -c 'import sys; sys.path.insert(0, "tools"); import native_older_mods as m; print(*m.KEPT)')
           python tools/native_older_mods.py
       - name: Test the packaging helper
-        run: python tools/test_native_bridge.py
+        run: |
+          python tools/test_native_bridge.py
+          python tools/test_native_abi_game_smoke.py
   loader:
     name: game loader (${{ matrix.name }})
     needs: changes
@@ -134,7 +184,7 @@ jobs:
     timeout-minutes: 90
     strategy:
       fail-fast: false
-      matrix: *systems
+      matrix: *abi_systems
     defaults:
       run:
         shell: bash
@@ -142,11 +192,12 @@ jobs:
       - *checkout
       - *python
       - *rust
+      - *arm_check
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      # Loading a package through HORIZON_EXPERIMENTAL_NATIVE_C works on Windows x64 only, so on the other systems
-      # this shows that the loader compiles and that its checks hold, not that a game there loads a mod.
+      # This uses the game's package loader and a test host, not a full running game. The legacy C
+      # prototype remains Windows x64 only; the generated native ABI is tested on all these systems.
       - name: Test the game's mod loader with the generated ABI
         run: >-
           cargo test --locked --lib --no-default-features --features horizon-mod-host/generated-native
@@ -169,6 +220,10 @@ jobs:
       group: native-abi-${{ github.event_name == 'push' && github.ref || github.run_id }}-game
     runs-on: ubuntu-24.04
     timeout-minutes: 120
+    env:
+      # The standard four-core runner must not oversubscribe on the large client test crate.
+      CARGO_BUILD_JOBS: "1"
+      RUSTFLAGS: "-Zthreads=1"
     steps:
       - *checkout
       - *rust
@@ -179,7 +234,13 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo test --locked -p horizon-client --lib --bins
+      - name: Test the whole game with bounded compiler parallelism
+        run: |
+          nproc
+          free -h
+          df -h .
+          if [ -r /sys/fs/cgroup/memory.max ]; then cat /sys/fs/cgroup/memory.max; fi
+          cargo test --locked -p horizon-client --lib --bins
   memory:
     name: memory (${{ matrix.check }})
     needs: changes
@@ -254,7 +315,8 @@ jobs:
     timeout-minutes: 120
     strategy:
       fail-fast: false
-      matrix: *systems
+      matrix: &systems
+        include: ${{ fromJSON(needs.changes.outputs.systems) }}
     defaults:
       run:
         shell: bash

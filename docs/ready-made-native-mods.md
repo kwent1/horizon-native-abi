@@ -47,7 +47,10 @@ It checks the actual compiled SDK before installing, bypasses the legacy compile
 and installs validated images under a distinct build identity instead of reusing a potentially
 stale installation. It also checks the SHA-256 of the actual SDK executable and every SDK
 runtime library it copies against the selected SDK record, not just the cache's file lengths.
-The game SDK's own libraries may still need to be fetched.
+Already compatible ready images do not need today's source list to name their original
+horizon-mixins tool revisions: no mod tool runs, and the installation record's
+`horizon_mixins` is `prebuilt-only`. The actual SDK and image checks still apply; the game
+SDK's own libraries may still need to be fetched.
 
 This is an explicit client command, not a change to the default launcher window or legacy
 source-build behavior. Author package creation is unchanged. A dedicated server export always
@@ -87,5 +90,7 @@ asks the same approval for it. It can't show that a library was really made from
 - The strict client option has focused Rust policy/selection, CLI and isolation tests. On a
   clean runner with the authentic SDK and packages from that workflow, run
   `python tools/ci/prebuilt_only_check.py LAUNCHER SDK PACKAGES` to test both package forms,
-  SDK/missing-image refusal with bundled source, an all-refused set and stale installation repair.
+  SDK/missing-image refusal with bundled source, an all-refused set, stale installation repair,
+  and an offline source-less fixture whose historical tool pin is deliberately changed without
+  changing the actual ready image.
   The dedicated-server and source-less negative-admission contracts are separate.

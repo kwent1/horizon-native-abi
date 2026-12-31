@@ -9,7 +9,9 @@ use mod_api::prelude::{
 use mod_api::*;
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
+mod held_calls;
 mod late_calls;
+mod lifecycle;
 
 /// What the module saw, for the test that called it.
 static SEEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -139,6 +141,108 @@ impl Hooks for Probe {
         r.register_feature_type("boulder", vec![], Boulder);
         r.entity_part("minecraft:zombie", Brain);
         r.register_biome_mapper_type("mirage", late_calls::MirageType);
+        held_calls::register(r);
+    }
+    fn server_started(&self, host: &mut dyn ServerHost, _: &mut ServerStartedEvent) {
+        lifecycle::started(host);
+    }
+    fn world_save_start(&self, host: &mut dyn ServerHost, event: &mut WorldSaveStartEvent) {
+        lifecycle::save_start(host, event.wait);
+    }
+    fn level_save(&self, host: &mut dyn ServerHost, event: &mut LevelSaveEvent<'_>) {
+        lifecycle::level_save(host, event.dimension);
+    }
+    fn world_saved(&self, host: &mut dyn ServerHost, _: &mut WorldSavedEvent) {
+        lifecycle::reloaded(host);
+    }
+    fn world_lifecycle(&self, _: &mut dyn ServerHost, event: &mut WorldLifecycleEvent<'_>) {
+        let LifecycleContext { epoch, tick, .. } = event.context;
+        saw((epoch, tick, event.phase, event.error_text));
+    }
+    fn server_stopping(&self, host: &mut dyn ServerHost, event: &mut ServerStoppingEvent) {
+        lifecycle::stopping(host, event.dedicated);
+    }
+    fn server_stopped(&self, host: &mut dyn ServerHost, event: &mut ServerStoppedEvent) {
+        lifecycle::stopped(host, event.dedicated);
+    }
+    fn add_server_reload_listeners(
+        &self,
+        _: &dyn Host,
+        event: &mut AddServerReloadListenersEvent<'_>,
+    ) {
+        lifecycle::listen(event);
+    }
+    fn client_stopping(&self, host: &mut dyn ClientHost, _: &mut ClientStoppingEvent) {
+        held_calls::ask_client(host);
+    }
+    fn controller_look(
+        &self,
+        _: &dyn ClientHost,
+        event: &mut ControllerLookEvent<'_>,
+    ) -> Option<[f32; 2]> {
+        held_calls::look(event.input)
+    }
+    fn controller_move(
+        &self,
+        _: &dyn ClientHost,
+        event: &mut ControllerMoveEvent,
+    ) -> Option<ControllerMoveOverride> {
+        held_calls::walk(event)
+    }
+    fn debug_renderer_view(&self, host: &dyn ClientHost, event: &mut DebugRendererViewEvent<'_>) {
+        held_calls::hitboxes(host, event);
+    }
+    fn loading_overlay_style(&self, event: &mut LoadingOverlayStyleEvent<'_>) {
+        held_calls::style(event);
+    }
+    fn register_face_sprite_pickers(
+        &self,
+        _: &RegistrationContext,
+        event: &mut RegisterFaceSpritePickersEvent<'_>,
+    ) {
+        held_calls::sprites(event);
+    }
+    fn register_block_tint_sources(
+        &self,
+        _: &RegistrationContext,
+        event: &mut RegisterBlockTintSourcesEvent<'_>,
+    ) {
+        held_calls::tints(event);
+    }
+    fn register_enchantment_damage_effects(
+        &self,
+        _: &RegistrationContext,
+        event: &mut RegisterEnchantmentDamageEffectsEvent<'_>,
+    ) {
+        held_calls::damage(event);
+    }
+    fn register_color_resolvers(
+        &self,
+        _: &RegistrationContext,
+        event: &mut RegisterColorResolversEvent<'_>,
+    ) {
+        held_calls::resolvers(event);
+    }
+    fn register_client_item_extensions(
+        &self,
+        _: &RegistrationContext,
+        event: &mut RegisterClientItemExtensionsEvent<'_>,
+    ) {
+        held_calls::dress(event);
+    }
+    fn register_entity_render_state_modifiers(
+        &self,
+        _: &RegistrationContext,
+        event: &mut RegisterEntityRenderStateModifiersEvent<'_>,
+    ) {
+        held_calls::tag(event);
+    }
+    fn player_load_from_file(
+        &self,
+        host: &mut dyn ServerHost,
+        event: &mut PlayerLoadFromFileEvent<'_>,
+    ) {
+        held_calls::ask_paths(host, event);
     }
     fn living_damage_post(
         &self,
@@ -259,7 +363,10 @@ impl ConfigHost for World {
     }
 }
 impl ClientHost for World {}
-mod_api::impl_client_host_areas!(World, except(client_input, network, players));
+mod_api::impl_client_host_areas!(
+    World,
+    except(client_input, network, players, screens, world_request)
+);
 impl ClientInputClientHost for World {
     fn clipboard_text(&self) -> Option<String> {
         self.0.lock().unwrap().clone()
@@ -302,17 +409,23 @@ impl Drop for Socket {
     }
 }
 impl ServerHost for World {}
-mod_api::impl_server_host_areas!(World, except(mod_enchantments));
+mod_api::impl_server_host_areas!(World, except(config, mod_enchantments));
 impl ModEnchantmentsServerHost for World {
     fn enchantment_level_for(
         &self,
-        _: EntityRef,
+        owner: EntityRef,
         slot: Option<&str>,
         _: &ItemStack,
-        _: Option<&Identifier>,
+        only: Option<&Identifier>,
         enchantments: &mut ItemEnchantments,
     ) {
-        assert_eq!(slot, Some("ring"));
+        if owner.id() == 404 {
+            return;
+        }
+        assert_eq!(slot, only.is_none().then_some("ring"));
+        if let Some(only) = only {
+            enchantments.upgrade(only.clone(), 7);
+        }
         enchantments.set(Identifier::parse("minecraft:sharpness").unwrap(), 3);
     }
 }
@@ -669,7 +782,11 @@ fn a_native_module_has_the_calls_webassembly_does_not() {
 
     registered_handlers(&module);
     late_calls::run(&module);
+    held_calls::run(&module);
+    let left = lifecycle::run(&module);
     assert!(!module.is_stopped());
+    held_calls::stop(&module);
+    lifecycle::after(&module, left);
 }
 
 fn registered_handlers(module: &Module) {
@@ -681,7 +798,10 @@ fn registered_handlers(module: &Module) {
     let mods = [ModEntry::new("probe", Box::new(module.clone()))];
     {
         let _startup = PhaseOwner::scope(ModPhase::Registration);
-        mod_api::__private::install_parts(&mods, &schema, |_| false).unwrap();
+        let install = || mod_api::__private::install_parts(&mods, &schema, |_| false);
+        held_calls::refused_registration(install);
+        install().unwrap();
+        assert_eq!(seen(), ["Ok(())"]);
     }
 
     // Worldgen workers call and drop handlers the module gave on this thread.

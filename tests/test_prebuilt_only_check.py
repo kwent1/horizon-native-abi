@@ -45,6 +45,65 @@ class MutationTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "overwriting"):
                     check.unavailable(original, mutant, revision, target, sdk=sdk)
 
+    def test_windows_exact_rust_sdk_target_is_not_the_c_abi_alias(self):
+        revision = "a" * 40
+        target = "x86_64-pc-windows-gnu"
+        base = f"prebuilt/{revision}/{target}/"
+        record = {"mod": check.FIRST, "horizon": revision, "target": target, "sdk_sha256": "a" * 64}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            original = root / "windows.hmod"
+            with zipfile.ZipFile(original, "x") as archive:
+                archive.writestr("horizon-mod.toml", 'id = "line_first"\n')
+                archive.writestr("src/lib.rs", "source")
+                archive.writestr(base + "build.json", json.dumps(record))
+                archive.writestr(base + "fixture.dll", "inert test image")
+            mutant = root / "exact-sdk.hmod"
+            check.unavailable(original, mutant, revision, target, sdk=True)
+            with zipfile.ZipFile(mutant) as archive:
+                self.assertEqual(json.loads(archive.read(base + "build.json"))["target"], target)
+                self.assertEqual(archive.read(base + "fixture.dll"), b"inert test image")
+            # The historical MSVC package name is only a C ABI alias. It must
+            # not find (or rewrite) an exact-build Rust GNU SDK record.
+            with self.assertRaises(KeyError):
+                check.unavailable(original, root / "wrong-sdk.hmod", revision,
+                                  "x86_64-pc-windows-msvc", sdk=True)
+            self.assertFalse((root / "wrong-sdk.hmod").exists())
+
+    def test_obsolete_tool_mutation_never_changes_ready_image_bytes(self):
+        revision = "a" * 40
+        tool_pin = "b" * 40
+        target = "x86_64-unknown-linux-gnu"
+        base = f"prebuilt/{revision}/{target}/"
+        manifest = f'id = "{check.FIRST}"\n[native]\nhorizon = "{revision}"\nmixins = "{tool_pin}" # history\n'
+        entries = {
+            "horizon-mod.toml": manifest,
+            "Cargo.toml": "[package]\nname='fixture'\n",
+            base + "build.json": json.dumps({"sdk_sha256": "a" * 64}),
+            base + "libfixture.so": "inert test bytes",
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            original = root / "closed.hmod"
+            with zipfile.ZipFile(original, "x") as archive:
+                for key, value in entries.items():
+                    archive.writestr(key, value)
+            before = original.read_bytes()
+            mutant = root / "obsolete.hmod"
+            check.obsolete_source_tool(original, mutant)
+            with zipfile.ZipFile(mutant) as archive:
+                self.assertEqual(set(archive.namelist()), set(entries))
+                for name, contents in entries.items():
+                    expected = contents.replace(tool_pin, "0" * 40) if name == "horizon-mod.toml" else contents
+                    self.assertEqual(archive.read(name), expected.encode())
+            self.assertEqual(original.read_bytes(), before)
+            with self.assertRaisesRegex(RuntimeError, "overwriting"):
+                check.obsolete_source_tool(original, mutant)
+            with zipfile.ZipFile(original, "a") as archive:
+                archive.writestr("src/lib.rs", "source must not be modified")
+            with self.assertRaisesRegex(RuntimeError, "source-less"):
+                check.obsolete_source_tool(original, root / "refused.hmod")
+
     def test_matching_sdk_digest_cannot_be_faked_by_the_observer(self):
         digest = "a" * 64
         record = {
