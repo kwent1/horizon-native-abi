@@ -48,8 +48,9 @@ fn chat(line: &str) -> (String, bool) {
     chat_in(&mut Game::default(), line)
 }
 
-/// A resource reload: registered here, prepared on a worker, applied here. The mods it reached.
-fn reload() -> Vec<&'static str> {
+/// A resource reload: registered here, prepared on a worker, applied here once all have prepared.
+/// The mods it reached, or why it was refused.
+fn reload() -> std::result::Result<Vec<&'static str>, String> {
     use api::reload::*;
     let phase = api::PhaseOwner::scope(api::ModPhase::World);
     let _reload = phase.reloading().unwrap();
@@ -60,17 +61,20 @@ fn reload() -> Vec<&'static str> {
         let prepare = || {
             let _world = api::PhaseOwner::scope(api::ModPhase::World);
             let context = ClientReloadContext::new(ReloadFiles::new(Default::default()));
-            let prepare =
-                |l: &RegisteredListener<dyn ClientReloadListener>| l.listener.prepare(&context);
+            let prepare = |l: &RegisteredListener<dyn ClientReloadListener>| {
+                let refused = |why| format!("{}: {why}", l.id);
+                l.listener.prepare(&context).map_err(refused)
+            };
             listeners
                 .iter()
                 .map(prepare)
                 .collect::<std::result::Result<Vec<_>, _>>()
         };
-        threads.spawn(prepare).join().unwrap().unwrap()
+        threads.spawn(prepare).join().unwrap()
     });
+    let applies = applies?;
     applies.iter().for_each(|apply| apply.apply());
-    listeners.iter().filter_map(|l| l.owner).collect()
+    Ok(listeners.iter().filter_map(|l| l.owner).collect())
 }
 
 #[test]
@@ -159,8 +163,8 @@ fn several_mods_share_a_game_and_one_that_fails_leaves_the_others() {
     assert_eq!(host.0.take(), ["inner a b c"]);
 
     // Each mod's listener is its own, also on the reload's worker and on a second reload.
-    assert_eq!(reload(), ids);
-    assert_eq!(reload(), ids);
+    assert_eq!(reload().unwrap(), ids);
+    assert_eq!(reload().unwrap(), ids);
     assert_eq!(chat("reloads").0, "reloads a2 b2 c2");
 
     assert!(api::set_mod_enabled("several_b", false));
@@ -173,17 +177,25 @@ fn several_mods_share_a_game_and_one_that_fails_leaves_the_others() {
     let failed: Vec<_> = ids.iter().map(|id| stopped(id)).collect();
     assert_eq!(failed, [false, false, true]);
     assert_eq!(chat("hi"), ("hi b c".into(), false));
-    assert_eq!(reload(), ids[..2]);
+    assert_eq!(reload().unwrap(), ids[..2]);
     assert_eq!(chat("reloads").0, "reloads b3 c3");
+    // One that fails while it prepares stops alone too: that reload changes nothing, the next goes on.
+    chat("no reload in b");
+    let refused = reload().unwrap_err();
+    assert!(refused.starts_with("several_b:files: "), "{refused}");
+    assert!(!stopped("several_c"));
+    assert_eq!(chat("reloads").0, "reloads c3");
+    assert_eq!(reload().unwrap(), ["several_c"]);
+    assert_eq!(chat("reloads").0, "reloads c4");
     // As a server thread does, which can end before the game.
     let other = std::thread::spawn(|| chat("hi")).join().unwrap();
-    assert_eq!(other, ("hi b c".into(), false));
+    assert_eq!(other, ("hi c".into(), false));
 
     let mut host = Game::default();
     {
         let _world = api::PhaseOwner::scope(api::ModPhase::World);
         mod_api::dispatch_client_stopping(&mut host);
     }
-    assert_eq!(host.0.take(), ["several_c", "several_b"]);
+    assert_eq!(host.0.take(), ["several_c"]);
     let _ = fs::remove_dir_all(&scratch);
 }

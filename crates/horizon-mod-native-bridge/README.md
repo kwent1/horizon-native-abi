@@ -95,8 +95,13 @@ and integrity checks stay in their original path.
   listener as it was before.
 * What the game gives a mod to keep, as a socket or a cache, is called inside a
   hook on the thread it was given on; elsewhere the call panics in the mod. It
-  can be dropped anywhere: the game hears at that thread's next call. Registration, persistence, live reload, server operation, handler
-  lifecycles across threads, large mod packs, and all individual methods need
+  can be dropped anywhere: the game hears at that thread's next call.
+* A value with a codec (`AttachmentType`) is saved with its world, and one
+  without lives until the world closes. A reload listener prepares on a worker
+  and applies on the game's thread. A mod that fails while it prepares is
+  stopped, that reload changes nothing and the next one goes on without it.
+  What a stopped mod had prepared is not applied.
+* Server operation, large mod packs and long runs of the full game need
   more testing before treating this path as a replacement for the existing
   loader. A generated signature alone makes no runtime guarantee.
 

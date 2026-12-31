@@ -74,7 +74,7 @@ impl ClientItemExtensions for Dress {
         index: u32,
         dye: u32,
     ) -> u32 {
-        dye ^ layer.color_when_undyed.unwrap_or(0) ^ (index << 8) ^ stack.count() as u32
+        dye ^ layer.color_when_undyed.unwrap_or(0) ^ (index << 8) ^ stack.count()
     }
     fn armor_texture(
         &self,

@@ -11,6 +11,7 @@ use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 mod held_calls;
 mod late_calls;
+mod lifecycle;
 
 /// What the module saw, for the test that called it.
 static SEEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -141,6 +142,35 @@ impl Hooks for Probe {
         r.entity_part("minecraft:zombie", Brain);
         r.register_biome_mapper_type("mirage", late_calls::MirageType);
         held_calls::register(r);
+    }
+    fn server_started(&self, host: &mut dyn ServerHost, _: &mut ServerStartedEvent) {
+        lifecycle::started(host);
+    }
+    fn world_save_start(&self, host: &mut dyn ServerHost, event: &mut WorldSaveStartEvent) {
+        lifecycle::save_start(host, event.wait);
+    }
+    fn level_save(&self, host: &mut dyn ServerHost, event: &mut LevelSaveEvent<'_>) {
+        lifecycle::level_save(host, event.dimension);
+    }
+    fn world_saved(&self, host: &mut dyn ServerHost, _: &mut WorldSavedEvent) {
+        lifecycle::reloaded(host);
+    }
+    fn world_lifecycle(&self, _: &mut dyn ServerHost, event: &mut WorldLifecycleEvent<'_>) {
+        let LifecycleContext { epoch, tick, .. } = event.context;
+        saw((epoch, tick, event.phase, event.error_text));
+    }
+    fn server_stopping(&self, host: &mut dyn ServerHost, event: &mut ServerStoppingEvent) {
+        lifecycle::stopping(host, event.dedicated);
+    }
+    fn server_stopped(&self, host: &mut dyn ServerHost, event: &mut ServerStoppedEvent) {
+        lifecycle::stopped(host, event.dedicated);
+    }
+    fn add_server_reload_listeners(
+        &self,
+        _: &dyn Host,
+        event: &mut AddServerReloadListenersEvent<'_>,
+    ) {
+        lifecycle::listen(event);
     }
     fn client_stopping(&self, host: &mut dyn ClientHost, _: &mut ClientStoppingEvent) {
         held_calls::ask_client(host);
@@ -753,8 +783,10 @@ fn a_native_module_has_the_calls_webassembly_does_not() {
     registered_handlers(&module);
     late_calls::run(&module);
     held_calls::run(&module);
+    let left = lifecycle::run(&module);
     assert!(!module.is_stopped());
     held_calls::stop(&module);
+    lifecycle::after(&module, left);
 }
 
 fn registered_handlers(module: &Module) {
