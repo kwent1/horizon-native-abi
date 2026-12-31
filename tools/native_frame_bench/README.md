@@ -282,3 +282,56 @@ python -S -B -u tools/native_frame_bench/pairs.py .. --run
 The position sampled at login is logged for context. It can change during the first tick before the
 controller resets the camera. A timed launch must still finish warmup and all three measured flights at
 the fixed endpoint.
+
+
+### Randomized follow-up
+
+Use the full-release artifacts and populated world above. Run the series alone, on AC power.
+The client, Rust dylib, original C guest and updated C guest can be reused unchanged. To reproduce
+the recorded binaries, use the same revision and compiler as in the full-release evidence.
+
+```powershell
+python -S -B -m unittest discover -s tools/native_frame_bench
+if ($LASTEXITCODE) { throw 'controller tests failed' }
+python -S -B -u tools/native_frame_bench/randomized.py ..
+if ($LASTEXITCODE) { throw 'randomized runs failed' }
+python -S -B tools/native_frame_bench/analyze_randomized.py ..\rnd-series --previous ..\full-series
+```
+
+Omit `--previous` if the older series is unavailable. It adds `previous.csv` from the raw shorter
+flights after checking that the world, renderer and binaries match. Use `--series` with a fresh
+directory name to repeat, or `--resume` to continue after a complete launch with the same plan.
+The runner refuses to overwrite an incomplete launch. Keep the failed folder for diagnosis.
+
+Before timing, `plan.json` records a fixed seed, two independently randomized Williams squares,
+flight commands and the primary comparison. Each of 12 blocks includes all six configurations
+once. In each square, every case occupies each position once and immediately precedes every
+other case once within blocks. `rows` uses the pre-change C DLL. `fallback` uses the updated DLL
+with the suffix withheld. `ids` uses that same DLL with packed results. All modded configurations
+issue one reusable batch per frame. Two four-second warmups precede two eight-second timed flights.
+
+The analyzer verifies schedule, binary digests across launches, renderer, workload and telemetry,
+then writes `flights.csv` and `sessions.csv`. Each process pools both measured flights. Frame and
+hook percentiles use nearest rank and MSPT uses integrated-server work time. `summary.csv` reports
+means and two-sided 95% Student t intervals across 12 process values, plus pooled FPS and counts.
+In `comparisons.csv`, `fps_pct` is 100 times the geometric mean of the within-block FPS ratios
+minus 100. Its interval uses the 11-degree-of-freedom t critical value on log ratios before
+back-transformation. Other columns are arithmetic differences of matched process metrics, in
+their original units. The `_lo` and `_hi` columns are pointwise bounds. All comparisons except
+`ids` versus `rows` FPS are exploratory. Neither frames nor individual flights count as replicates.
+
+`hook_us` is mean elapsed callback time per frame, zero without a listener. `outside_us` subtracts
+this mean from mean frame time. Reported CPU time excludes the renderer's recorded waits. The
+render phase covers encoder work, and preparation includes the listener. CPU and phase recording
+have slightly different endpoints. GPU timestamps overlap CPU work. Do not sum the GPU time,
+phase times and hook time or interpret residuals as isolated causal effects.
+
+
+`sensitivity.csv` checks dependence on individual blocks using the range of estimates after
+omitting each block in turn, the two balanced halves, the median log ratio, and a percentile
+bootstrap of 20,000 draws of 12 complete blocks with replacement (seed 20261231). These checks
+are exploratory. They do not change the prespecified estimate or exclude data from it.
+
+The equal-duration diagnostic compares frame counts over the identical requested durations.
+A flight's wall clock includes time without a presented interval. The controller verifies the
+request span and reports it separately from the sum of recorded frame durations used for FPS.

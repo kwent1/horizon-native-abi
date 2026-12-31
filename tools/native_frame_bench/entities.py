@@ -99,6 +99,8 @@ def session(
     rows_only=False,
     profile=False,
     repeats=1,
+    measured_command=PATH,
+    measured_laps=None,
 ):
     folder = root / f"{number:02}-{route}-{width}"
     original = target / "frame-exe/horizon-client.exe"
@@ -143,18 +145,19 @@ def session(
         c=sha(c),
         rust=sha(rust),
         revision=(target / "frame-exe/revision.txt").read_text().strip(),
-        command=PATH,
+        command=measured_command,
         laps=[],
     )
 
     def commands(call, status):
         meta["start"] = status["player"]["position"]
-        for lap in range(3 if pilot else 5):
+        count = (1 if pilot else 3) if measured_laps is None else measured_laps
+        for lap in range(2 + count):
             if monitor:
                 from system_load import snapshot
 
                 before = snapshot()
-            data = call(PATH)
+            data = call(PATH if lap < 2 else measured_command)
             load = [before, snapshot()] if monitor else None
             (folder / f"flight-{lap}.json").write_text(json.dumps(data))
             b = data["native_frame"]
@@ -264,9 +267,9 @@ def main():
 
 
 @contextmanager
-def series_directory(base, name):
+def series_directory(base, name, *, resume=False):
     root = base / name
-    root.mkdir()
+    root.mkdir(exist_ok=resume)
     # Reuse derived tables only. Never copy the junctions into the asset tree.
     cache = base / "herd/game/.horizon-cache"
     derived = root / ".horizon-cache"
