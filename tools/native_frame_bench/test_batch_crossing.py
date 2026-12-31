@@ -252,6 +252,165 @@ class Study(unittest.TestCase):
                     bench.analyze_study(work)
                 analyze.assert_not_called()
 
+    def test_resume_reuses_only_cargo_cache_and_archives_each_attempt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp).resolve()
+            (work / "target").mkdir()
+            cache = work / "target" / "cache-sentinel"
+            cache.write_bytes(b"cargo cache")
+            guest_partial = b"old, incomplete guest event\n"
+            (work / "guest-events.jsonl").write_bytes(guest_partial)
+            examples = work / "target" / CONTEXT["target"] / "debug" / "examples"
+            examples.mkdir(parents=True)
+            (examples / "exact-batch.so").write_bytes(b"old pinned")
+            (examples / "exact-batch.rsp").write_bytes(b"old response")
+            (examples / "exact-batch.json").write_bytes(b"old receipt")
+            invocations = []
+            fail_host = True
+
+            def command(args, **kwargs):
+                if args[0] == "cargo":
+                    feature = args[args.index("--features") + 1]
+                    invocations.append(feature)
+                    self.assertEqual(kwargs["env"]["CARGO_TARGET_DIR"], str(work / "target"))
+                    self.assertEqual(kwargs["stdout"].tell(), 0)
+                    self.assertEqual(cache.read_bytes(), b"cargo cache")
+                    if feature == "host" and fail_host:
+                        kwargs["stdout"].write(b"partial host\n")
+                        raise bench.subprocess.CalledProcessError(1, args)
+                    events = self.fake_build(work, feature, "smoke")
+                    kwargs["stdout"].write("\n".join(map(json.dumps, events)).encode())
+                else:
+                    invocations.append("pinned")
+                    response = Path(args[1][1:]).read_text(encoding="utf-8").splitlines()
+                    Path(response[response.index("-o") + 1]).write_bytes(b"new pinned")
+
+            with patch.object(bench, "checkout_context", return_value=CONTEXT), patch.object(
+                    bench.subprocess, "run", side_effect=command), patch.object(
+                    bench.subprocess, "check_output", return_value=CONTEXT["rustc"]), patch.dict(
+                    os.environ, {}, clear=True):
+                with self.assertRaises(bench.subprocess.CalledProcessError):
+                    bench.prepare(work, smoke=True, resume=True)
+                self.assertFalse((work / "study.json").exists())
+                archives = list((work / "incomplete-history").iterdir())
+                self.assertEqual(len(archives), 1)
+                first = archives[0]
+                self.assertEqual((first / "guest-events.jsonl").read_bytes(), guest_partial)
+                self.assertEqual((first / "exact-batch.so").read_bytes(), b"old pinned")
+                self.assertEqual((first / "exact-batch.rsp").read_bytes(), b"old response")
+                self.assertEqual((first / "exact-batch.json").read_bytes(), b"old receipt")
+                fail_host = False
+                bench.prepare(work, smoke=True, resume=True)
+                receipt = bench.validate_study(work)
+                with self.assertRaisesRegex(ValueError, "sealed"):
+                    bench.prepare(work, smoke=True, resume=True)
+            second, = set((work / "incomplete-history").iterdir()) - {first}
+            self.assertEqual((second / "host-events.jsonl").read_bytes(), b"partial host\n")
+            self.assertEqual((first / "guest-events.jsonl").read_bytes(), guest_partial)
+            self.assertEqual(invocations, ["guest", "host", "guest", "host", "pinned"])
+            self.assertEqual(receipt["artifacts"]["guest_events"]["sha256"],
+                             bench.sha256(work / "guest-events.jsonl"))
+            self.assertEqual(receipt["artifacts"]["pinned"]["sha256"],
+                             bench.sha256(examples / "exact-batch.so"))
+
+    def test_resume_refuses_prior_results_unrelated_files_and_empty_cache(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            top = Path(tmp).resolve()
+            for index, name in enumerate(("study.json", "raw.csv", "raw.incomplete.csv",
+                                          "run.json", "unrelated.txt", None)):
+                with self.subTest(name=name):
+                    work = top / str(index)
+                    (work / "target").mkdir(parents=True)
+                    if name is not None:
+                        (work / "guest-events.jsonl").write_bytes(b"partial")
+                        (work / name).write_bytes(b"do not overwrite")
+                    with patch.object(bench, "checkout_context", return_value=CONTEXT), patch.object(
+                            bench.subprocess, "run") as execute, patch.dict(os.environ, {}, clear=True):
+                        with self.assertRaises(ValueError):
+                            bench.prepare(work, smoke=True, resume=True)
+                        execute.assert_not_called()
+                    self.assertFalse((work / "incomplete-history").exists())
+                    if name is not None:
+                        self.assertEqual((work / name).read_bytes(), b"do not overwrite")
+
+    def test_resume_refuses_mismatching_intent_without_archiving(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            top = Path(tmp).resolve()
+            for index, mismatch in enumerate(({"revision": "b" * 40}, {"rustc": "different"},
+                                              {"target": "aarch64-unknown-linux-gnu"},
+                                              {"mode": "release"})):
+                work = top / str(index)
+                work.mkdir()
+                marker = work / "preparing.json"
+                marker.write_text(json.dumps({"schema": 1, **CONTEXT, "mode": "smoke", **mismatch}),
+                                  encoding="utf-8")
+                with patch.object(bench, "checkout_context", return_value=CONTEXT), patch.object(
+                        bench.subprocess, "run") as execute, patch.dict(os.environ, {}, clear=True):
+                    with self.assertRaisesRegex(ValueError, "differs"):
+                        bench.prepare(work, smoke=True, resume=True)
+                    execute.assert_not_called()
+                self.assertTrue(marker.exists())
+                self.assertFalse((work / "incomplete-history").exists())
+
+    def test_concurrent_resume_cannot_archive_an_active_attempt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp).resolve()
+            (work / "target").mkdir()
+            event = work / "guest-events.jsonl"
+            event.write_bytes(b"live event stream")
+            with bench.preparation_lock(work), patch.object(
+                    bench, "checkout_context", return_value=CONTEXT), patch.object(
+                    bench.subprocess, "run") as execute, patch.dict(os.environ, {}, clear=True):
+                with self.assertRaisesRegex(ValueError, "another preparation is active"):
+                    bench.prepare(work, smoke=True, resume=True)
+                execute.assert_not_called()
+            self.assertEqual(event.read_bytes(), b"live event stream")
+            self.assertFalse((work / "incomplete-history").exists())
+            # Closing the owner automatically releases the stable lock file.
+            with bench.preparation_lock(work):
+                self.assertTrue((work / ".prepare.lock").exists())
+
+    def test_resume_refuses_links_in_cache_and_root_aliases(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            top = Path(tmp).resolve()
+            outside = top / "unrelated"
+            outside.mkdir()
+            (outside / "keep").write_bytes(b"unrelated")
+            work = top / "study"
+            (work / "target").mkdir(parents=True)
+            (work / "guest-events.jsonl").write_bytes(b"partial")
+            escaped = work / "target" / "escape"
+            alias = top / "alias"
+            try:
+                escaped.symlink_to(outside, target_is_directory=True)
+                alias.symlink_to(work, target_is_directory=True)
+            except OSError:
+                # Some Windows accounts cannot create symlinks. Exercise the
+                # same path checks with modeled links in that environment.
+                if escaped.is_symlink():
+                    escaped.unlink()
+                escaped.mkdir()
+                original = Path.resolve
+
+                def linked(path, *args, **kwargs):
+                    if path == escaped:
+                        return outside
+                    if path == alias:
+                        return work
+                    return original(path, *args, **kwargs)
+
+                guard = patch.object(Path, "resolve", linked)
+            else:
+                guard = patch.object(bench, "ROOT", bench.ROOT)
+            with guard, patch.object(bench, "checkout_context", return_value=CONTEXT), patch.object(
+                    bench.subprocess, "run") as execute, patch.dict(os.environ, {}, clear=True):
+                for candidate in (work, alias):
+                    with self.assertRaisesRegex(ValueError, "symlink"):
+                        bench.prepare(candidate, smoke=True, resume=True)
+                execute.assert_not_called()
+            self.assertEqual((outside / "keep").read_bytes(), b"unrelated")
+            self.assertFalse((work / "incomplete-history").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

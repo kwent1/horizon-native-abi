@@ -1,5 +1,6 @@
 """Build the exact-SDK control and audit paired existing-API batch-crossing CSV."""
 import argparse
+from contextlib import contextmanager
 import csv
 import hashlib
 import json
@@ -9,6 +10,7 @@ from pathlib import Path
 import random
 import statistics
 import subprocess
+import tempfile
 
 WIDTHS = (1, 8, 32, 64)
 ROUTES = ("rust_singleton", "rust_batch", "abi_singleton", "abi_batch")
@@ -131,16 +133,135 @@ def study_receipt(work, context, mode):
                           for key, path in artifacts.items()}}
 
 
-def prepare(work, smoke=False):
+def study_directory(work):
+    """Do not follow a caller's symlink/junction into another study."""
+    absolute = work.absolute()
+    resolved = absolute.resolve()
+    if resolved != absolute:
+        raise ValueError("study directory must be a canonical path, not a symlink or alias")
+    return resolved
+
+
+def incomplete_tree(work):
+    """Check the entire trusted cache tree before Cargo can reuse it."""
+    pending = [work]
+    while pending:
+        directory = pending.pop()
+        for path in directory.iterdir():
+            if (path.is_symlink() or getattr(path, "is_junction", lambda: False)()
+                    or path.resolve(strict=True) != path):
+                raise ValueError("incomplete study contains a symlink, junction or path escape")
+            if path.is_dir():
+                pending.append(path)
+            elif not path.is_file():
+                raise ValueError("incomplete study contains a non-regular file")
+
+
+def resume_entries(work, intent):
+    if not work.is_dir():
+        raise ValueError("resume requires an existing incomplete study")
+    entries = {path.name: path for path in work.iterdir()}
+    if entries.keys() & {"study.json", "raw.csv", "raw.incomplete.csv", "run.json"}:
+        raise ValueError("cannot resume a sealed study or one with attempted results")
+    allowed = {"target", "preparing.json", "guest-events.jsonl", "host-events.jsonl",
+               "incomplete-history", ".prepare.lock"}
+    if entries.keys() - allowed:
+        raise ValueError("not an isolated incomplete study directory")
+    for path in entries.values():
+        if path.is_symlink() or path.resolve(strict=True) != path:
+            raise ValueError("incomplete study contains a symlink, junction or path escape")
+    for name in ("target", "incomplete-history"):
+        if name in entries and not entries[name].is_dir():
+            raise ValueError("invalid incomplete study directory layout")
+    for name in ("preparing.json", "guest-events.jsonl", "host-events.jsonl", ".prepare.lock"):
+        if name in entries and not entries[name].is_file():
+            raise ValueError("invalid incomplete study event/intent file")
+    if "preparing.json" in entries:
+        if json.loads(entries["preparing.json"].read_text(encoding="utf-8")) != intent:
+            raise ValueError("incomplete study revision, compiler, target or profile differs")
+    elif "target" not in entries or not entries.keys() & {
+            "guest-events.jsonl", "host-events.jsonl", "incomplete-history"}:
+        raise ValueError("no evidence of an interrupted preparation")
+    return entries
+
+
+@contextmanager
+def preparation_lock(work):
+    """Prevent two preparations archiving or writing each other's streams."""
+    path = work / ".prepare.lock"
+    if path.is_symlink() or (path.exists() and
+                             (path.resolve(strict=True) != path or not path.is_file())):
+        raise ValueError("invalid preparation lock path")
+    # An OS-held lock, unlike a PID or exclusive-create sentinel, is released
+    # even when the owner is interrupted. Never delete the stable lock inode.
+    with path.open("a+b") as stream:
+        try:
+            if os.name == "nt":
+                import msvcrt
+                if not stream.tell():
+                    stream.write(b"\0")
+                    stream.flush()
+                stream.seek(0)
+                msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as error:
+            raise ValueError("another preparation is active in this study") from error
+        yield
+
+
+def start_attempt(work, intent, resume):
+    """Preserve interrupted evidence; only Cargo gets to reuse its normal cache."""
+    if resume:
+        entries = resume_entries(work, intent)
+        incomplete_tree(work)
+        # Older interrupted directories have no intent marker. Their old event
+        # streams are never parsed as build evidence; Cargo alone verifies and
+        # reuses its ordinary target cache under the NEW pinned context.
+        prior = [entries[name] for name in ("preparing.json", "guest-events.jsonl",
+                                           "host-events.jsonl") if name in entries]
+        target = intent["target"]
+        profile = "debug" if intent["mode"] == "smoke" else "release"
+        examples = work / "target" / target / profile / "examples"
+        for candidate in examples.glob("exact-batch.*"):
+            if not candidate.is_file():
+                raise ValueError("invalid interrupted pinned artifact")
+            prior.append(candidate)
+        history = work / "incomplete-history"
+        history.mkdir(exist_ok=True)
+        archive = Path(tempfile.mkdtemp(prefix="attempt-", dir=history))
+        for path in prior:
+            path.rename(archive / path.name)
+        print("Archived incomplete evidence; rerunning both Cargo builds")
+    with (work / "preparing.json").open("x", encoding="utf-8") as stream:
+        json.dump(intent, stream, indent=2)
+        stream.write("\n")
+
+
+def prepare(work, smoke=False, resume=False):
     """Build both images and the exact control ourselves at one native revision."""
-    work = work.resolve()
+    work = study_directory(work)
     context = checkout_context()
     # Do not let an external wrapper/compiler or profile override diverge from
     # the direct rustc invocation used for the exact-SDK Rust control.
     if any(name in os.environ for name in ("RUSTC", "RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER")) or any(
             name.startswith("CARGO_PROFILE_") for name in os.environ):
         raise ValueError("remove custom compiler/wrapper/profile overrides before preparing")
-    work.mkdir(parents=True, exist_ok=False)
+    mode = "smoke" if smoke else "release"
+    intent = {"schema": 1, **context, "mode": mode}
+    if resume:
+        # Reject unrelated/sealed directories before even creating a lock file,
+        # and recheck under the lock before archiving any interrupted logs.
+        resume_entries(work, intent)
+    else:
+        work.mkdir(parents=True, exist_ok=False)
+    with preparation_lock(work):
+        start_attempt(work, intent, resume)
+        build_attempt(work, context, mode, smoke)
+
+
+def build_attempt(work, context, mode, smoke):
     env = dict(os.environ, CARGO_TARGET_DIR=str(work / "target"),
                CARGO_BUILD_JOBS="1", RUSTFLAGS="-Zthreads=1",
                RUSTC="rustc", RUSTC_WRAPPER="", RUSTC_WORKSPACE_WRAPPER="")
@@ -153,7 +274,6 @@ def prepare(work, smoke=False):
         with (work / (feature + "-events.jsonl")).open("xb") as stream:
             subprocess.run([*common, "--features", feature, "--example", example],
                            cwd=ROOT, env=env, stdout=stream, check=True)
-    mode = "smoke" if smoke else "release"
     artifacts = study_artifacts(work, context, mode)
     before = {key: sha256(path) for key, path in artifacts.items() if key != "pinned"}
     pinned_receipt = build_pinned(artifacts["host_events"], artifacts["pinned"], smoke,
@@ -166,7 +286,9 @@ def prepare(work, smoke=False):
             or pinned_receipt["sdk_sha256"] != before["sdk"]
             or pinned_receipt["rustc"] != context["rustc"]):
         raise ValueError("revision, toolchain or Cargo artifacts changed while preparing")
-    (work / "study.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
+    with (work / "study.json").open("x", encoding="utf-8") as stream:
+        json.dump(receipt, stream, indent=2)
+        stream.write("\n")
     print("Prepared trusted local artifacts for", context["revision"], mode)
 
 
@@ -310,13 +432,15 @@ def main():
     build = commands.add_parser("prepare")
     build.add_argument("work", type=Path)
     build.add_argument("--smoke", action="store_true")
+    build.add_argument("--resume", action="store_true",
+                       help="retry only an incomplete preparation using the existing Cargo cache")
     run = commands.add_parser("run")
     run.add_argument("work", type=Path)
     audit = commands.add_parser("analyze")
     audit.add_argument("work", type=Path)
     args = parser.parse_args()
     if args.command == "prepare":
-        prepare(args.work, args.smoke)
+        prepare(args.work, args.smoke, args.resume)
     elif args.command == "run":
         run_study(args.work)
     else:

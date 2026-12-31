@@ -48,6 +48,21 @@ hashes: a mismatched Rust trait-object ABI can be unsafe. These local receipts
 prevent accidental artifact mix-ups; they are not signatures or a sandbox.
 Use only trusted local builds. Start another trial in a new study directory.
 
+If preparation was interrupted (and no study or run was sealed), retry the
+same command with the same canonical work directory, profile and
+`--resume`. This preserves prior partial events and pinned-control files in a
+new `incomplete-history/attempt-*` directory, reruns both locked Cargo builds
+with fresh event streams, and leaves cache validation to Cargo. An existing
+preparation intent must match the current clean revision, compiler, target
+and profile exactly. Older incomplete attempts without an intent marker may
+reuse only their trusted local target cache; old events never count as proof.
+Resume refuses sealed/attempted results, unrelated files and symlinks or
+junctions; a nonblocking OS lock prevents concurrent preparation and
+automatically releases on interruption. For an older attempt made before
+this lock was added, make sure its process actually stopped. Use a new study
+if resume refuses. Never resume another person's directory or a target cache
+you do not trust.
+
 For a low-resource correctness smoke, use a new study directory and pass
 `--smoke` to `prepare`; `run` selects the smoke mode from its receipt.
 The analyzer validates the smoke's 64 CSV rows and refuses to report speedups.
