@@ -69,3 +69,17 @@ required-features = ["host"]
 name = "shapes_probe"
 crate-type = ["cdylib"]
 required-features = ["guest"]
+
+[[example]]
+name = "batch_crossing"
+required-features = ["host"]
+
+[[example]]
+name = "batch_crossing_probe"
+crate-type = ["cdylib"]
+required-features = ["guest"]
+
+[[example]]
+name = "batch_crossing_pinned"
+crate-type = ["dylib"]
+required-features = ["guest"]
