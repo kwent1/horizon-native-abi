@@ -171,3 +171,99 @@ fn packed_batches_are_identical_to_the_published_codec() {
         );
     }
 }
+
+/// A module of `invoke` alone, linked to nothing.
+fn bare(key: usize, invoke: Invoke) -> Module {
+    Module {
+        inner: Arc::new(Instance {
+            key,
+            id: "bare".into(),
+            invoke,
+            linked: OnceLock::new(),
+            stopped: AtomicBool::new(false),
+            clipboard: AtomicBool::new(false),
+            clipboard_refused: AtomicBool::new(false),
+            slots: Mutex::default(),
+            releases: Releases::default(),
+        }),
+        subscribed: &[],
+        listeners: &[],
+    }
+}
+
+#[test]
+fn a_panic_while_the_game_writes_a_call_leaves_later_calls_whole() {
+    unsafe extern "C" fn accept(_: u64, _: Option<Serve>, _: u32, _: Bytes, _: *mut Bytes) -> i32 {
+        0
+    }
+    let module = bare(1 << 21, accept);
+    let write = |args: fn(&mut Writer)| {
+        module.call(
+            CallClass::Hook,
+            Frame::default(),
+            1,
+            None,
+            |w| w.nested(args),
+            |_| Ok(()),
+        )
+    };
+    for _ in 0..=wire::MAX_DEPTH {
+        let written = catch_unwind(AssertUnwindSafe(|| write(|_| panic!("fixture"))));
+        assert!(written.is_err());
+    }
+    assert_eq!(write(|w| w.put(&1u8)), Some(()));
+    assert!(!module.is_stopped());
+}
+
+/// Bytes that are no call's arguments: noise, small numbers, and tags and lengths at their limits.
+fn noise(state: &mut u64) -> Vec<u8> {
+    let mut next = || {
+        *state ^= *state << 13;
+        *state ^= *state >> 7;
+        *state ^= *state << 17;
+        *state
+    };
+    let (len, kind) = (next() as usize % 120, next() % 3);
+    let mut bytes = Vec::new();
+    while bytes.len() < len {
+        let value = (next() >> 9) as u32;
+        match (kind, next() % 4) {
+            (0, _) => bytes.push(value as u8),
+            (1, 0) => bytes.extend(u32::MAX.to_le_bytes()),
+            (1, 1) => bytes.push(value as u8 % 3),
+            _ => bytes.extend((value % 6).to_le_bytes()),
+        }
+    }
+    bytes
+}
+
+#[test]
+fn broken_arguments_are_refused_by_every_call_without_a_panic() {
+    mod_api::__private::initialize().unwrap();
+    let _world = mod_api::__private::PhaseOwner::scope(mod_api::__private::ModPhase::World);
+    let calls = mod_api::native_call_layouts();
+    let mut state = 0x1234_5678_9abc_def1;
+    let mut read = 0;
+    for (id, (name, ..)) in calls.iter().filter(|(.., export)| !export).enumerate() {
+        for _ in 0..60 {
+            let bytes = noise(&mut state);
+            let mut cx = Cx::default();
+            // The call has no game behind it: arguments that can be read end at its absence.
+            cx.frames.push(Frame::default());
+            let cx = std::ptr::addr_of_mut!(cx);
+            let status = contain(|| {
+                // SAFETY: the context outlives both, and its frame lends nothing.
+                unsafe {
+                    let _resources = boundary::resource_scope(cx, true);
+                    boundary::serve(id as u32, cx, &bytes, &mut Writer::new())
+                }
+                .map_err(|error| {
+                    read += u32::from(matches!(error, boundary::ServeError::Missing(_)));
+                    REFUSED
+                })
+            });
+            assert_ne!(status, PANIC, "{name}: {bytes:?}");
+        }
+    }
+    assert!(read > 1000, "only {read} inputs were read to their end");
+}
