@@ -803,7 +803,7 @@ fn check_overwrite_fingerprints(
 
 /// Copies, generates and transforms the patch crates for `projects` into `out`, without
 /// compiling them; `None` when no mod has a mixin, module, bridge or loop.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "each is one separate input of the build")]
 pub(super) fn prepare<'a>(
     rust: &Toolchain,
     game: &Path,

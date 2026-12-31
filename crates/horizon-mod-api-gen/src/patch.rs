@@ -1074,7 +1074,7 @@ pub fn generate(
                     let declared = link.signatures.each_ref().map(declared);
                     chained.push(quote! {
                         #[doc(hidden)]
-                        #[allow(non_camel_case_types)]
+                        #[expect(non_camel_case_types, reason = "it is named after the game's function")]
                         pub trait #link_trait #impl_generics #where_clause {
                             #(#declared;)*
                         }
@@ -1138,7 +1138,7 @@ pub fn generate(
         if whole.contains(target) {
             let core = install
                 .to_string()
-                .replacen("__fnr_install_", "__fnr_last_", 1);
+                .replacen("__fnr_install_", "__FNR_last_", 1);
             patched.push(Patched {
                 target: target.clone(),
                 id,
@@ -1311,17 +1311,17 @@ fn put(
     constructor: &proc_macro2::TokenStream,
     copy: &proc_macro2::TokenStream,
 ) -> proc_macro2::TokenStream {
-    let put = format_ident!("__fnr_put_{}", tag);
-    let last = format_ident!("__fnr_last_{}", tag);
+    let put = format_ident!("__FNR_put_{}", tag);
+    let last = format_ident!("__FNR_last_{}", tag);
     quote! {
-        #[allow(non_snake_case)]
+        #[expect(non_snake_case, reason = "it is named after the game's function")]
         fn #put(first: *mut ()) -> bool {
             // SAFETY: `mod_vocab::line_up` passes the address of a change of this same function,
             // which has the type its constructor takes.
             #constructor(unsafe { ::core::mem::transmute::<*mut (), _>(first) })
         }
         #[doc(hidden)]
-        #[allow(non_snake_case)]
+        #[expect(non_snake_case, reason = "it is named after the game's function")]
         pub fn #last() -> (*mut (), fn(*mut ()) -> bool) {
             (#copy as *mut (), #put)
         }
@@ -1334,7 +1334,7 @@ fn link_parts(
     link: &line_up::Items,
     enter: &proc_macro2::TokenStream,
 ) -> proc_macro2::TokenStream {
-    let put = format_ident!("__fnr_put_{}", tag);
+    let put = format_ident!("__FNR_put_{}", tag);
     let line_up::Items {
         parts,
         cell,
@@ -1342,10 +1342,10 @@ fn link_parts(
         ..
     } = link;
     quote! {
-        #[allow(non_upper_case_globals)]
+        #[expect(non_upper_case_globals, reason = "it is named after the game's function")]
         #cell
         #[doc(hidden)]
-        #[allow(non_snake_case)]
+        #[expect(non_snake_case, reason = "it is named after the game's function")]
         pub fn #parts() -> (
             *mut (),
             &'static ::core::sync::atomic::AtomicPtr<()>,

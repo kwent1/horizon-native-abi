@@ -189,7 +189,7 @@ pub(super) fn items(
         next(#receiver #(#arguments),*)
     };
     Items {
-        parts: format_ident!("__fnr_parts_{}_{}", number, tag),
+        parts: format_ident!("__FNR_parts_{}_{}", number, tag),
         signatures: [own, next],
         bodies: [call, forwarded],
         cell: quote! {
