@@ -1,7 +1,7 @@
 use super::*;
 
 fn read(home: &Path, java_instance: bool) -> Vec<ModRow> {
-    read_reporting(home, java_instance, |_| {}).unwrap()
+    read_reporting(home, java_instance, None, |_| {}).unwrap()
 }
 
 #[test]
@@ -214,7 +214,7 @@ fn installed_mods_reports_names_before_the_last_package_is_read() {
     installed::Installed { entries }.save(home).unwrap();
 
     let mut names = Vec::new();
-    let rows = read_reporting(home, false, |name| {
+    let rows = read_reporting(home, false, None, |name| {
         if names.is_empty() {
             // This package arrives as soon as the first mod is shown.
             std::fs::write(dir.join("mod69.hmod"), b"present").unwrap();
@@ -275,7 +275,7 @@ fn a_failed_read_is_reported_and_retried_after_invalidation() {
     let scratch = TestHome::new();
     let home = &scratch.0;
     std::fs::write(home.join("mod-browser.json"), "{").unwrap();
-    let error = read_reporting(home, true, |_| {}).err().unwrap();
+    let error = read_reporting(home, true, None, |_| {}).err().unwrap();
     assert!(error.contains("mod-browser.json"), "{error}");
 
     let mut mods = InstanceMods {
@@ -303,7 +303,7 @@ fn a_failed_read_is_reported_and_retried_after_invalidation() {
     mods.complete_read(
         home,
         &read_fingerprint,
-        read_reporting(home, true, |_| {}).unwrap(),
+        read_reporting(home, true, None, |_| {}).unwrap(),
     );
     assert!(mods.fresh && mods.failed.is_none());
 }

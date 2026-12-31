@@ -672,8 +672,7 @@ fn drawing(module: &Module) {
     let mut world = World(Mutex::default());
     let context = <RegistrationContext as RegistrationContextNew>::new();
 
-    // Requests, asked where a client is set up.
-    module.client_tick_pre(&mut world, &mut ClientTickPreEvent {});
+    module.client_stopping(&mut world, &mut ClientStoppingEvent {});
     assert_eq!(
         seen(),
         ["(true, false)", "(false, true)", "(Queued, InvalidRequest)"]

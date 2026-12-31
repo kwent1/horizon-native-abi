@@ -54,7 +54,9 @@ fn frame(surface: &mut super::Surface<'_>) -> Result<String, String> {
             .collect::<Vec<_>>();
         supers.push((*owner, parents));
     }
-    let mut fields = String::new();
+    // What a call lends, by the number of its trait.
+    let mut kinds = 0u16;
+    let mut numbers = Vec::new();
     let mut methods = String::new();
     for owner in super::imports() {
         let name = snake(owner);
@@ -94,12 +96,11 @@ fn frame(surface: &mut super::Surface<'_>) -> Result<String, String> {
             writeln!(methods, "pub unsafe fn {name}{suffix}(&self) -> Result<&'static {m}dyn {path}, ServeError> {{ {body} }}", suffix=if mutable {"_mut"} else {""}, m=if mutable {"mut "} else {""}).unwrap();
             continue;
         }
-        writeln!(
-            fields,
-            "{name}: Option<(*mut (dyn {path} + 'static), bool)>,"
-        )
-        .unwrap();
-        writeln!(methods, "pub fn set_{name}(&mut self, v: &(dyn {path} + '_)) {{ self.{name} = Some((unsafe {{ std::mem::transmute(v as *const (dyn {path} + '_)) }}, false)); }} pub fn set_{name}_mut(&mut self, v: &mut (dyn {path} + '_)) {{ self.{name} = Some((unsafe {{ std::mem::transmute(v as *mut (dyn {path} + '_)) }}, true)); }}").unwrap();
+        kinds += 1;
+        // SAFETY of the generated casts: only `set_{name}` stores under this kind, a pointer of
+        // the type `{name}_lent` reads back.
+        writeln!(methods, "pub fn set_{name}(&mut self, v: &(dyn {path} + '_)) {{ self.lend({kinds}, false, unsafe {{ std::mem::transmute(v as *const (dyn {path} + '_)) }}); }} pub fn set_{name}_mut(&mut self, v: &mut (dyn {path} + '_)) {{ self.lend({kinds}, true, unsafe {{ std::mem::transmute(v as *mut (dyn {path} + '_)) }}); }} fn {name}_lent(&self) -> Option<(*mut (dyn {path} + 'static), bool)> {{ self.lent({kinds}).map(|l| (unsafe {{ std::mem::transmute(l.pointer) }}, l.mutable)) }}").unwrap();
+        numbers.push((name.clone(), kinds));
         for mutable in [false, true] {
             let mut choices = Vec::new();
             for sub in super::imports() {
@@ -112,7 +113,7 @@ fn frame(surface: &mut super::Surface<'_>) -> Result<String, String> {
                     owner.rsplit("::").next().unwrap(),
                 ) {
                     choices.push(format!(
-                        "self.{}{filter}.map(|(p, _)| unsafe {{ &{m}*p as &{m}dyn {path} }})",
+                        "self.{}_lent(){filter}.map(|(p, _)| unsafe {{ &{m}*p as &{m}dyn {path} }})",
                         snake(sub),
                         filter = if mutable { ".filter(|(_, m)| *m)" } else { "" },
                         m = if mutable { "mut " } else { "" }
@@ -148,9 +149,9 @@ fn frame(surface: &mut super::Surface<'_>) -> Result<String, String> {
                 let s = if source_mut { "mut " } else { "" };
                 let m = if mutable { "mut " } else { "" };
                 if let Some(option) = partial {
-                    choices.push(format!("self.{source}{filter}.and_then(|(p,_)| unsafe {{ (&{s}*p).{}(){option}.map(|host| host as &{m}dyn {path}) }})", method.name));
+                    choices.push(format!("self.{source}_lent(){filter}.and_then(|(p,_)| unsafe {{ (&{s}*p).{}(){option}.map(|host| host as &{m}dyn {path}) }})", method.name));
                 } else {
-                    choices.push(format!("self.{source}{filter}.map(|(p,_)| unsafe {{ (&{s}*p).{}() as &{m}dyn {path} }})", method.name));
+                    choices.push(format!("self.{source}_lent(){filter}.map(|(p,_)| unsafe {{ (&{s}*p).{}() as &{m}dyn {path} }})", method.name));
                 }
             }
             // Prefer a directly lent service, then the level view, then the full host.
@@ -166,10 +167,11 @@ fn frame(surface: &mut super::Surface<'_>) -> Result<String, String> {
     }
     // The host itself, not a second pointer to it: only one of the two may lend it.
     for (now, was) in super::older_events::older_hosts() {
-        let (name, older, path) = (snake(now), snake(was), trait_path(was));
-        writeln!(methods, "/// A mod of a wire revision before `since` is lent the narrower host it knows.\npub fn {name}_since(&mut self, since: u32) {{ self.newer_host = Some((since, |frame| if let Some((host, mutable)) = frame.{name}.take() {{ frame.{older} = Some((host as *mut (dyn {path} + 'static), mutable)); }})); }}").unwrap();
+        let (name, path) = (snake(now), trait_path(was));
+        let number = |name: String| numbers.iter().find(|(n, _)| *n == name).unwrap().1;
+        let (kind, older) = (number(name.clone()), number(snake(was)));
+        writeln!(methods, "/// A mod of a wire revision before `since` is lent the narrower host it knows.\npub fn {name}_since(&mut self, since: u32) {{ self.newer_host = Some((since, |frame| if let Some((host, mutable)) = frame.{name}_lent() {{ frame.withdraw({kind}); let host = host as *mut (dyn {path} + 'static); frame.lend({older}, mutable, unsafe {{ std::mem::transmute(host) }}); }})); }}").unwrap();
     }
-    fields.push_str("newer_host: Option<(u32, fn(&mut Frame))>,");
     methods.push_str("/// The frame as a mod of wire `revision` is lent it.\npub fn for_revision(mut self, revision: u32) -> Self { if let Some((since, narrow)) = self.newer_host.take() && revision < since { narrow(&mut self); } self }\n");
     writeln!(
         methods,
@@ -177,7 +179,8 @@ fn frame(surface: &mut super::Surface<'_>) -> Result<String, String> {
     )
     .unwrap();
     Ok(format!(
-        "#[derive(Default)] pub struct Frame {{ {fields} }}\n// SAFETY: pointers are used only by unsafe serve during the synchronous call that lent them.\nunsafe impl Send for Frame {{}}\nimpl Frame {{ {methods} }}"
+        "{}\nimpl Frame {{ {methods} }}",
+        include_str!("frame.rs")
     ))
 }
 
@@ -510,6 +513,13 @@ pub unsafe fn resource_scope(cx:*mut Cx,native_root:bool)->HostResources {{
     let scope=if native_root {{unsafe {{mod_api::wire::ResourceScope::native_root(codec)}}}} else {{mod_api::wire::ResourceScope::new(codec)}};
     HostResources {{_scope:scope,_context:context}}
 }}
+/// `resource_scope` for a call the module makes: none where `cx` already serves this thread.
+/// # Safety
+/// As `resource_scope`.
+pub unsafe fn serving_scope(cx:*mut Cx)->Option<HostResources> {{
+    let serving=CURRENT_CX.with(|current|std::ptr::eq(current.get(),cx)) && HOST_CODEC.with(mod_api::wire::is_current);
+    if serving {{None}} else {{Some(unsafe {{resource_scope(cx,false)}})}}
+}}
 /// The list a mod gives back for `held`. One built before the entries grew was sent them without
 /// what it doesn't know: `held` stays, and what the mod added after it is kept.
 fn take_back_list<T: mod_api::wire::Wire>(r: &mut Reader<'_>, held: &[T]) -> Result<Vec<T>, WireError> {{
@@ -536,6 +546,15 @@ pub(super) fn generate(
     let mut code = String::from(
         "// @generated by horizon-mod-api-gen; do not edit.\nuse mod_api::wire::{Reader, Writer, WireError, Slots};\n#[derive(Debug)] pub enum ServeError { Decode(WireError), Missing(&'static str), Stale, WrongThread, Phase { operation: &'static str, phase: mod_api::__private::ModPhase }, Unsupported(u32) } impl From<WireError> for ServeError { fn from(e: WireError) -> Self { Self::Decode(e) } } impl std::fmt::Display for ServeError { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, \"{self:?}\") } } impl std::error::Error for ServeError {} fn missing(s: &'static str) -> ServeError { ServeError::Missing(s) }\n#[derive(Default)] pub struct Cx { pub frames: Vec<Frame>, pub held: Slots<Box<dyn std::any::Any + Send>>, pub module: *const crate::WasmMod, pub refused: std::collections::HashMap<String,std::collections::HashSet<String>>, static_strings: std::collections::HashMap<&'static str,u32> } impl Cx { pub fn frame(&self) -> Result<&Frame, ServeError> { self.frames.last().ok_or(ServeError::Missing(\"frame\")) } }\n",
     );
+    if native {
+        // The caller keeps the frame for the whole call, so the context only points to it.
+        code = code
+            .replace("frames: Vec<Frame>", "frames: Vec<*const Frame>")
+            .replace(
+                "self.frames.last().ok_or(",
+                "self.frames.last().map(|frame| unsafe { &**frame }).ok_or(",
+            );
+    }
     code.push_str("use crate::{NoAnswer, call_refused};\n");
     code.push_str(&frame(surface)?);
     code.push_str(include_str!("owner_thread.rs"));
@@ -826,7 +845,7 @@ impl Cx {
             }
             writeln!(
                 body,
-                "let {mutable}p{i}: {} = input.take()?;",
+                "let {mutable}p{i}: {} = {take}?;",
                 if resource(ty) {
                     rust_ty(types, ty, false)
                 } else {
@@ -836,6 +855,12 @@ impl Cx {
                     "mut "
                 } else {
                     ""
+                },
+                // The published codec collects an array's items in a `Vec` first.
+                take = match ty {
+                    Ty::Array(item, _) if native && matches!(**item, Ty::Prim(_)) =>
+                        "super::host::take_array(input)",
+                    _ => "input.take()",
                 }
             )
             .unwrap();

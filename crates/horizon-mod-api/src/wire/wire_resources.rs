@@ -78,6 +78,7 @@ pub fn borrow_token() -> Result<ScopeToken, ScopeError> {
         })
         .unwrap_or(Err(ScopeError::Stale))
 }
+#[derive(Default)]
 struct Scope {
     live: bool,
     codec: Option<Rc<dyn ResourceCodec>>,
@@ -91,6 +92,29 @@ struct Scopes {
     slots: Vec<Scope>,
     current: Option<usize>,
     free: Option<usize>,
+}
+impl Scopes {
+    /// A live slot of a generation no token has named.
+    fn open(&mut self) -> usize {
+        while let Some(slot) = self.free {
+            self.free = self.slots[slot].next;
+            if self.slots[slot].generation < u64::MAX {
+                let generation = self.slots[slot].generation + 1;
+                self.slots[slot] = Scope {
+                    live: true,
+                    generation,
+                    ..Scope::default()
+                };
+                return slot;
+            }
+        }
+        self.slots.push(Scope {
+            live: true,
+            generation: 1,
+            ..Scope::default()
+        });
+        self.slots.len() - 1
+    }
 }
 thread_local! { static ACTIVE: RefCell<Scopes> = RefCell::new(Scopes::default()); }
 // exhaustive: wasm boundary plumbing that generated code builds field by field
@@ -107,42 +131,10 @@ impl ScopeLease {
             .expect("platform resource backend must initialize before scope construction");
         let token = ACTIVE.with(|active| {
             let mut scopes = active.borrow_mut();
-            while let Some(slot) = scopes.free {
-                if scopes.slots[slot].generation < u64::MAX {
-                    break;
-                }
-                scopes.free = scopes.slots[slot].next;
-            }
-            let slot = match scopes.free {
-                Some(slot) => {
-                    scopes.free = scopes.slots[slot].next;
-                    slot
-                }
-                None => {
-                    let slot = scopes.slots.len();
-                    scopes.slots.push(Scope {
-                        live: false,
-                        codec: None,
-                        generation: 0,
-                        native_root: false,
-                        previous: None,
-                        next: None,
-                    });
-                    slot
-                }
-            };
-            let generation = scopes.slots[slot].generation + 1;
-            scopes.slots[slot] = Scope {
-                live: true,
-                codec: None,
-                generation,
-                native_root: false,
-                previous: None,
-                next: None,
-            };
+            let slot = scopes.open();
             ScopeToken {
                 slot,
-                generation,
+                generation: scopes.slots[slot].generation,
                 thread: std::thread::current().id(),
             }
         });
@@ -184,23 +176,20 @@ pub struct ResourceScope {
 }
 impl ResourceScope {
     pub fn new(codec: Rc<dyn ResourceCodec>) -> Self {
-        let lease = ScopeLease::new();
-        let token = lease.token();
-        // The linked scope now owns this same arena slot.
-        std::mem::forget(lease);
+        Self::linked(codec, false)
+    }
+    fn linked(codec: Rc<dyn ResourceCodec>, native_root: bool) -> Self {
+        ensure_installed()
+            .expect("platform resource backend must initialize before scope construction");
         let (slot, generation) = ACTIVE.with(|active| {
             let mut scopes = active.borrow_mut();
-            let slot = token.slot;
+            let slot = scopes.open();
             let previous = scopes.current;
-            let generation = token.generation;
-            scopes.slots[slot] = Scope {
-                live: true,
-                codec: Some(codec),
-                generation,
-                native_root: false,
-                previous,
-                next: None,
-            };
+            let scope = &mut scopes.slots[slot];
+            scope.codec = Some(codec);
+            scope.native_root = native_root;
+            scope.previous = previous;
+            let generation = scope.generation;
             if let Some(previous) = previous {
                 scopes.slots[previous].next = Some(slot);
             }
@@ -236,9 +225,7 @@ impl ResourceScope {
         reason = "The caller owns the native resource frame lifetime."
     )]
     pub unsafe fn native_root(codec: Rc<dyn ResourceCodec>) -> Self {
-        let scope = Self::new(codec);
-        ACTIVE.with(|active| active.borrow_mut().slots[scope.slot].native_root = true);
-        scope
+        Self::linked(codec, true)
     }
 }
 impl Drop for ResourceScope {
@@ -265,6 +252,18 @@ impl Drop for ResourceScope {
         });
         drop(codec);
     }
+}
+// hidden: wasm boundary plumbing used by generated code, not a mod's API
+/// Whether `codec` already serves this thread, so that a scope of the same one adds nothing.
+#[doc(hidden)]
+pub fn is_current(codec: &Rc<dyn ResourceCodec>) -> bool {
+    ACTIVE.with(|active| {
+        let scopes = active.borrow();
+        let current = scopes
+            .current
+            .and_then(|at| scopes.slots[at].codec.as_ref());
+        current.is_some_and(|current| Rc::ptr_eq(current, codec))
+    })
 }
 fn current() -> Result<Rc<dyn ResourceCodec>, WireError> {
     ACTIVE

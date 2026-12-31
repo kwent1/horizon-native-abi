@@ -19,28 +19,21 @@ impl Drop for Outer {
     }
 }
 
-fn exchange(id: u32, input: &[u8], out: &mut Vec<u8>) {
-    with_reply(id, input, |bytes| out.extend_from_slice(bytes));
-}
-
-fn scalar(id: u32, out: &mut [u8]) -> usize {
-    with_reply(id, &[], |bytes| {
-        out[..bytes.len()].copy_from_slice(bytes);
-        bytes.len()
-    })
-}
-
-fn with_reply<T>(id: u32, input: &[u8], read: impl FnOnce(&[u8]) -> T) -> T {
-    let (token, serve) = ACTIVE
-        .get()
-        .expect("the game can be called only inside one of the mod's hooks");
+/// Calls the game and reads its answer where the game wrote it.
+fn call(id: u32, input: &[u8], read: &mut dyn FnMut(&[u8])) {
+    let active = ACTIVE.get();
+    let (token, serve) = active.expect("the game can be called only inside one of the mod's hooks");
     let args = Bytes::new(input).expect("native input too large");
     let mut result = Bytes::default();
     // SAFETY: the active host lends its entry and response until the next import.
     let status = unsafe { serve(token, id, args, &mut result) };
     assert_eq!(status, 0, "native host refused import {id}");
-    // SAFETY: copy immediately, without calling the host again.
-    read(unsafe { result.read() }.expect("invalid native result"))
+    // The next call overwrites the answer. Until it is read there is no game to call: one more
+    // call panics, and a game object dropped meanwhile waits for the next hook.
+    let _reading = Outer(active);
+    ACTIVE.set(None);
+    // SAFETY: the host keeps the answer until its next import, which `ACTIVE` now rules out.
+    read(unsafe { result.read() }.expect("invalid native result"));
 }
 
 unsafe extern "C" fn invoke(
@@ -55,11 +48,9 @@ unsafe extern "C" fn invoke(
             return Err(BAD_CALL);
         }
         let _outer = Outer(ACTIVE.replace(Some((token, serve.ok_or(BAD_CALL)?))));
-        // SAFETY: input is lent for this call. The SDK slot is guest owned and disjoint.
+        // SAFETY: input is lent for this call, also while the module calls the game.
         let bytes = unsafe { input.read()? };
-        let dst = sdk::input(bytes.len());
-        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), dst, bytes.len()) };
-        let (data, len) = sdk::run(id);
+        let (data, len) = sdk::run_on(id, bytes);
         if len == wire::REFUSED || len as usize > MAX_BYTES {
             return Err(REFUSED);
         }
@@ -84,9 +75,7 @@ pub unsafe fn entry(
         if out.is_null() || capacity < size_of::<Descriptor>() as u32 {
             return Err(BAD_CALL);
         }
-        sdk::install_native(Box::leak(hooks()), exchange, scalar, || {
-            ACTIVE.get().is_some()
-        });
+        sdk::install_native(Box::leak(hooks()), call, || ACTIVE.get().is_some());
         // SAFETY: the loader supplies descriptor storage of the checked size.
         unsafe { out.write_unaligned(Descriptor::new(manifest, Some(invoke))) };
         Ok(())

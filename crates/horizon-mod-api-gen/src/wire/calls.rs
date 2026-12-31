@@ -605,16 +605,15 @@ fn uncached_import_body(
     } else {
         prefix.to_string()
     };
-    let fast = if !name.is_empty()
-        && prefix.is_empty()
-        && m.params.is_empty()
-        && matches!(m.ret, Ty::Prim(_) | Ty::Wide(_))
-    {
-        format!(
-            "#[cfg(all(feature=\"native-guest\",not(target_arch=\"wasm32\")))] if let Some(v) = {guest}::native_scalar({id}u32) {{ return v; }}"
-        )
-    } else {
-        String::new()
+    let sizes = m.params.iter().map(|(_, ty)| fixed_size(ty));
+    let fixed = (sizes.sum::<Option<usize>>()).filter(|_| prefix.is_empty());
+    let read = |method: &str| match fixed {
+        Some(size) => {
+            let args = (0..m.params.len()).map(|i| format!("p{i}"));
+            let args = args.collect::<Vec<_>>().join(", ");
+            format!("host_fixed!({name:?}, {id}u32, {size}, [{args}], {method})")
+        }
+        None => format!("host_read!({name:?}, {id}u32, w, {method})"),
     };
     let take = if let Some(vi) = visitor_param {
         let Ty::Result(_, err) = &m.ret else {
@@ -622,7 +621,8 @@ fn uncached_import_body(
         };
         let err_ty = held_in(types, err, true).unwrap();
         format!(
-            "let answer: Result<Vec<(String, String)>, {err_ty}> = r.take().expect(\"the host answered with a value of the wrong type\"); answer.map(|pairs| {{ for (k, v) in &pairs {{ p{vi}(k, v); }} }})"
+            "let answer: Result<Vec<(String, String)>, {err_ty}> = {}.expect(\"the host answered with a value of the wrong type\"); answer.map(|pairs| {{ for (k, v) in &pairs {{ p{vi}(k, v); }} }})",
+            read("take")
         )
     } else if !back.is_empty() {
         let shape = back
@@ -636,22 +636,42 @@ fn uncached_import_body(
             .map(|(n, (i, _))| format!("*p{i}=back.{n};"))
             .collect::<String>();
         format!(
-            "let (answer,back):({owned},({shape},))=r.{take_method}().expect(\"the host answered with a value of the wrong type\"); let answer={lent}; {apply} answer"
+            "let (answer,back):({owned},({shape},))={}.expect(\"the host answered with a value of the wrong type\"); let answer={lent}; {apply} answer",
+            read(take_method)
         )
     } else if static_string {
-        "let (answer,()):(&'static str,())=r.take_static().expect(\"the host answered with an invalid static string\"); answer".to_string()
+        format!(
+            "let (answer,()):(&'static str,())={}.expect(\"the host answered with an invalid static string\"); answer",
+            read("take_static")
+        )
     } else if counted_ids(&m.ret) {
-        "#[cfg(all(feature=\"native-guest\",not(target_arch=\"wasm32\")))] { r.take_ids().expect(\"invalid ID batch\") } #[cfg(any(not(feature=\"native-guest\"),target_arch=\"wasm32\"))] { r.take().expect(\"invalid ID batch\") }".to_string()
+        format!("{}.expect(\"invalid ID batch\")", read("take_ids"))
     } else if m.ret == Ty::Unit {
-        String::new()
+        format!("{};", read("ignore"))
     } else {
         format!(
-            "let answer: {owned} = r.take().expect(\"the host answered with a value of the wrong type\"); {lent}"
+            "let answer: {owned} = {}.expect(\"the host answered with a value of the wrong type\"); {lent}",
+            read("take")
         )
     };
-    format!(
-        "{sig} {{ {fast} let mut w = {guest}::begin(); {prefix} {put} let r = host_import!({name:?}, {id}u32, w); {take} }}"
-    )
+    if fixed.is_some() {
+        return format!("{sig} {{ {take} }}");
+    }
+    format!("{sig} {{ let mut w = {guest}::begin(); {prefix} {put} {take} }}")
+}
+
+/// The length of `ty`'s published bytes, where every value of it has the same and none is refused:
+/// a number, or an array of them.
+fn fixed_size(ty: &Ty) -> Option<usize> {
+    match ty {
+        Ty::Prim("bool" | "u8" | "i8") => Some(1),
+        Ty::Prim("u16" | "i16") => Some(2),
+        Ty::Prim("u32" | "i32" | "f32") => Some(4),
+        Ty::Prim("u64" | "i64" | "f64" | "usize") => Some(8),
+        Ty::Wide(_) => Some(16),
+        Ty::Array(item, count) => Some(fixed_size(item)? * count),
+        _ => None,
+    }
 }
 
 /// A length and fixed ID array use the normal optional tuple bytes, without a Vec.

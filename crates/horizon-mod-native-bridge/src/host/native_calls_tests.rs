@@ -4,6 +4,7 @@ use super::*;
 use mod_api::__private::{ModPhase, PhaseOwner, built, game::RegistrationContextNew};
 use mod_api::prelude::{
     ClientInputClientHost, ConfigHost, ModEnchantmentsServerHost, NetworkClientHost,
+    PlayersClientHost,
 };
 use mod_api::*;
 use std::borrow::Cow;
@@ -141,7 +142,7 @@ impl Hooks for Probe {
         r.register_biome_mapper_type("mirage", late_calls::MirageType);
         held_calls::register(r);
     }
-    fn client_tick_pre(&self, host: &mut dyn ClientHost, _: &mut ClientTickPreEvent) {
+    fn client_stopping(&self, host: &mut dyn ClientHost, _: &mut ClientStoppingEvent) {
         held_calls::ask_client(host);
     }
     fn controller_look(
@@ -223,7 +224,7 @@ impl Hooks for Probe {
     fn validate_tickets(&self, _: &mut dyn ServerHost, event: &mut ValidateTicketsEvent<'_>) {
         saw((event.controller.slot(), event.controller.id()));
     }
-    fn client_tick_post(&self, host: &mut dyn ClientHost, _: &mut ClientTickPostEvent) {
+    fn client_tick_pre(&self, host: &mut dyn ClientHost, _: &mut ClientTickPreEvent) {
         late_calls::tick(host);
     }
     fn client_setup(&self, host: &mut dyn ClientHost, _: &mut ClientSetupEvent) {
@@ -232,6 +233,10 @@ impl Hooks for Probe {
         // On a thread of the mod's own a call panics there, and the drop waits for the game.
         let used = thread::spawn(move || socket.local_addr()).join();
         saw(used.is_err());
+    }
+    fn client_tick_post(&self, host: &mut dyn ClientHost, _: &mut ClientTickPostEvent) {
+        saw(host.send_use_item_on([i32::MIN, -1, 70], 5, true));
+        saw(host.send_use_item_on([0; 3], 0, false));
     }
     fn build_stars(&self, event: &mut BuildStarsEvent<'_, '_>) {
         let more = [event.mesh.vertices(), event.mesh.vertices()].concat();
@@ -328,7 +333,10 @@ impl ConfigHost for World {
     }
 }
 impl ClientHost for World {}
-mod_api::impl_client_host_areas!(World, except(client_input, network, screens, world_request));
+mod_api::impl_client_host_areas!(
+    World,
+    except(client_input, network, players, screens, world_request)
+);
 impl ClientInputClientHost for World {
     fn clipboard_text(&self) -> Option<String> {
         self.0.lock().unwrap().clone()
@@ -336,6 +344,12 @@ impl ClientInputClientHost for World {
     fn set_clipboard_text(&self, text: &str) -> bool {
         *self.0.lock().unwrap() = Some(text.into());
         true
+    }
+}
+impl PlayersClientHost for World {
+    fn send_use_item_on(&mut self, pos: [i32; 3], face: u8, offhand: bool) -> bool {
+        saw((pos, face, offhand));
+        offhand
     }
 }
 impl NetworkClientHost for World {
@@ -723,6 +737,18 @@ fn a_native_module_has_the_calls_webassembly_does_not() {
         mesh: &mut StarMeshEdit::new(&mut stars),
     });
     assert_eq!(seen(), [r#""closed""#]);
+
+    // Numbers and arrays of them, which a module writes without the codec.
+    module.client_tick_post(&mut World(Mutex::default()), &mut ClientTickPostEvent {});
+    assert_eq!(
+        seen(),
+        [
+            "([-2147483648, -1, 70], 5, true)",
+            "true",
+            "([0, 0, 0], 0, false)",
+            "false"
+        ]
+    );
 
     registered_handlers(&module);
     late_calls::run(&module);

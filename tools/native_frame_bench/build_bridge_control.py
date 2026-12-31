@@ -13,7 +13,7 @@ def build(events: Path, output: Path) -> None:
     api, = [name for row in artifacts if row["target"]["name"] == "mod_api"
             for name in row["filenames"] if name.endswith(".rlib")]
     dirs = sorted({str(Path(name).parent) for row in artifacts
-                   for name in row["filenames"] if name.endswith((".rlib", ".dll"))})
+                   for name in row["filenames"] if name.endswith((".rlib", ".dll", ".so", ".dylib"))})
     src = Path(__file__).resolve().parents[2] / "crates/horizon-mod-native-bridge/examples/pinned_probe.rs"
     output.parent.mkdir(exist_ok=True, parents=True)
     args = ["--edition=2024", "--crate-type=dylib", "-Copt-level=3", "-Clto=thin",

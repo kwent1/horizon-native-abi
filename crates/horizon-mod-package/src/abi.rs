@@ -26,6 +26,34 @@ pub const FOLDER: &str = "abi";
 pub const RECORD_VERSION: u32 = 1;
 /// The native bridge revision a manifest's `[abi]` table names.
 pub const BRIDGE: u32 = 1;
+/// The platform of this program's libraries, once it said it opens these packages.
+static OPENS: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+
+/// Says that this program opens these packages, with the libraries for `target`. A game built
+/// without the loader never calls it.
+pub fn opens(target: &'static str) {
+    let _ = OPENS.set(target);
+}
+
+/// The `content.native_abi` of `--launch-api`'s reply: what a launcher checks a package against.
+/// `None` in a program that opens none.
+pub fn support() -> Option<Support> {
+    OPENS.get().map(|target| Support {
+        bridge: vec![BRIDGE],
+        target: (*target).to_owned(),
+    })
+}
+
+/// Which packages a game opens, as it says itself.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct Support {
+    /// The native bridge revisions.
+    pub bridge: Vec<u32>,
+    /// The platform whose library it loads. Not always the computer's: Windows on ARM and Apple
+    /// Silicon also run games for x86-64.
+    pub target: String,
+}
+
 /// The most one library may weigh, unpacked.
 pub const MAX_LIBRARY: u64 = 256 << 20;
 const MAX_RECORD: u64 = 64 << 10;

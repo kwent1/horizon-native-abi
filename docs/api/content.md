@@ -22,6 +22,7 @@ Offer a version only when this build loads it:
 | --- | --- | --- |
 | Content mod (`.hmod`) | its manifest `api` is listed | `mod.api` |
 | Native mod (`.hmod`) | it is built against the SDK for the selected game build | `native_mod.exact_build`, `native_mod.rebuild` |
+| Ready-made native mod (`.hmod` with `[abi]`) | its `bridge` is listed and it has a library for `target`; a build without `native_abi` opens none ([native-abi-package.md](../native-abi-package.md)) | `native_abi.bridge`, `native_abi.target` |
 | Horizon shader pack (`.hshader`) | its manifest's `schema` and `api` are listed | `shader.schema`, `shader.api` |
 | Resource pack | always; outside `format` it is marked too old or too new, as vanilla marks it | `resourcepack.format` |
 | Data pack | the same | `datapack.format` |
@@ -50,6 +51,8 @@ starts and writes them when the player changes a setting.
   stays unchanged; mixins can patch targeted functions in a separate library. A launcher needs to implement the
   [native build workflow](../modding/src/how-to/native-mods/04-what-the-launcher-does.md) to offer them. The
   existing `native_mod.rebuild` field describes the need to build mods, not to rebuild Horizon itself.
+- **Ready-made native mods** aren't read from a folder. A launcher gives the game the absolute paths of the packages in
+  `HORIZON_EXPERIMENTAL_NATIVE_C`, separated as in `PATH`, and only of those the player allowed.
 - **A modpack** isn't copied into the game folder. A launcher reads its `horizon-modpack.toml`, installs each mod
   it lists from the index with the checks below, writes `mod.<id>:true` for those with `on` (the default), and
   copies `overrides/` into the game folder. `overrides/` may hold only what [registry-index.md](../modding/src/reference/registry-index.md#hpack)
