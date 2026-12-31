@@ -35,6 +35,7 @@ pub mod modpack;
 #[cfg(feature = "runtime-process")]
 pub mod output;
 pub mod packages;
+pub mod prebuilt;
 pub mod runtime;
 #[cfg(feature = "runtime-process")]
 pub mod runtime_leases;
