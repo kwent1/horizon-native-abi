@@ -415,9 +415,9 @@ pub fn half(of: u32) -> u32 { of / 2 }
     fs::copy(line_up, root.join("line_up.rs")).unwrap();
     let link = |target: &str, id: &str, result: bool, priority: i32, parts: &str| {
         format!(
-            "assert!(line_up::link(line_up::Link {{ target: {target:?}, result: {result}, \
-             place: line_up::Place {{ mod_id: {id:?}, row: \"row\", priority: {priority}, before: &[] }}, \
-             parts: {parts} }}));\n"
+            "assert!(line_up::link({target:?}, {result}, \
+             line_up::Place {{ mod_id: {id:?}, row: \"row\", priority: {priority}, before: &[] }}, \
+             {parts}));\n"
         )
     };
     let links = [

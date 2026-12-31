@@ -40,7 +40,7 @@ pub struct Linked {
     pub target: String,
     /// The link's id for horizon-mixins, in the patch crate.
     pub id: String,
-    /// The expression that builds its `mod_vocab::line_up::Link::parts`.
+    /// The expression that builds its `mod_vocab::line_up::Parts`.
     pub parts: String,
 }
 

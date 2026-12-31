@@ -63,7 +63,7 @@ impl Link {
         } = self;
         let target = api_gen::functions::key(target);
         format!(
-            "{LINE_UP}::link({LINE_UP}::Link {{ target: {target:?}, result: {result}, place: {LINE_UP}::Place {{ mod_id: {mod_id:?}, row: {row:?}, priority: {priority}, before: &{before:?} }}, parts: {parts} }})"
+            "{LINE_UP}::link({target:?}, {result}, {LINE_UP}::Place {{ mod_id: {mod_id:?}, row: {row:?}, priority: {priority}, before: &{before:?} }}, {parts})"
         )
     }
 }
@@ -803,7 +803,10 @@ fn check_overwrite_fingerprints(
 
 /// Copies, generates and transforms the patch crates for `projects` into `out`, without
 /// compiling them; `None` when no mod has a mixin, module, bridge or loop.
-#[expect(clippy::too_many_arguments, reason = "each is one separate input of the build")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each is one separate input of the build"
+)]
 pub(super) fn prepare<'a>(
     rust: &Toolchain,
     game: &Path,

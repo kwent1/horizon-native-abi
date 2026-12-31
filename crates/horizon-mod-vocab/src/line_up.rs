@@ -9,10 +9,13 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicPtr, Ordering};
 
 /// Puts a function's address where the game calls it; false when one is there already.
+// no wire: an address in this process, passed between generated code and the host.
 pub type Install = fn(*mut ()) -> bool;
 
 /// One mixin's place in a line.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+// exhaustive: the launcher writes every field, for the game build it compiles against.
+// no wire: generated code hands it to the host in the same process.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Place<'a> {
     pub mod_id: &'a str,
     /// The mixin's `id`.
@@ -66,17 +69,10 @@ pub fn order(places: &[Place<'_>]) -> Vec<usize> {
     out
 }
 
-/// A `HEAD` or `RETURN` mixin's copy of the function: it runs the helper and calls the next one.
-pub struct Link {
-    /// The function, as the mixin's row names it.
-    pub target: &'static str,
-    /// Whether the mixin changes the result (`RETURN`), and so runs around every `HEAD`.
-    pub result: bool,
-    pub place: Place<'static>,
-    /// The copy's address, where it finds the next one's (null: the game's own body), and how the
-    /// first of the line gets into the game.
-    pub parts: (*mut (), &'static AtomicPtr<()>, Install),
-}
+/// A link's three parts: the address of its copy of the function, where that finds the next one's
+/// (null: the game's own body), and how the first of the line gets into the game.
+// no wire: addresses in this process, passed between generated code and the host.
+pub type Parts = (*mut (), &'static AtomicPtr<()>, Install);
 
 struct Waiting {
     target: &'static str,
@@ -95,14 +91,20 @@ fn waiting() -> std::sync::MutexGuard<'static, Vec<Waiting>> {
     WAITING.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Adds a link to its function's line. Always true: links never exclude each other.
-pub fn link(link: Link) -> bool {
-    let (enter, next, install) = link.parts;
+/// Adds a `HEAD` or `RETURN` mixin's copy of `target`, which runs the helper and calls the next
+/// one, to the function's line. One that changes the `result` (`RETURN`) runs around every `HEAD`.
+/// Always true: links never exclude each other.
+pub fn link(
+    target: &'static str,
+    result: bool,
+    place: Place<'static>,
+    (enter, next, install): Parts,
+) -> bool {
     waiting().push(Waiting {
-        target: link.target,
+        target,
         mods: &[],
-        result: link.result,
-        place: link.place,
+        result,
+        place,
         enter: AtomicPtr::new(enter),
         next: Some(next),
         install,
@@ -125,12 +127,7 @@ pub fn last(
         target,
         mods,
         result: false,
-        place: Place {
-            mod_id: "",
-            row: "",
-            priority: 0,
-            before: &[],
-        },
+        place: Place::default(),
         enter: AtomicPtr::new(enter),
         next: None,
         install,
@@ -251,12 +248,12 @@ mod tests {
         let cell = || &*Box::leak(Box::new(AtomicPtr::new(std::ptr::null_mut())));
         let add = |id, priority, result, enter| {
             let next = cell();
-            assert!(link(Link {
-                target: "game::f",
+            assert!(link(
+                "game::f",
                 result,
-                place: place(id, priority, &[]),
-                parts: (at(enter), next, put),
-            }));
+                place(id, priority, &[]),
+                (at(enter), next, put)
+            ));
             next
         };
         assert!(last("game::f", &["core"], (at(9), put)));

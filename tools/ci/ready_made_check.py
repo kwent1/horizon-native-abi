@@ -63,7 +63,6 @@ class Computer:
         self.game_home = homes["HORIZON_HOME"]
         self.environment = lab.game_env(
             **{key: str(value) for key, value in homes.items()}, HORIZON_LAUNCHER_HOME=str(self.home),
-            HORIZON_LAUNCHER_NO_SELF_UPDATE="1", HORIZON_NO_AUDIO="1",
             HORIZON_LAUNCHER_DEVELOPER_SDK=str(Path(sdk).resolve()))
         if not rust:
             # Nothing to download from, and no compiler to find.
