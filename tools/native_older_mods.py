@@ -30,6 +30,8 @@ VOCAB = "crates/horizon-mod-vocab/src/"
 KEPT = [
     # The first with a generated native bridge. Its core hash holds the prepared layouts.
     "edc3980e080e43b6ba0738ff600024287ce7833a",
+    # The first with the whole mod API, and the last before the prepared layouts left the core.
+    "91dabf819e3b51868a61d7396e105ffc4a97fcc0",
 ]
 
 # What the next game changed: a file, what is there now and what replaces it. The probe reads
