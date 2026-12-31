@@ -1,0 +1,143 @@
+name: native ABI beside other mods
+# Shows that the ready-made native mods of the ABI leave every other kind of mod as it was: WebAssembly, built in, and
+# compiled on the player's computer for one exact game build. GitHub's free runners; no secret, read-only token, no
+# Minecraft files, publishes nothing. The build of the game takes about an hour, so it runs only for what it checks.
+on:
+  push:
+    branches: [main, claude/project-thread-q3lsai]
+    paths: &paths
+      - .github/workflows/abi-other-mods.yml
+      - crates/cargo-horizon-mod/**
+      - crates/horizon-mod-*/**
+      - tools/native_abi_package.py
+      - tools/native_abi_routes.py
+      - tools/native_dylib_probe*
+      - tools/prebuilt_game.py
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: abi-other-mods-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_NET_RETRY: "5"
+  HORIZON_TELEMETRY_URL: "off"
+  # The snapshot of horizon-rust/horizon this repository began with, before the ABI.
+  BEFORE_ABI: 202df2e3a77b51d2a4ed6101929deb29993e5cbf
+jobs:
+  webassembly:
+    name: WebAssembly (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Install Rust, and the pinned one WebAssembly mods are compiled with
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          rustup toolchain install "$(cat tools/ci/rust-version)" --profile minimal --no-self-update \
+            --target wasm32-unknown-unknown --component rust-src --component rustfmt
+          printf '[profile.dev.package.horizon-mod-api-gen]\nopt-level = 0\n' >> "${CARGO_HOME:-$HOME/.cargo}/config.toml"
+      - name: Every kind of mod in one dispatch list
+        run: python tools/native_abi_package.py --wasm
+      # The game with mods compiled on the player's computer is a GNU build, and the ready-made mods are MSVC ones:
+      # calls and callbacks both ways, and a panic on one side, have to work between them.
+      - name: The same in a game of the other Windows toolchain
+        if: runner.os == 'Windows'
+        run: |
+          rustup target add x86_64-pc-windows-gnu
+          python tools/native_abi_package.py --wasm --game-target x86_64-pc-windows-gnu
+      - name: The WebAssembly runtime's own tests
+        run: cargo test --locked -p horizon-mod-wasm -p horizon-mod-package -p cargo-horizon-mod
+      - name: A WebAssembly mod and one linked with the game call each other
+        run: bash tools/ci/extension_pair.sh
+      - name: A WebAssembly mod compiled before the ABI
+        run: bash tools/ci/wasm_before_abi.sh "$BEFORE_ABI"
+  api:
+    name: mod API as before the ABI
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - run: rustup toolchain install stable --profile minimal --no-self-update && rustup default stable
+      - run: python tools/ci/mod_api_before_abi.py "$BEFORE_ABI"
+  exact-build:
+    name: compiled for one game build (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, target: x86_64-unknown-linux-gnu }
+          - { os: windows-2025, target: x86_64-pc-windows-gnu }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libasound2-dev libudev-dev cmake \
+            libxcursor-dev libxi-dev libxrandr-dev libxss-dev libxtst-dev
+      - name: Install Rust, and the pinned one these mods are compiled with
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          pin=$(cat tools/ci/rust-version)
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup toolchain install "$pin" --profile minimal --no-self-update \
+            --target wasm32-unknown-unknown --component rust-src --component rustfmt
+          rustup toolchain install "$pin-$TARGET" --profile minimal --no-self-update --component clippy --force-non-host
+          echo "GAME_RUST=$pin-$TARGET" >> "$GITHUB_ENV"
+      # As their authors would, with another compiler than the game's.
+      - name: Make the ready-made and the WebAssembly mod
+        run: |
+          rustup default stable
+          python tools/native_abi_package.py --release --keep "$RUNNER_TEMP/mods"
+          rm -rf target
+      # The game as the launcher downloads it to compile such mods against, with the ABI switched on.
+      - name: Build the game's library
+        run: |
+          rustup default "$GAME_RUST"
+          HORIZON_SDK_EXTRA_FEATURES=generated-native python tools/prebuilt_game.py build prebuilt
+      - name: Compile two mods against it and start the game with them
+        run: |
+          python tools/prebuilt_game.py smoke prebuilt
+          python tools/prebuilt_game.py start prebuilt
+      - name: Start it with every kind of mod
+        run: python tools/native_abi_routes.py prebuilt "$RUNNER_TEMP/mods"
+      - name: Such mods share the game's memory, state and allocator
+        run: python tools/native_dylib_probe.py --sdk prebuilt --output target/native-dylib-probe
+      - name: Windows export capacity
+        run: python tools/prebuilt_game.py exports prebuilt
