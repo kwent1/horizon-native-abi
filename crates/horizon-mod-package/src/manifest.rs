@@ -1113,6 +1113,11 @@ impl Package {
         if zip.index_for_name(crate::abi::RECORD).is_some() {
             return Err(ABI_REFUSED.into());
         }
+        // The ZIP index keeps only one entry for identical names; the case-folded path check
+        // below cannot see the ones it replaced. Refuse an ambiguous central directory first.
+        if zip.has_duplicate_names() {
+            return Err("duplicate package path in ZIP archive".into());
+        }
         let mut icon = None;
         let mut has_cargo = false;
         let mut has_source = false;
