@@ -1,6 +1,6 @@
 name: native ABI beside other mods
 # Shows that the ready-made native mods of the ABI leave every other kind of mod as it was: WebAssembly, built in, and
-# compiled on the player's computer for one exact game build. GitHub's free runners; no secret, read-only token, no
+# compiled on the player's computer for one exact game build, with mixins and game internals too. GitHub's free runners; no secret, read-only token, no
 # Minecraft files, publishes nothing. The build of the game takes about an hour, so it runs only for what it checks.
 on:
   push:
