@@ -132,6 +132,16 @@ impl Lines {
             lines.with.clear();
             return Ok(lines);
         }
+        // Mods compiled here together share one body, but a `RETURN` can't always be put in it.
+        let returned: Vec<String> = rows()
+            .filter(|(_, row)| row.kind == Kind::Return && may_link(row))
+            .map(|(_, row)| row.target)
+            .collect();
+        lines.with.extend(
+            api_gen::patch::with_macros(source, index, returned.iter().map(String::as_str))
+                .into_iter()
+                .map(api_gen::functions::key),
+        );
         let mut asked = Vec::new();
         for (bundle, row) in rows() {
             if !may_link(&row) || !lines.with.contains(&api_gen::functions::key(&row.target)) {
