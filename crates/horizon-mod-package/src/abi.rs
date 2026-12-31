@@ -73,6 +73,8 @@ pub enum AbiError {
     Digest { target: String },
     /// The file isn't a shared library for the platform it is listed under.
     WrongFormat { target: String },
+    /// Apple Silicon loads signed code only, and this library has no signature.
+    Unsigned { target: String },
     /// A listed library is absent, or a library is not listed.
     Unlisted(String),
     /// Any other broken rule, in the words of the check that found it.
@@ -113,6 +115,10 @@ impl fmt::Display for AbiError {
             Self::WrongFormat { target } => {
                 write!(f, "the library for {target} is not a {target} library")
             }
+            Self::Unsigned { target } => write!(
+                f,
+                "the library for {target} has no code signature, so macOS can't load it; sign it with codesign --sign -"
+            ),
             Self::Unlisted(path) => write!(f, "{path} and {RECORD} don't agree"),
             Self::Invalid(why) => f.write_str(why),
             Self::Io { path, source } => write!(f, "{}: {source}", path.display()),
@@ -208,6 +214,45 @@ fn is_library(target: &str, bytes: &[u8]) -> bool {
         "aarch64-apple-darwin" => macho(0x0100_000c),
         _ => false,
     }
+}
+
+/// Whether a 64-bit Mach-O image has a code signature. Only macOS can say whether it is valid.
+fn is_signed(bytes: &[u8]) -> bool {
+    let u32_at = |at: usize| {
+        let bytes = bytes.get(at..at.checked_add(4)?)?;
+        Some(u32::from_le_bytes(bytes.try_into().ok()?))
+    };
+    let mut at = 32;
+    for _ in 0..u32_at(16).unwrap_or(0) {
+        let (Some(command), Some(size)) = (u32_at(at), u32_at(at + 4)) else {
+            return false;
+        };
+        // LC_CODE_SIGNATURE.
+        if command == 0x1d {
+            return true;
+        }
+        // A command is never shorter than its own header.
+        if size < 8 {
+            return false;
+        }
+        at = at.saturating_add(size as usize).min(bytes.len());
+    }
+    false
+}
+
+/// Checks that `bytes` can be `target`'s library.
+fn check_library(target: &str, bytes: &[u8]) -> Result<()> {
+    if !is_library(target, bytes) {
+        return Err(AbiError::WrongFormat {
+            target: target.to_owned(),
+        });
+    }
+    if target == "aarch64-apple-darwin" && !is_signed(bytes) {
+        return Err(AbiError::Unsigned {
+            target: target.to_owned(),
+        });
+    }
+    Ok(())
 }
 
 /// The manifest of a package with compiled libraries, from its exact text.
@@ -308,11 +353,7 @@ impl AbiPackage {
                 target: target.to_owned(),
             });
         }
-        if !is_library(target, &bytes) {
-            return Err(AbiError::WrongFormat {
-                target: target.to_owned(),
-            });
-        }
+        check_library(target, &bytes)?;
         Ok(bytes)
     }
 

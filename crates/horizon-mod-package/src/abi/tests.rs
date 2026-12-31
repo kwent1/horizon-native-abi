@@ -23,6 +23,18 @@ fn so() -> Vec<u8> {
     image
 }
 
+/// A header and its load commands: LC_ID_DYLIB, then LC_CODE_SIGNATURE when `signed`.
+fn dylib(cpu: u32, signed: bool) -> Vec<u8> {
+    let commands: &[[u32; 4]] = &[[0xd, 16, 0, 0], [0x1d, 16, 0, 0]];
+    let commands = &commands[..1 + usize::from(signed)];
+    let count = commands.len() as u32;
+    [0xfeed_facf, cpu, 0, 6, count, count * 16, 0, 0]
+        .iter()
+        .chain(commands.iter().flatten())
+        .flat_map(|word| word.to_le_bytes())
+        .collect()
+}
+
 struct Project(tempfile::TempDir);
 
 impl Project {
@@ -275,4 +287,43 @@ fn extracting_reuses_a_whole_library_and_replaces_a_damaged_one() {
     assert_eq!(package.extract(LINUX, cache.path()).unwrap(), folder);
     assert_eq!(std::fs::read(&library).unwrap(), so());
     assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
+}
+
+#[test]
+fn macos_takes_one_processor_and_apple_silicon_needs_a_signature() {
+    const INTEL: &str = "x86_64-apple-darwin";
+    const APPLE: &str = "aarch64-apple-darwin";
+    let (intel, apple) = (0x0100_0007, 0x0100_000c);
+    let pack = |target: &str, image: Vec<u8>| {
+        let project = Project::new();
+        let libraries = BTreeMap::from([(target.to_owned(), image)]);
+        pack_to(
+            project.0.path(),
+            MANIFEST_TEXT,
+            &libraries,
+            false,
+            &project.output(),
+        )
+        .and_then(|_| AbiPackage::open(&project.output())?.library(target))
+        .map_err(|e| e.to_string())
+    };
+    assert_eq!(
+        pack(INTEL, dylib(intel, false)).unwrap(),
+        dylib(intel, false)
+    );
+    assert_eq!(pack(APPLE, dylib(apple, true)).unwrap(), dylib(apple, true));
+
+    let error = pack(APPLE, dylib(apple, false)).unwrap_err();
+    assert!(error.contains("no code signature"), "{error}");
+    let error = pack(APPLE, dylib(intel, true)).unwrap_err();
+    assert!(error.contains("is not a"), "{error}");
+    // Load commands that end early, or never advance.
+    let mut short = dylib(apple, true);
+    short.truncate(40);
+    let error = pack(APPLE, short).unwrap_err();
+    assert!(error.contains("no code signature"), "{error}");
+    let mut stuck = dylib(apple, true);
+    stuck[36..40].fill(0);
+    let error = pack(APPLE, stuck).unwrap_err();
+    assert!(error.contains("no code signature"), "{error}");
 }

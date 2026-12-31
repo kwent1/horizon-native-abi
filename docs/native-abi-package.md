@@ -100,6 +100,21 @@ runs it without installing.
 
 A Linux library needs at least the glibc of the computer it was compiled on, so compile on an old distribution.
 
+### macOS (experimental)
+
+macOS packages use the same format and loader, but no Mac has run one yet. Please report what happens on yours, with
+the game's log.
+
+- Apple Silicon and Intel are two platforms, `aarch64-apple-darwin` and `x86_64-apple-darwin`. Compile the library once
+  for each with `--target` and pack both. Universal binaries are refused.
+- Apple Silicon loads signed code only. Rust's linker signs the library ad hoc, which is enough. Changing the file
+  afterwards, with `strip` for example, breaks the signature: run `codesign --force --sign - <library>` before
+  `pack-abi`. The package check finds a missing signature, not a broken one.
+- `MACOSX_DEPLOYMENT_TARGET` sets the oldest macOS the library runs on.
+- A game signed with a Developer ID and the hardened runtime loads only libraries of the same developer, unless it has
+  the `com.apple.security.cs.disable-library-validation` entitlement. Horizon's signed releases don't have it. Games you
+  build yourself and ad hoc signed ones aren't affected.
+
 ### Licences and source
 
 Files at the top of the project whose names start with `README`, `LICENSE`, `LICENCE`, `COPYING` or `NOTICE` always go
@@ -142,6 +157,7 @@ of a mod's library stay in it until then.
 | `the library for ... doesn't match its SHA-256` | The file is damaged or changed: download it again |
 | `horizon-mod.toml changed after the package was made` | Compile and pack again with the new manifest |
 | `the library for ... is not a ... library` | The author gave the file under the wrong platform |
+| `the library for ... has no code signature` | The author has to sign it ([macOS](#macos-experimental)) and pack again |
 | `the mod is made for native bridge N; this Horizon has 1` | The mod and the game are of different bridge revisions: update the older one |
 | `native bridge descriptor mismatch` | The library was compiled with another manifest or an incompatible SDK: compile it again |
 | `changed native signature: ...`, `missing native call: ...` | This game's API changed incompatibly: compile the mod against its SDK |
@@ -181,6 +197,7 @@ There is no silent fallback. The game doesn't try another package or build the s
 
 - One package at a time, through the environment variable. The launcher doesn't install or update these mods yet.
 - Client mods only.
+- macOS is experimental until it has run on a real Mac.
 - The older test folder with `native-bridge.json` still works on Windows and is unchanged.
 
 ## Working on the format
