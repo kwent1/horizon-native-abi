@@ -135,7 +135,7 @@ impl Releases {
 struct Local {
     cx: Cx,
     /// Buffers no call is using, one pair per call depth reached.
-    #[allow(
+    #[expect(
         clippy::vec_box,
         reason = "a call takes its pair by pointer instead of moving both writers"
     )]
