@@ -54,6 +54,17 @@ impl Part {
                 .replace(&format!("{budget} "), "")
                 .replace(&reserve.to_string(), &published.to_string());
         }
+        // A mod's own native library keeps a key the game sent as it is. Neither the bytes nor
+        // what a WebAssembly mod compiles changed, so the published layout stands. Only these
+        // two statements are left out: any further edit counts as usual.
+        for kept in [
+            quote::quote! { if crate::native_calls::separate() { return Ok(Self(slot)); } },
+            quote::quote! {
+                if crate::native_calls::separate() { return Ok(Self { slot, registered_id, }); }
+            },
+        ] {
+            text = text.replace(&format!("{kept} "), "");
+        }
         Self {
             names,
             text,

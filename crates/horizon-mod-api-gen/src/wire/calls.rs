@@ -254,8 +254,9 @@ pub(super) fn guest(
             "ServerHost" => "fn backend_mut(&mut self) -> Option<crate::BackendMutRef<'_>> { Some(crate::BackendMutRef::of(self)) }\n",
             "ClientHost" => "fn client_backend_mut(&mut self) -> Option<crate::ClientBackendMutRef<'_>> { Some(crate::ClientBackendMutRef::of(self)) }\n",
             "LevelHost" => "fn block_states(&self) -> crate::BlockStates<'_> { crate::BlockStates::of(self) }\n",
-            owner => native::computed_in(owner),
+            _ => "",
         });
+        out.push_str(&native::computed_in(owner));
         for (id, m) in all
             .iter()
             .enumerate()
@@ -504,16 +505,25 @@ fn uncached_import_body(
         };
         return format!("{sig} {{ {body} }}");
     }
-    if let Some((target, mutable, error)) = super::fallible_frame_accessor(m) {
-        let error = rust_ty(types, error, false);
-        let value = if mutable {
+    let lent = |target: &str, mutable: bool| {
+        if mutable {
             format!(
                 "::std::boxed::Box::leak(::std::boxed::Box::new(Guest)) as &mut dyn {}",
                 trait_path(target)
             )
         } else {
             format!("&Guest as &dyn {}", trait_path(target))
-        };
+        }
+    };
+    if let Some((target, mutable)) = super::optional_frame_accessor(m) {
+        let value = lent(target, mutable);
+        return format!(
+            "{sig} {{ let w = {guest}::begin(); let r = host_import!({name:?}, {id}u32, w); let lent: bool = r.take().expect(\"the host answered with an invalid frame-access result\"); lent.then(|| {value}) }}"
+        );
+    }
+    if let Some((target, mutable, error)) = super::fallible_frame_accessor(m) {
+        let error = rust_ty(types, error, false);
+        let value = lent(target, mutable);
         return format!(
             "{sig} {{ let w = {guest}::begin(); let r = host_import!({name:?}, {id}u32, w); let answer: Result<(), {error}> = r.take().expect(\"the host answered with an invalid frame-access result\"); answer.map(|()| {value}) }}"
         );

@@ -1,6 +1,9 @@
 //! A library for a `.hmod` (`docs/native-abi-package.md`). It shows the HUD when the game starts
 //! with it hidden and tries the clipboard, which its manifest does not ask for, so a game can run it for as long as a test likes.
-use mod_api::{ClientHost, ClientSetupEvent, Hooks, HudMode};
+//! On its first tick it reads an entity's type, a key of a registry only the game holds.
+use mod_api::{
+    ClientHost, ClientSetupEvent, ClientTickPostEvent, EntityRef, Hooks, HudMode, WorldEpoch,
+};
 
 #[derive(Default)]
 struct Probe;
@@ -14,6 +17,15 @@ impl Hooks for Probe {
         }
         let clipboard = (host.clipboard_text(), host.set_clipboard_text("probe"));
         eprintln!("bridge_package: client_setup ran, HUD was {before:?}, clipboard {clipboard:?}");
+    }
+    fn client_tick_post(&self, host: &mut dyn ClientHost, _: &mut ClientTickPostEvent) {
+        static FIRST: std::sync::Once = std::sync::Once::new();
+        FIRST.call_once(|| {
+            let _scope = mod_api::profiling::guard("package_probe");
+            let kind = EntityRef::new(WorldEpoch::new(1), 42).kind(host);
+            let id = kind.map(|kind| kind.id(host));
+            eprintln!("bridge_package: client_tick_post ran, entity 42 is {id:?}");
+        });
     }
 }
 

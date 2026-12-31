@@ -1,15 +1,35 @@
 //! Run the ignored test with `python tools/native_abi_package.py`, which builds the library.
 use super::*;
 use horizon_mod_package::abi::pack_to;
-use mod_api::HudMode;
+use mod_api::{ClientTickPostEvent, HudMode};
 use std::{collections::BTreeMap, path::PathBuf};
 
 const MANIFEST: &str =
     include_str!("../../../../horizon-mod-native-bridge/examples/shared/package.toml");
 
 struct SetupHost(HudMode, std::cell::Cell<u32>);
-impl mod_api::Host for SetupHost {}
+impl mod_api::Host for SetupHost {
+    fn backend(&self) -> Option<mod_api::BackendRef<'_>> {
+        Some(mod_api::__private::backend_ref(self))
+    }
+}
 mod_api::impl_host_areas!(SetupHost);
+impl mod_api::Backend for SetupHost {}
+mod_api::impl_backend_areas!(SetupHost, except(entities, keys));
+impl mod_api::prelude::EntitiesBackend for SetupHost {
+    fn entity_kind(&self, _: mod_api::EntityRef) -> Option<mod_api::EntityTypeKey> {
+        mod_api::__private::resolved_entity_type_key("minecraft:pig")
+    }
+}
+impl mod_api::prelude::KeysBackend for SetupHost {
+    fn entity_type_key_id(&self, key: mod_api::EntityTypeKey) -> String {
+        let id = mod_api::__private::entity_type_key_id(key).unwrap();
+        SEEN.lock().unwrap().push(id.clone());
+        id
+    }
+}
+/// The profiler scopes the library opened and the entity types it asked about.
+static SEEN: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 impl ClientHost for SetupHost {}
 mod_api::impl_client_host_areas!(SetupHost, except(client_view, client_input));
 impl mod_api::prelude::ClientInputClientHost for SetupHost {
@@ -87,6 +107,23 @@ fn a_packaged_library_runs_and_other_packages_are_refused() {
     assert_eq!(host.0, HudMode::AllVisible);
     // The probe tries both clipboard calls, and its manifest asks for neither.
     assert_eq!(host.1.get(), 0);
+
+    // The library has no entity types and no profiler of its own: it carries the game's key back,
+    // which the game checks, and its scope is the game's.
+    mod_api::__private::resolve_entity_types(["minecraft:cow", "minecraft:pig"]).unwrap();
+    mod_api::__private::install_profile_spans(
+        || true,
+        |name| {
+            SEEN.lock().unwrap().push(name.to_owned());
+            Box::new(())
+        },
+    );
+    {
+        use mod_api::__private::game::Fields;
+        let _world = mod_api::__private::PhaseOwner::scope(mod_api::__private::ModPhase::World);
+        (mods[0].fields().hooks).client_tick_post(&mut host, &mut ClientTickPostEvent {});
+    }
+    assert_eq!(*SEEN.lock().unwrap(), ["package_probe", "minecraft:pig"]);
 
     let error = install(&path, &game, &mut native, &mut mods).unwrap_err();
     assert!(error.to_string().contains("installed twice"), "{error}");

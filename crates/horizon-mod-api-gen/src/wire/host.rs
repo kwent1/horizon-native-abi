@@ -123,12 +123,15 @@ fn frame(surface: &mut super::Surface<'_>) -> Result<String, String> {
             // from a stored source pointer, not recursively through getters: cyclic
             // accessor graphs cannot recurse when no source is present.
             for method in &surface.methods {
-                let (target, ret_mut, fallible) = match &method.ret {
-                    Ty::Dyn(target, mutable) => (target.as_str(), *mutable, false),
-                    _ => match super::fallible_frame_accessor(method) {
-                        Some((target, mutable, _)) => (target, mutable, true),
-                        None => continue,
-                    },
+                // How an accessor that may lend nothing becomes an `Option`.
+                let (target, ret_mut, partial) = if let Ty::Dyn(target, mutable) = &method.ret {
+                    (target.as_str(), *mutable, None)
+                } else if let Some((target, mutable, _)) = super::fallible_frame_accessor(method) {
+                    (target, mutable, Some(".ok()"))
+                } else if let Some((target, mutable)) = super::optional_frame_accessor(method) {
+                    (target, mutable, Some(""))
+                } else {
+                    continue;
                 };
                 if !serves(&supers, target, owner.rsplit("::").next().unwrap())
                     || (mutable && !ret_mut)
@@ -144,8 +147,8 @@ fn frame(surface: &mut super::Surface<'_>) -> Result<String, String> {
                 let filter = if source_mut { ".filter(|(_,m)|*m)" } else { "" };
                 let s = if source_mut { "mut " } else { "" };
                 let m = if mutable { "mut " } else { "" };
-                if fallible {
-                    choices.push(format!("self.{source}{filter}.and_then(|(p,_)| unsafe {{ (&{s}*p).{}().ok().map(|host| host as &{m}dyn {path}) }})", method.name));
+                if let Some(option) = partial {
+                    choices.push(format!("self.{source}{filter}.and_then(|(p,_)| unsafe {{ (&{s}*p).{}(){option}.map(|host| host as &{m}dyn {path}) }})", method.name));
                 } else {
                     choices.push(format!("self.{source}{filter}.map(|(p,_)| unsafe {{ (&{s}*p).{}() as &{m}dyn {path} }})", method.name));
                 }
@@ -705,6 +708,7 @@ impl Cx {
             continue;
         }
         if (super::fallible_frame_accessor(m).is_none()
+            && super::optional_frame_accessor(m).is_none()
             && ((resource(&m.ret) && !supported_resource(&m.ret))
                 || (has_frame(&m.ret) && !resource(&m.ret))))
             || m.params
@@ -824,6 +828,8 @@ impl Cx {
             "out.put_owned(answer.map(|()| visit_pairs));".into()
         } else if super::fallible_frame_accessor(m).is_some() {
             "out.put_owned(answer.map(|_| ()));".into()
+        } else if super::optional_frame_accessor(m).is_some() {
+            "out.put_owned(answer.is_some());".into()
         } else if m.ret == Ty::Str(super::ty::Str::Static) {
             "unsafe { (&mut *cx).put_static(out,answer,static_ack)?; }".into()
         } else if native && counted_ids(&m.ret) {
