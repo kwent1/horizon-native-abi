@@ -1,6 +1,7 @@
 //! What one native call costs, by stage and by argument shape. Every check stays on.
 //! Usage: `shapes <shapes_probe library> [shape]`, a trusted local build. Prints CSV, nanoseconds
 //! each. With a shape's number, or 12 for an empty hook, it repeats that one for a sampling profiler.
+//! With a number of calls after it, it makes that many and stops, for `tools/native_call_cost.py`.
 #[path = "shared/shapes.rs"]
 mod reference;
 use horizon_mod_native_bridge::Module;
@@ -179,6 +180,14 @@ fn main() {
         let shape = shape.parse::<u32>().expect("a shape's number");
         // SAFETY: setting two atomics in the pinned probe.
         unsafe { select(shape % 12, if shape == 12 { 0 } else { 1000 }) };
+        if let Some(calls) = std::env::args().nth(3) {
+            let calls = calls.parse::<u32>().expect("a number of calls");
+            for _ in 0..if shape == 12 { calls } else { calls / 1000 } {
+                native.client_tick_post(black_box(&mut world), &mut ClientTickPostEvent {});
+            }
+            assert!(!native.is_stopped(), "stopped at shape {shape}");
+            return;
+        }
         let end = Instant::now() + std::time::Duration::from_secs(5);
         while Instant::now() < end {
             for _ in 0..1000 {

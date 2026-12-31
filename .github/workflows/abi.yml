@@ -368,6 +368,10 @@ jobs:
           name: api-source
           path: api-source
       - name: Build the launcher, two versions of a mod from the SDK, another mod and a loader
+        env:
+          # Optimizing the API for one mod takes an Intel Mac 50 minutes, 5 on the other systems, where the packages
+          # are optimized. What this job checks is the same either way.
+          CARGO_PROFILE_RELEASE_OPT_LEVEL: ${{ matrix.name == 'macos-intel' && '0' || '3' }}
         run: python tools/launcher_abi_mod.py build --sdk api-source/api-source.tar.xz abi-clean
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -412,6 +416,31 @@ jobs:
         run: |
           chmod +x abi-clean/*
           "$(command -v python3 || command -v python)" tools/launcher_abi_mod.py check abi-clean
+  # Builds the bridge for release at the commit before and after, and measures both on the same machine.
+  cost:
+    name: cost of calls
+    needs: changes
+    if: needs.changes.outputs.build == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The commit before, and the messages of those since, without every old file.
+          fetch-depth: 0
+          filter: blob:none
+      - *python
+      - *rust
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: cost
+          workspaces: ". -> target/call-cost/build"
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Install Valgrind
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends valgrind
+      - name: Compare the cost of native calls
+        run: python tools/native_call_cost.py
   rules:
     name: repository rules
     runs-on: ubuntu-24.04

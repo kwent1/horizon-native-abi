@@ -303,6 +303,18 @@ reply.
 
 [13]: https://github.com/kwent1/horizon-native-abi/pull/13
 
+### The check on GitHub
+
+`python tools/native_call_cost.py` builds `shapes` before and after a change and
+measures both on the same machine. The native ABI workflow runs it on every pull
+request. It fails when an empty hook or one of the nine calls takes 10% more
+instructions, or 1.5 times as long. It needs Linux and Valgrind. When a call has
+to cost more, say why in a line of a commit message, and the check only reports:
+
+```text
+Slower-calls: the reply is checked twice
+```
+
 ## Fast edit and test loop
 
 For a new parameter or return shape, start with its generator or codec test.
