@@ -1,0 +1,39 @@
+id = "server_ready_probe"
+name = "Dedicated server ready-made probe"
+version = "0.1.0"
+description = "A native startup probe for an exact client or dedicated server SDK"
+authors = []
+api = "0.2"
+side = "both"
+capabilities = ["registries"]
+
+[native]
+game = "GAME"
+horizon = "HEAD"
+mixins = "MIXINS"
+
+[[native.mixin]]
+id = "head"
+target = "horizon_client::game::startup_progress::install"
+kind = "HEAD"
+priority = 1
+helper = "src/mixins/head.rs"
+bindings = [{ name = "dedicated", ty = "bool", value = "dedicated" }]
+
+[[native.mixin]]
+id = "returned"
+target = "horizon_client::game::loading_screen::missing_resources"
+kind = "RETURN"
+priority = 1
+helper = "src/mixins/returned.rs"
+bindings = [{ name = "value", ty = "Option<String>", value = "$value" }]
+
+[[native.mixin]]
+id = "shown"
+target = "horizon_client::game::loading_screen::missing_resources"
+kind = "MODIFY_EXPRESSION_VALUE"
+selector = "std::path::absolute(root)"
+require = 1
+ordinal = 0
+helper = "src/mixins/shown.rs"
+bindings = [{ name = "value", ty = "std::io::Result<std::path::PathBuf>", value = "$value" }]

@@ -37,6 +37,13 @@ pub(super) fn install(
         let name = library.file_name().ok_or("invalid library path")?;
         fs::copy(library, partial.join(name)).map_err(|e| format!("{}: {e}", library.display()))?;
     }
+    if let Some(expected) = about.get("ready_server_sdk_files") {
+        if target != Target::Server {
+            return Err("a dedicated server SDK was selected for a client installation".into());
+        }
+        let expected = serde_json::from_value(expected.clone()).map_err(|e| e.to_string())?;
+        server_ready::verify_staged_runtime(&partial, &expected)?;
+    }
     let mut about = about.clone();
     let rows = library_record::collect(libraries)?;
     verify_group_images(&partial, libraries, &about, &rows)?;

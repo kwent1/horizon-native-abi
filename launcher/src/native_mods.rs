@@ -38,6 +38,7 @@ mod renames;
 mod stopped;
 pub use internals_sync::{pinned_catalog_with_modules, DiscoveryCatalog};
 pub mod fit;
+mod input_packages;
 mod isolate;
 mod mixins_patch;
 mod package;
@@ -50,6 +51,7 @@ pub(crate) mod ready;
 mod ready_group;
 mod ready_policy;
 mod ready_runtime;
+mod server_ready;
 pub use ready::{Pack, Packed};
 pub mod sdk_cache;
 
@@ -2279,6 +2281,9 @@ struct Built {
     left_out: Vec<LeftOut>,
     /// The packages written instead of an installed version ([`Pack`]).
     packed: Vec<Packed>,
+    /// The trusted exact server record before installation, retained through
+    /// the external export's separate copy and final byte validation.
+    ready_server: Option<serde_json::Value>,
 }
 
 /// Why a native build or internals check stopped.
@@ -2360,6 +2365,7 @@ pub struct Diagnostics {
 pub struct ServerExport {
     pub allow_jar_downloads: bool,
     pub diagnostics: Diagnostics,
+    pub prebuilt_only: bool,
 }
 
 /// What the player asked of a [`build`]: who asked, whether the worlds saved with mods it
@@ -2512,7 +2518,7 @@ struct BuildOptions<'a> {
     diagnostics: Diagnostics,
     /// Makes ready-made builds of the mods instead of installing a game with them.
     pack: Option<&'a Pack>,
-    /// Require an entirely ready-made client build, including isolation retries.
+    /// Require an entirely ready-made build, including client isolation retries.
     prebuilt_only: bool,
 }
 
@@ -2880,8 +2886,15 @@ fn pipeline(
     progress: &impl Fn(Step),
 ) -> Result<Built, Failed> {
     let started = std::time::Instant::now();
-    if options.prebuilt_only && (target != Target::Client || options.pack.is_some()) {
-        return Err(Failed::Other(tr("--prebuilt-only is for client installs; it cannot export a server or compile packages for an author.").into()));
+    if options.prebuilt_only && options.pack.is_some() {
+        return Err(Failed::Other(
+            tr("--prebuilt-only cannot compile packages for an author.").into(),
+        ));
+    }
+    if target == Target::Server && options.pack.is_some_and(|pack| pack.together) {
+        return Err(Failed::Other(
+            tr("Author-combined groups are not supported for dedicated server packages.").into(),
+        ));
     }
     let _lists = Operation::start();
     let built_on = checked_about(base)?;
@@ -2898,11 +2911,21 @@ fn pipeline(
     let incoming = root().join("mods.incoming");
     let staged = target == Target::Client && !options.external_source && folder == incoming;
     if !staged {
+        if target == Target::Server {
+            server_ready::check_input_path(folder, &incoming)?;
+        }
         clear_incoming(&incoming)?;
     }
     let mut digests = std::collections::HashMap::new();
     let copy_to = (!staged).then_some(incoming.as_path());
-    let requested = scan_with(folder, |dir| package::snapshot(dir, copy_to, &mut digests))?;
+    let (requested, server_slot_in_source) = if target == Target::Server {
+        input_packages::snapshot(folder, copy_to, &mut digests)?
+    } else {
+        (
+            scan_with(folder, |dir| package::snapshot(dir, copy_to, &mut digests))?,
+            false,
+        )
+    };
     if requested.is_empty() {
         return Err(Failed::Nothing);
     }
@@ -2940,6 +2963,37 @@ fn pipeline(
         Target::Client => horizon_platform::mod_package::manifest::Side::Client,
         Target::Server => horizon_platform::mod_package::manifest::Side::Server,
     };
+    // The installation role is not the same as a package's declared side:
+    // server-only mods are also usable by an integrated client. A client-only
+    // package, however, must never enter a dedicated server build.
+    if target == Target::Server {
+        // The private snapshot is the exact byte set the native trust grant covers.
+        for bundle in &mods {
+            let files = package::checked_files(bundle)?;
+            if digests.get(&bundle.manifest.id) != Some(&package::source_digest(&files)) {
+                return Err(Failed::Other(trf(
+                    "{mod}: the approved native server package changed during the build.",
+                    &[("mod", &bundle.manifest.id)],
+                )));
+            }
+        }
+        server_ready::check_manifest_sides(&mods)?;
+        if options.pack.is_some() && mods.iter().any(ready::requires_group) {
+            return Err(Failed::Other(tr(
+                "Author-combined ready-made groups are client-only; dedicated-server groups are not supported.",
+            ).into()));
+        }
+    }
+    let server_intended = target == Target::Server
+        && options.pack.is_none()
+        && (server_slot_in_source || mods.iter().any(ready::requires_server));
+    // An intended but unusable server image never silently triggers the source
+    // compiler, including when source was shipped. Legacy source-only projects
+    // still use the author/stock build path when no server image was intended.
+    let require_ready = options.prebuilt_only || server_intended;
+    if target == Target::Server && (require_ready || options.pack.is_some()) {
+        server_ready::check_host()?;
+    }
     let instance = folder.parent().unwrap_or_else(|| Path::new("."));
     let content = live_content(
         instance,
@@ -3049,7 +3103,7 @@ fn pipeline(
     // with has nothing to do (#24310).
     // In ready-only mode, don't send an empty isolation retry down the legacy stock-game
     // compilation route. Leave the current instance selected and retain its refusal reasons.
-    if options.prebuilt_only && mods.is_empty() {
+    if require_ready && mods.is_empty() {
         return Err(Failed::Other(tr("No native mods remain to install in --prebuilt-only mode. The instance was not rebuilt.").into()));
     }
     // All members of an unusable ready group have already been refused together.
@@ -3173,10 +3227,15 @@ fn pipeline(
         let mut invalid = std::collections::HashMap::new();
         for &index in &resolution.order {
             let bundle = &mods[index];
-            // The builds are of the game a player starts, not of a dedicated server.
-            let offer = match target == Target::Client && options.pack.is_none() {
-                true => ready::offer(bundle, &revision),
-                false => ready::Offer::empty(),
+            let offer = if options.pack.is_none() {
+                if target == Target::Server {
+                    ready::offer_for_approved(bundle, &revision, &digests[&bundle.manifest.id])
+                        .map_err(|why| Failed::Other(format!("{}: {why}", bundle.manifest.id)))?
+                } else {
+                    ready::offer_for(bundle, &revision, server_ready::sdk_side(target))
+                }
+            } else {
+                ready::Offer::empty()
             };
             let build = match offer.build {
                 Ok(Some(build)) if usable(&build) => Some(build),
@@ -3208,7 +3267,7 @@ fn pipeline(
                 invalid.get(&bundle.manifest.id).cloned(),
             ));
         }
-        let chosen = if options.prebuilt_only {
+        let chosen = if require_ready {
             ready::choose_prebuilt_only(candidates, &invalid)
         } else {
             ready::choose(candidates)
@@ -3232,7 +3291,7 @@ fn pipeline(
     };
     let mut ready = choose(&|_| true)?;
     let grouped_ready = ready.values().any(|build| build.group.is_some());
-    let verified_ready = options.prebuilt_only || grouped_ready;
+    let verified_ready = require_ready || grouped_ready;
     let developer = crate::developer_install::is_developer(origin);
     let sdk_base = sdk_cache::reader();
     // A developer install's checkout has no published surface to test against: its mods are
@@ -3467,7 +3526,7 @@ fn pipeline(
     };
     // A server export leaves nothing out. A strict ready-only build has no
     // source tool to select; its exact images are checked instead.
-    if target == Target::Client && !options.prebuilt_only {
+    if target == Target::Client && !require_ready {
         // Without the list nothing is known about a revision, and the build says so below.
         let known = |revision: &str| {
             let key = format!("horizon-mixins@{revision}");
@@ -3501,7 +3560,7 @@ fn pipeline(
         mods.clone()
     };
     let mixins = ready_policy::mixins_identity(
-        options.prebuilt_only || (grouped_ready && mixin_inputs.is_empty()),
+        require_ready || (grouped_ready && mixin_inputs.is_empty()),
         || {
             newest(
                 &mixin_inputs,
@@ -3604,6 +3663,7 @@ fn pipeline(
             secs: started.elapsed().as_secs(),
             left_out: record.left_out,
             packed: Vec::new(),
+            ready_server: None,
         });
     }
     timed("Planning the build", started)?;
@@ -3616,8 +3676,13 @@ fn pipeline(
         .then(|| std::env::var_os(prebuilt::DEVELOPER_SDK))
         .flatten()
         .map(PathBuf::from);
+    let server_author = target == Target::Server && options.pack.is_some();
     let mut fetch =
         |route: prebuilt::Route| -> Result<(prebuilt::Package, Option<String>), Failed> {
+            // Exact server authors commit the entire SDK inventory, even
+            // when an API-only mod itself needs only runtime and API slices.
+            // Players on the ready route still fetch just runtime and API.
+            let route = server_ready::sdk_route(route, server_author);
             if let Some(local) = &local {
                 return Ok((prebuilt::developer(&revision, target, local)?, None));
             }
@@ -3666,11 +3731,19 @@ fn pipeline(
         ready::check_sdk_runtime_path(&game)?;
     }
     let sdk_digest = ready::sdk_digest(&game)?;
-    if ready.values().any(|build| build.sdk_sha256 != sdk_digest) {
+    let server_sdk = if target == Target::Server && (require_ready || server_author) {
+        Some(server_ready::Sdk::read(&game, &revision, &sdk_digest)?)
+    } else {
+        None
+    };
+    let matching = |build: &horizon_platform::mod_package::prebuilt::Build| {
+        build.sdk_sha256 == sdk_digest && server_sdk.as_ref().is_none_or(|sdk| sdk.matches(build))
+    };
+    if ready.values().any(|build| !matching(build)) {
         append_log(tr(
             "Some ready-made builds were made with another compile of this game, and aren't used.",
         ))?;
-        ready = choose(&|build| build.sdk_sha256 == sdk_digest)?;
+        ready = choose(&matching)?;
         let before = prebuilt::Route::of(&compiling.projects);
         compiling = compiled(&ready)?;
         let route = prebuilt::Route::of(&compiling.projects);
@@ -3777,13 +3850,10 @@ fn pipeline(
             &[("mod", &build.id)],
         ))?;
     }
-    let installation = ready_policy::route(
-        options.prebuilt_only,
-        ready_mods.len(),
-        compiling.projects.len(),
-    )
-    .map_err(|why| {
-        let message = match why {
+    let installation =
+        ready_policy::route(require_ready, ready_mods.len(), compiling.projects.len()).map_err(
+            |why| {
+                let message = match why {
             ready_policy::CannotInstall::NoneReady => {
                 tr("No native mods remain to install in --prebuilt-only mode.")
             }
@@ -3791,8 +3861,10 @@ fn pipeline(
                 "A native mod requires compilation; --prebuilt-only did not rebuild the instance.",
             ),
         };
-        Failed::Other(message.into())
-    })?;
+                Failed::Other(message.into())
+            },
+        )?;
+    let mut ready_server = None;
     if installation == ready_policy::Route::Ready {
         // Nothing to compile: no Rust, no linker, and only the game's own libraries.
         if !verified_ready {
@@ -3806,6 +3878,17 @@ fn pipeline(
             ready::check_sdk_runtime(&game, &sdk_digest, &executable, &libraries)?;
             progress(Step::Install);
         }
+        let mut ready_about = about("ready", &internals::Catalog::read(&game.api)?, &[]);
+        if let Some(sdk) = &server_sdk {
+            ready_about["ready_server_sdk_files"] =
+                serde_json::to_value(sdk.staged_runtime_files(&game, &executable, &libraries)?)
+                    .map_err(|e| e.to_string())?;
+            let binding = sdk.binding();
+            ready_about["rust_target"] = serde_json::json!(sdk.target());
+            ready_about["ready_server_rustc"] = serde_json::json!(binding.rustc);
+            ready_about["ready_server_sdk_profile"] = serde_json::json!(binding.profile);
+            ready_server = Some(ready_about.clone());
+        }
         libraries.extend(ready::libraries(&ready_mods, &libraries)?);
         let ordered: Vec<_> = resolution.order.iter().map(|&i| mods[i].clone()).collect();
         install(
@@ -3814,7 +3897,7 @@ fn pipeline(
             target,
             &executable,
             &libraries,
-            &about("ready", &internals::Catalog::read(&game.api)?, &[]),
+            &ready_about,
             &ordered,
             progress,
         )?;
@@ -3841,6 +3924,25 @@ fn pipeline(
         let checking = std::time::Instant::now();
         linker()?;
         let rust = rust_toolchain::install_until(|f| progress(Step::Rust(f)), &check_cancelled)?;
+        // Server author artifacts must never come from an older cached compiler
+        // result. Use one private fresh compilation unit, then check the SDK
+        // and actual compiler again before each publication.
+        let server_builds = root().join("prebuilt-build");
+        let fresh_server = if server_author {
+            let sdk = server_sdk.as_ref().expect("a selected server author SDK");
+            sdk.verify_author(game, &sdk_digest, &rust)?;
+            fs::create_dir_all(&server_builds).map_err(|e| e.to_string())?;
+            Some(
+                tempfile::Builder::new()
+                    .prefix("server-author-")
+                    .tempdir_in(&server_builds)
+                    .map_err(|e| e.to_string())?,
+            )
+        } else {
+            None
+        };
+        let author_builds = fresh_server.as_ref().map(|temp| temp.path().join("builds"));
+        let compile_builds = author_builds.as_deref().unwrap_or(&server_builds);
         timed("Checking the Rust toolchain", checking)?;
         progress(Step::PrebuiltMods(None));
         let compiling = std::time::Instant::now();
@@ -3885,6 +3987,9 @@ fn pipeline(
             .map(api::Project::read)
             .collect::<Result<Vec<_>, _>>()
             .map_err(|error| error.to_string())?;
+        let server_inputs = server_author
+            .then(|| server_ready::AuthorInputs::capture(&mods))
+            .transpose()?;
         let compile = |purpose: approval::Compilation,
                        (route, patching): (prebuilt::Route, prebuilt::Patching<'_>),
                        projects: &[api::Project<'_>],
@@ -3898,7 +4003,7 @@ fn pipeline(
             prebuilt::compile(
                 &rust,
                 game,
-                &root().join("prebuilt-build"),
+                compile_builds,
                 folder,
                 route,
                 projects,
@@ -4055,9 +4160,15 @@ fn pipeline(
                     secs: started.elapsed().as_secs(),
                     left_out,
                     packed,
+                    ready_server: None,
                 });
             }
             let mut keys = std::collections::BTreeMap::new();
+            let mut linked_keys = std::collections::BTreeMap::new();
+            let server_binding = server_sdk.as_ref().map(server_ready::Sdk::binding);
+            let server_link = server_binding
+                .as_ref()
+                .map(|binding| (binding, sdk_digest.as_str()));
             let mut packed = Vec::new();
             for group in ready::groups(&resolution.order, &links) {
                 let projects = group
@@ -4075,6 +4186,9 @@ fn pipeline(
                     let bundle = &mods[index];
                     let id = bundle.manifest.id.as_str();
                     authorization.explicit.set(explicit);
+                    if let Some(inputs) = &server_inputs {
+                        inputs.verify(&mods)?;
+                    }
                     let (_, libraries) = compile(
                         approval::Compilation::Build,
                         (route, prebuilt::Patching::for_mod(id)),
@@ -4094,11 +4208,44 @@ fn pipeline(
                     let own = libraries
                         .iter()
                         .find(|path| {
-                            matches!(library_record::kept(path), Ok(Some(row)) if row.mod_id == id)
+                            matches!(library_record::kept(path), Ok(Some(row)) if row.mod_id == id && row.kind == "mod")
                         })
                         .ok_or_else(|| format!("{id}: the build left no library"))?;
-                    let key = ready::link_key(bundle, route, &revision, &linked, own)?;
+                    if let Some(sdk) = &server_sdk {
+                        sdk.verify_author(game, &sdk_digest, &rust)?;
+                        server_inputs
+                            .as_ref()
+                            .expect("captured dedicated author source")
+                            .verify(&mods)?;
+                        // Every previously published dependency must still be
+                        // the exact library used by this compile. Registry or
+                        // direct compiler rebuilds can otherwise change bytes.
+                        for &other in &links[index] {
+                            let dep = &mods[other];
+                            let dep_id = dep.manifest.id.as_str();
+                            let actual = libraries.iter().find(|path| {
+                                matches!(library_record::kept(path), Ok(Some(row)) if row.mod_id == dep_id && row.kind == "mod")
+                            }).ok_or_else(|| format!("{dep_id}: the server build left no dependency library"))?;
+                            let actual_key = ready::link_key(
+                                dep,
+                                route,
+                                &revision,
+                                linked_keys.get(dep_id).ok_or_else(|| {
+                                    format!("{dep_id}: no earlier published dependency key")
+                                })?,
+                                actual,
+                                server_link,
+                            )?;
+                            if keys.get(dep_id) != Some(&actual_key) {
+                                return Err(Failed::Other(format!(
+                                    "{dep_id}: the exact server dependency changed while packing"
+                                )));
+                            }
+                        }
+                    }
+                    let key = ready::link_key(bundle, route, &revision, &linked, own, server_link)?;
                     keys.insert(id.to_owned(), key.clone());
+                    linked_keys.insert(id.to_owned(), linked.clone());
                     let files = ready::assemble(
                         bundle,
                         &linked,
@@ -4106,6 +4253,7 @@ fn pipeline(
                         (&revision, &sdk_digest),
                         &libraries,
                         &game_files,
+                        server_binding.as_ref(),
                     )?;
                     packed.push(ready::write(bundle, files, pack)?);
                 }
@@ -4118,6 +4266,7 @@ fn pipeline(
                 secs: started.elapsed().as_secs(),
                 left_out,
                 packed,
+                ready_server: None,
             });
         }
         let (binary, libraries) = match compile(
@@ -4192,6 +4341,7 @@ fn pipeline(
         secs: started.elapsed().as_secs(),
         left_out,
         packed: Vec::new(),
+        ready_server,
     })
 }
 
@@ -4618,12 +4768,18 @@ pub fn build_server(
                 allow_jar_downloads: options.allow_jar_downloads,
                 registry_consent: Some(&registry_consent),
                 diagnostics: options.diagnostics,
+                prebuilt_only: options.prebuilt_only,
                 ..BuildOptions::default()
             },
             &progress,
         )
         .map_err(String::from)?;
-        export(&Target::Server.directory(&built.version), &output)?;
+        let runtime = Target::Server.directory(&built.version);
+        if let Some(expected) = &built.ready_server {
+            export_checked(&runtime, &output, Some(expected))?;
+        } else {
+            export(&runtime, &output)?;
+        }
         // logged() stamps shared build caches under the retained build lease.
         if built.plan != Plan::UpToDate {
             progress(Step::Done {
@@ -4650,6 +4806,11 @@ pub fn pack(
     registry_consent: impl Fn(&RegistryInventory) -> bool,
 ) -> Result<Vec<Packed>, Failed> {
     require_consent()?;
+    if pack.server && pack.together {
+        return Err(Failed::Other(
+            tr("Author-combined groups are not supported for dedicated server packages.").into(),
+        ));
+    }
     ready::group_pack::check_output(pack).map_err(Failed::Other)?;
     CANCEL.store(false, Ordering::Relaxed);
     let _lists = Operation::start();
@@ -4658,8 +4819,10 @@ pub fn pack(
         let lease = cache.map_err(str::to_owned)?;
         // A published package is taken as the folder it was made from.
         let unpacked = root().join("pack.incoming");
-        clear_incoming(&unpacked)?;
-        let folder = match folder.is_file() {
+        if !pack.server {
+            clear_incoming(&unpacked)?;
+        }
+        let folder = match folder.is_file() && !pack.server {
             true => {
                 let bundle = horizon_platform::mod_package::index::native::Bundle::read(folder)
                     .map_err(|e| format!("{}: {e}", folder.display()))?;
@@ -4673,7 +4836,11 @@ pub fn pack(
             base,
             folder,
             Profile::default(),
-            Target::Client,
+            if pack.server {
+                Target::Server
+            } else {
+                Target::Client
+            },
             BuildOptions {
                 external_source: true,
                 registry_consent: Some(&registry_consent),
@@ -4684,7 +4851,9 @@ pub fn pack(
             &progress,
         )
         .map_err(String::from)?;
-        let _ = fs::remove_dir_all(&unpacked);
+        if !pack.server {
+            let _ = fs::remove_dir_all(&unpacked);
+        }
         Ok(built.packed)
     })
     .map_err(Failed::Other)
@@ -4695,6 +4864,14 @@ pub fn pack(
 /// export leaves nothing half-written at `output` and overwrites nothing already there.
 /// Executable files keep their permissions ([`backend::copy_dir`], a clone where the disk can).
 fn export(from: &Path, output: &Path) -> Result<(), String> {
+    export_checked(from, output, None)
+}
+
+fn export_checked(
+    from: &Path,
+    output: &Path,
+    expected: Option<&serde_json::Value>,
+) -> Result<(), String> {
     let name = output.file_name().ok_or_else(|| {
         trf(
             "{path} is not a folder to build into.",
@@ -4709,12 +4886,23 @@ fn export(from: &Path, output: &Path) -> Result<(), String> {
         std::process::id()
     ));
     fs::create_dir(&staging).map_err(|e| format!("{}: {e}", staging.display()))?;
-    if let Err(e) = copy_runtime(from, &staging) {
+    if let Err(e) = copy_runtime(from, &staging, expected.is_some()) {
         let _ = fs::remove_dir_all(&staging);
         return Err(trf(
             "Could not copy the build: {error}",
             &[("error", &e.to_string())],
         ));
+    }
+    if let Some(expected) = expected {
+        // The managed installation was checked earlier. A clone/copy into
+        // a separate external staging folder must independently match the
+        // original trusted in-memory commitment before it is visible.
+        if let Err(error) =
+            server_ready::verify_exported(&staging, expected).and_then(|()| check_cancelled())
+        {
+            let _ = fs::remove_dir_all(&staging);
+            return Err(error);
+        }
     }
     if output.symlink_metadata().is_ok() {
         let _ = fs::remove_dir_all(&staging);
@@ -4736,13 +4924,30 @@ fn export(from: &Path, output: &Path) -> Result<(), String> {
 }
 
 /// Reflinks are independent files but may not preserve executable permissions.
-fn copy_runtime(from: &Path, to: &Path) -> std::io::Result<()> {
+fn copy_runtime(from: &Path, to: &Path, checked: bool) -> std::io::Result<()> {
+    if checked {
+        let metadata = from.symlink_metadata()?;
+        if !metadata.is_dir() || crate::native_cache::linked(&metadata) {
+            return Err(std::io::Error::other(
+                "linked or invalid exact server runtime directory",
+            ));
+        }
+    }
     fs::create_dir_all(to)?;
     for entry in fs::read_dir(from)? {
         let entry = entry?;
         let destination = to.join(entry.file_name());
+        if checked {
+            let metadata = entry.metadata()?;
+            if crate::native_cache::linked(&metadata) || !(metadata.is_dir() || metadata.is_file())
+            {
+                return Err(std::io::Error::other(
+                    "linked or invalid exact server runtime entry",
+                ));
+            }
+        }
         if entry.file_type()?.is_dir() {
-            copy_runtime(&entry.path(), &destination)?;
+            copy_runtime(&entry.path(), &destination, checked)?;
         } else {
             horizon_platform::prepare::clone_or_copy(&entry.path(), &destination)?;
             fs::set_permissions(&destination, entry.metadata()?.permissions())?;
@@ -6084,6 +6289,96 @@ pub(crate) mod tests {
         assert_eq!(built.version, version);
         assert_eq!(built.left_out, [unfit]);
         assert_eq!(calls, 2);
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    #[cfg(all(
+        target_arch = "x86_64",
+        any(target_os = "linux", target_os = "windows")
+    ))]
+    fn prebuilt_only_server_refuses_source_or_incomplete_slots_before_export() {
+        if !in_own_home(
+            "native_mods::tests::prebuilt_only_server_refuses_source_or_incomplete_slots_before_export",
+        ) {
+            return;
+        }
+        let _guard = scratch_state();
+        let _offline = Operation::with(Err("offline".into()));
+        backend::Settings::load().allow_native_mods().unwrap();
+        let base = "developer-server-ready-only";
+        let failure = LeftOut {
+            id: "earshot".into(),
+            version: "0.3.0".into(),
+            why: isolate::Why::DidNotBuild(Some("legacy compiler cache".into())),
+        };
+        let (folder, client_version) = kept_build(base, &failure);
+        let package = folder.join("earshot");
+        let manifest_path = package.join(NATIVE_MANIFEST);
+        let original = fs::read_to_string(&manifest_path).unwrap();
+        let server_text = original.replace("[native]", "side='both'\n[native]");
+        let output_root = tempfile::tempdir().unwrap();
+        let instances_before = instances::list();
+        let selected_before = backend::Settings::load().selected;
+        let server_builds = root().join("server-builds");
+        let assert_refused = |name: &str, prebuilt_only: bool, expected: &str| {
+            trust_native_code();
+            let output = output_root.path().join(name);
+            let steps = std::cell::RefCell::new(Vec::new());
+            let error = build_server(
+                base,
+                &folder,
+                &output,
+                Some(Profile::Optimized),
+                ServerExport {
+                    prebuilt_only,
+                    ..ServerExport::default()
+                },
+                |step| steps.borrow_mut().push(step),
+                |_| false,
+            )
+            .unwrap_err()
+            .to_string();
+            assert!(error.contains(expected), "{error}");
+            assert!(!output.exists(), "refused server was exported");
+            assert!(
+                !steps.borrow().iter().any(|step| matches!(
+                    step,
+                    Step::Rust(_)
+                        | Step::Tool
+                        | Step::Source(_)
+                        | Step::Mixins
+                        | Step::Compile { .. }
+                        | Step::Crates
+                        | Step::PrebuiltMods(_)
+                        | Step::Mod { .. }
+                        | Step::Install
+                        | Step::Plan(Plan::UpToDate, _)
+                )),
+                "{:?}",
+                steps.borrow()
+            );
+        };
+        // A package that declares itself client-only is refused even with source.
+        assert_refused("client", true, "client-only");
+        fs::write(&manifest_path, server_text).unwrap();
+        assert_refused("source", true, "ready-made build");
+        // A preserved empty role slot is still evidence that a server ready
+        // variant was intended. The default command must not compile instead.
+        let host = rust_toolchain::host().unwrap();
+        let slot = package.join(horizon_platform::mod_package::prebuilt::folder_for(
+            A,
+            host.target,
+            horizon_platform::mod_package::sdk::Side::Server,
+        ));
+        fs::create_dir_all(slot).unwrap();
+        assert_refused("incomplete-default", false, "ready-made build");
+        assert_eq!(instances::list(), instances_before);
+        assert_eq!(backend::Settings::load().selected, selected_before);
+        assert!(backend::version_dir(&client_version)
+            .join(".installed")
+            .is_file());
+        assert!(!server_builds.exists() || fs::read_dir(server_builds).unwrap().next().is_none());
         fs::remove_dir_all(folder).unwrap();
     }
 
@@ -8072,6 +8367,42 @@ pub(crate) mod tests {
     /// The export's own gate: an output that already exists is refused before anything is
     /// downloaded or compiled (a base that isn't installed would refuse the build otherwise),
     /// and no instance is edited or version selected.
+    #[test]
+    fn prebuilt_only_server_export_refuses_changed_final_copy_without_publication() {
+        let root = tempfile::tempdir().unwrap();
+        let from = root.path().join("managed");
+        fs::create_dir(&from).unwrap();
+        let engine = Target::Server.binary();
+        fs::write(from.join(&engine), b"alterd").unwrap();
+        fs::write(from.join("libgame.so"), b"game").unwrap();
+        let expected = serde_json::json!({
+            "target": "server",
+            "route": "ready",
+            "ready_server_sdk_files": {
+                (engine): format!("{:x}", Sha256::digest(b"engine")),
+                "libgame.so": format!("{:x}", Sha256::digest(b"game")),
+            },
+        });
+        let mut installed = expected.clone();
+        installed["libraries"] = serde_json::json!([]);
+        fs::write(from.join("native-mods.json"), installed.to_string()).unwrap();
+        let output = root.path().join("new-server");
+        let error = export_checked(&from, &output, Some(&expected)).unwrap_err();
+        assert!(
+            error.contains("runtime file") && error.contains("changed"),
+            "{error}"
+        );
+        assert!(!output.exists());
+        assert!(!root
+            .path()
+            .join(format!(".new-server.{}.exporting", std::process::id()))
+            .exists());
+        assert_eq!(
+            fs::read(from.join(Target::Server.binary())).unwrap(),
+            b"alterd"
+        );
+    }
+
     #[test]
     fn a_server_build_refuses_an_existing_output_before_building() {
         let _guard = scratch_state();

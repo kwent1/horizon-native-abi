@@ -13,7 +13,9 @@ A `.hmod` with `[native]` may have any number of ready-made builds beside its ot
 
 ```text
 prebuilt/<game commit>/<platform>/build.json      the record
-prebuilt/<game commit>/<platform>/<library>       the mod, its patch library, and what they load
+prebuilt/<game commit>/<platform>/<library>       the client mod, its patch library, and what they load
+prebuilt/<game commit>/<platform>-server/build.json   dedicated server record
+prebuilt/<game commit>/<platform>-server/<library>    dedicated server mod and its dependencies
 ```
 
 `crates/horizon-mod-package/src/prebuilt.rs` reads and checks them. The platforms are those of the mod SDK: Windows'
@@ -24,13 +26,24 @@ from before this feature refuses a package with `prebuilt/`.
 game's own record, the digest of the source, each library with its SHA-256 and role, the game functions it changes, and
 the mods it links with the build of each.
 
-Standalone packages continue to use record version 1. Author-combined packages use record
+Standalone client packages continue to use record version 1. Author-combined client packages use record
 version 2: every member has the same ordered, exact group plan and final commitment, a
 per-member compiled library and dependency identity, and the compiler's body/line inventory.
 The first resolver-ordered member alone carries the shared patch and the union of changes.
 The group plan also binds the files retained when source is omitted (including the manifest,
 Cargo metadata and resources). The final commitment binds the actual library bytes. Launchers
 which cannot read version 2 must not load it as a standalone image.
+
+Standalone dedicated-server variants use record version 3, with the role encoded by the
+`-server` slot. The `target` still names the actual Rust triple (not a new ABI). Their
+`server` binding carries the complete `rustc -vV` fingerprint, the SDK's optimized
+`release` profile, and the SHA-256 of the retained non-source contents. The exact SDK
+record digest binds the server's features, compiler flags and file digests. The server's
+link identity covers the selected SDK, full compiler, source, actual mod library SHA-256
+and linked mod keys. The client and server slot for the same commit and triple coexist;
+`--add` replaces only the matching slot and only for the same mod version/source.
+Client v1 and v2 are unchanged. The initial supported dedicated SDKs are Linux x64 GNU
+and Windows x64 GNU; there is no role or architecture fallback.
 
 ## Which build is used
 
@@ -60,9 +73,50 @@ horizon-mixins tool revisions: no mod tool runs, and the installation record's
 `horizon_mixins` is `prebuilt-only`. The actual SDK and image checks still apply; the game
 SDK's own libraries may still need to be fetched.
 
-This is an explicit client command, not a change to the default launcher window or legacy
-standalone source-build behavior. A dedicated server export always compiles and does not
-accept this flag.
+This is an explicit client command, not a change to the default launcher window.
+
+### Dedicated server without a player compiler
+
+An author publishes a separate exact SDK role with:
+
+```sh
+horizon-launcher native-pack mods --server --output server-dist --version TAG --trust-native-code
+```
+
+Use the same source and `--add path/to/client.hmod` to retain matching client slots,
+and optionally `--without-source`. The author must use the corresponding dedicated
+server SDK and exact compiler. Publication checks the actual compiler inputs and full
+SDK inventory before and after compiling, using a fresh work unit. The resulting
+record binds both source and the files that remain when source is omitted.
+
+A server operator installs the checked packages (including a direct .hmod path or a
+folder of .hmods and projects) into a **new** export folder:
+
+```sh
+horizon-launcher native-build server-dist --version TAG --server-output /path/to/new-server \
+  --prebuilt-only --trust-native-code
+```
+
+The dedicated server accepts only the matching `-server` records. An integrated
+client/server installation still uses the client slot, independently of whether the
+manifest says `side = "both"` or `side = "server"`. A client-only native package
+is refused on a dedicated server. No missing image, stale compiler/SDK/profile,
+wrong role, mismatched dependency or unsupported combination is retried through
+Rust, a linker, or source tools in strict mode. Even without the explicit flag,
+an intended prebuilt dedicated-server slot (including an incomplete slot) requires
+the entire selected set to be ready; a legacy server source project with no
+intended server variant can still be compiled ordinarily. The v1 client slot never
+satisfies dedicated-server admission. There is no partial server export or instance
+selection: failure leaves the requested export path absent. The executable is
+`horizon-engine` (`.exe` on Windows), with the verified runtime files and
+`native-mods.json` identifying `target: server`, `route: ready`, and the precise
+SDK/compiler/profile. Pinned SDK runtime libraries can still be fetched; any
+exact-hash jar downloads still require `--allow-jar-downloads` as before.
+
+The initial server format is standalone. It does not support author-combined
+`--together` server groups, or a set mixing an intended server-ready variant with
+source-only builds, and explicitly refuses them rather than silently compiling or
+partially exporting. Existing client author groups are unaffected.
 
 ## Changes to one game function
 
@@ -128,4 +182,15 @@ asks the same approval for it. It can't show that a library was really made from
   SDK/missing-image refusal with bundled source, an all-refused set, stale installation repair,
   and an offline source-less fixture whose historical tool pin is deliberately changed without
   changing the actual ready image.
-  The dedicated-server and source-less negative-admission contracts are separate.
+- Standalone dedicated-server v3 has focused package, CLI, role selection, archive,
+  exact compiler/SDK identity and final export checks. For actual author/player acceptance,
+  build separate authentic client and dedicated SDKs from the same exact commit
+  (`tools/prebuilt_game.py build client-sdk` and `tools/prebuilt_game.py build server-sdk --server`).
+  Run `python tools/ci/prebuilt_server_check.py pack LAUNCHER client-sdk server-sdk packages`
+  on the author runner, then `python tools/ci/prebuilt_server_check.py play LAUNCHER client-sdk
+  server-sdk packages` on a clean player runner without Rust or compilers. This exercises
+  both archive forms, mixed-role variants, real headless dedicated/client startup markers,
+  and refusal without compilation/export; the fixture stops at intentionally absent
+  prepared game files, so it is not a gameplay, integrated-server tick, save or FPS test.
+  Use the same-run free SDK/launcher artifacts; this new acceptance harness still needs
+  its authentic SDK/game execution, not just its focused unit tests.

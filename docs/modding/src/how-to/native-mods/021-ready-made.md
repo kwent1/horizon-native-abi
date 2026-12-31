@@ -20,6 +20,7 @@ kind of computer. Upload that file.
 | `--version TAG` | Makes the build for that installed version, not the newest one. |
 | `--add FILE` | Also takes the ready-made builds in another `.hmod` of the same mod. Repeat it for several. |
 | `--without-source` | Leaves `src/` out. The mod then plays only where it has a ready-made build. |
+| `--server` | Builds a standalone exact dedicated-server variant (Linux x64 or Windows x64 GNU). Requires `side = "both"` or `side = "server"` and the dedicated SDK. |
 
 A ready-made build fits one version of the game and one platform. So make one on Windows, on Linux and on each kind of
 Mac you support, and join them with `--add`. The workflow below does that for you.
@@ -50,7 +51,38 @@ last file: the result plays on both. If you raise the mod's version, make the bu
   names both.
 - **A mod that uses another mod's code.** It has to be made with the same build of that mod that players have. Put the
   mods in one folder, run `native-pack` on that folder, and publish the files together.
-- **A dedicated server** exported with `--server-output` is always compiled.
+- **A dedicated server** uses its own exact compiled SDK. The client variant never stands in for a server
+  variant. With `--server` an author can provide a server-ready file; an integrated client still uses the
+  client variant even for a server-only mod.
+
+### Publish for dedicated servers
+
+Build a server variant of your mod with the same source and exact dedicated SDK;
+retain a matching client variant if you also publish to integrated clients:
+
+```sh
+horizon-launcher native-pack . --server --output server-dist --trust-native-code --add dist/my-mod-1.0.0.hmod
+```
+
+Change the example filename to your mod's actual published client package. You can
+repeat `--add FILE` for other slots, and choose `--without-source`. The published
+server variant is bound to the exact dedicated SDK, compiler, profile and runtime
+library bytes. It supports standalone mods, not `--together` server groups.
+
+To export a complete set without compiling anything on the server:
+
+```sh
+horizon-launcher native-build server-dist --server-output new-server --prebuilt-only --trust-native-code
+```
+
+Choose a new output folder. The launcher exports the verified `horizon-engine`
+and its libraries; it does not change a client instance. If any selected native
+package has no valid server-ready image, it refuses the export instead of compiling
+or leaving a mod out. A legacy server source project with no intended ready server
+variant remains buildable without the strict flag; an incomplete or mismatched
+server-ready variant does not silently compile even with source supplied.
+
+More details: [Ready-made native mods](../../../../ready-made-native-mods.md).
 
 ### Publish a coordinated group without player compilation
 

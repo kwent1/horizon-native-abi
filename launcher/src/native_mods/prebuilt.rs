@@ -433,7 +433,11 @@ impl Package {
     /// The three slices as one folder at `into`, linked file by file (copied where a link can't
     /// be made): the folder the engine and registry routes build against.
     pub(super) fn whole(&self, into: &Path) -> Result<PathBuf, String> {
-        let _ = fs::remove_dir_all(into);
+        if let Err(error) = fs::remove_dir_all(into) {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                return Err(format!("{}: {error}", into.display()));
+            }
+        }
         for slice in [&self.runtime, &self.api, &self.engine] {
             link_tree(slice, slice, into)?;
         }
@@ -1692,6 +1696,29 @@ pub(super) fn game_libraries(sdk: &Identity, game: &Path) -> Result<Vec<PathBuf>
 #[cfg(test)]
 mod group_patching_tests {
     use super::*;
+
+    #[test]
+    fn combined_sdk_refuses_a_destination_that_cannot_be_cleared() {
+        let root = tempfile::tempdir().unwrap();
+        let package = Package::at(&root.path().join("sdk"));
+        for slice in [&package.runtime, &package.api, &package.engine] {
+            fs::create_dir_all(slice).unwrap();
+        }
+        fs::write(package.runtime.join("runtime.txt"), b"real SDK file").unwrap();
+        let combined = root.path().join("combined");
+        fs::write(&combined, b"unrelated ordinary file").unwrap();
+        assert!(package.whole(&combined).is_err());
+        assert_eq!(fs::read(&combined).unwrap(), b"unrelated ordinary file");
+        fs::remove_file(&combined).unwrap();
+        fs::create_dir(&combined).unwrap();
+        fs::write(combined.join("old.txt"), b"stale").unwrap();
+        package.whole(&combined).unwrap();
+        assert!(!combined.join("old.txt").exists());
+        assert_eq!(
+            fs::read(combined.join("runtime.txt")).unwrap(),
+            b"real SDK file"
+        );
+    }
 
     #[test]
     fn author_group_publications_never_reuse_an_old_output_unit() {

@@ -27,11 +27,23 @@ horizon-launcher native-build FOLDER --server-output DIR --version TAG --trust-n
 
 `--trust-native-code` saves your consent to run unsandboxed native code. You can omit it when
 consent is saved. Optional flags include `--profile PROFILE` and `--allow-jar-downloads`.
+Native mods must declare `side = "both"` or `side = "server"`; a client-only package is refused.
 
-The command exports a standalone dedicated-server engine into `DIR`, which must not exist. `FOLDER` (a mod folder or a
-folder of them) is required. The export does not select, edit or launch an instance.
-It uses the pinned prebuilt dedicated-server SDK and builds only the mods and native
-function-replacement libraries, never the game. `--version` pins the Horizon release/Nightly
+Authors can [publish exact ready-made dedicated-server packages](021-ready-made.md#publish-for-dedicated-servers)
+with `native-pack --server`. If the author already provided matching server images,
+export without invoking Rust or a linker by supplying `--prebuilt-only`:
+
+```sh
+horizon-launcher native-build packages/ --server-output DIR --version TAG --prebuilt-only --trust-native-code
+```
+
+The command exports a standalone dedicated-server engine into `DIR`, which must not exist.
+Supply a native mod project, a native .hmod, or a folder of them. The export does not select, edit or launch an instance.
+It uses the pinned prebuilt dedicated-server SDK. If no server-ready variant was intended and
+you do not request `--prebuilt-only`, the legacy source project path builds only the mods and
+native function-replacement libraries, never the game. A strict export or an intended server
+ready variant requires all the selected native images to match; it will never fall back to
+source compilation or leave part of the set out. `--version` pins the Horizon release/Nightly
 for reproducibility. The export holds the engine executable, prepared resources,
 `horizon-native-mods/<id>/` projects and provenance `native-mods.json`, and prints the exported engine executable's path. Use that value for `engine.path`.
 The export lives outside managed cache folders and runs on the same OS/architecture as the host.

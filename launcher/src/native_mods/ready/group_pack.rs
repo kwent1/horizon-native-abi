@@ -36,6 +36,16 @@ pub(in crate::native_mods) fn verify_author_sdk(
     {
         return Err("the author group's compiled SDK identity doesn't match its plan".into());
     }
+    verify_sdk_files(game, &plan.sdk_sha256, &record.files)
+}
+
+/// Shared author-side exact byte inventory: server publication and client groups
+/// have the same pinned SDK slices, and neither may trust the length cache stamp.
+pub(in crate::native_mods) fn verify_sdk_files(
+    game: &prebuilt::Package,
+    sdk_sha256: &str,
+    files: &BTreeMap<String, String>,
+) -> Result<(), String> {
     fn walk(
         root: &Path,
         dir: &Path,
@@ -45,21 +55,21 @@ pub(in crate::native_mods) fn verify_author_sdk(
     ) -> Result<(), String> {
         let metadata = dir.symlink_metadata().map_err(|e| e.to_string())?;
         if !metadata.is_dir() || crate::native_cache::linked(&metadata) {
-            return Err("the author group's SDK has a linked or invalid slice directory".into());
+            return Err("the author's pinned SDK has a linked or invalid slice directory".into());
         }
         for entry in fs::read_dir(dir).map_err(|e| e.to_string())? {
             super::super::check_cancelled()?;
             let path = entry.map_err(|e| e.to_string())?.path();
             let meta = path.symlink_metadata().map_err(|e| e.to_string())?;
             if crate::native_cache::linked(&meta) {
-                return Err("the author group's SDK has a linked input".into());
+                return Err("the author's pinned SDK has a linked input".into());
             }
             if meta.is_dir() {
                 walk(root, &path, record, seen, identity)?;
                 continue;
             }
             if !meta.is_file() {
-                return Err("the author group's SDK has an invalid input".into());
+                return Err("the author's pinned SDK has an invalid input".into());
             }
             if path == identity {
                 continue;
@@ -85,12 +95,12 @@ pub(in crate::native_mods) fn verify_author_sdk(
     for slice in [&game.runtime, &game.api, &game.engine] {
         crate::native_cache::checked_tree(&crate::backend::build_dir(), slice)
             .map_err(super::super::cache_error)?;
-        walk(slice, slice, &record.files, &mut seen, &identity)?;
+        walk(slice, slice, files, &mut seen, &identity)?;
     }
-    if record.files.keys().any(|name| !seen.contains(name))
-        || library_record::sha256(&identity)? != plan.sdk_sha256
+    if files.keys().any(|name| !seen.contains(name))
+        || library_record::sha256(&identity)? != sdk_sha256
     {
-        return Err("the author group's SDK is incomplete or its record changed".into());
+        return Err("the author's pinned SDK is incomplete or its record changed".into());
     }
     Ok(())
 }
@@ -291,6 +301,7 @@ fn files_for(built: &BuiltGroup, id: &str) -> Result<BTreeMap<String, Vec<u8>>, 
         link: member.link.clone(),
         links: member.links.clone(),
         group: Some(group.clone()),
+        server: None,
     };
     let mut files = BTreeMap::new();
     for library in &build.libraries {

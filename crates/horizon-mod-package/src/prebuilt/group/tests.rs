@@ -102,6 +102,7 @@ fn build(group: &Group, id: &str) -> Build {
         link: member.link.clone(),
         links: member.links.clone(),
         group: Some(group.clone()),
+        server: None,
     }
 }
 
@@ -203,5 +204,51 @@ fn rejects_conflicting_support_or_missing_real_body() {
         Group::new(group.plan.clone(), members, group.patch.clone())
             .unwrap_err()
             .contains("no compiled body")
+    );
+}
+
+#[test]
+fn client_group_records_cannot_occupy_a_server_slot_or_carry_a_server_binding() {
+    use crate::prebuilt::{SERVER_RECORD_VERSION, ServerBinding, Side, slot};
+    let mut first = build(&fixture(), "first");
+    // The optional v3 binding is absent from version 2's serialized bytes.
+    assert!(
+        serde_json::to_value(&first)
+            .unwrap()
+            .get("server")
+            .is_none()
+    );
+    let server_slot = slot(&first.target, Side::Server);
+    assert!(
+        Build::parse(
+            &serde_json::to_vec(&first).unwrap(),
+            &first.horizon,
+            &server_slot
+        )
+        .unwrap_err()
+        .contains("another SDK side")
+    );
+    first.server = Some(ServerBinding {
+        rustc: format!(
+            "rustc {}\nhost: {}\nrelease: {}",
+            first.rust, first.target, first.rust
+        ),
+        profile: "release".into(),
+        retained_sha256: sha('9'),
+    });
+    assert!(
+        parse(&first)
+            .unwrap_err()
+            .contains("dedicated-server group")
+    );
+    first.version = SERVER_RECORD_VERSION;
+    assert!(
+        Build::parse(
+            &serde_json::to_vec(&first).unwrap(),
+            &first.horizon,
+            &server_slot
+        )
+        .unwrap_err()
+        .contains("dedicated-server group")
     );
 }

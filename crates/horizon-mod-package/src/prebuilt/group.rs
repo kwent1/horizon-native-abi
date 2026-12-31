@@ -1,6 +1,9 @@
 //! Version 2 records for one author-combined exact-build client patch. Every member carries
 //! the same bounded group record; the patch itself belongs only to the first resolved member.
-use super::{Build, GROUP_RECORD_VERSION, Library, RECORD_VERSION, Role, TARGETS, library_file};
+use super::{
+    Build, GROUP_RECORD_VERSION, Library, RECORD_VERSION, Role, SERVER_RECORD_VERSION, TARGETS,
+    digest, library_file,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -54,13 +57,6 @@ pub struct Group {
     pub members: Vec<GroupMember>,
     pub patch: Library,
     pub commitment: String,
-}
-
-fn digest(value: &str) -> bool {
-    value.len() == 64
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 fn sorted_unique(values: &[String], limit: usize, length: usize) -> bool {
@@ -280,12 +276,15 @@ impl Build {
     /// its whole function union; other members still carry independent per-member attribution.
     pub fn validate_group(&self) -> Result<(), String> {
         let Some(group) = &self.group else {
-            return if self.version == RECORD_VERSION {
+            return if [RECORD_VERSION, SERVER_RECORD_VERSION].contains(&self.version) {
                 Ok(())
             } else {
                 Err("group record is missing".into())
             };
         };
+        if self.version == SERVER_RECORD_VERSION || self.server.is_some() {
+            return Err("dedicated-server group packages are not supported".into());
+        }
         if self.version != GROUP_RECORD_VERSION {
             return Err(
                 "standalone prebuilt format cannot contain an author-combined group".into(),

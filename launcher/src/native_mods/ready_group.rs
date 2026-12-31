@@ -2,7 +2,9 @@
 //! are in the current resolver's order; their builds have already been checked against
 //! the actual package files. Never infer the selected dependency set or retained files
 //! from the offered group commitment itself.
-use horizon_platform::mod_package::prebuilt::{Build, Group, RECORD_VERSION};
+use horizon_platform::mod_package::prebuilt::{
+    Build, Group, RECORD_VERSION, SERVER_RECORD_VERSION,
+};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) struct Candidate<'a> {
@@ -32,9 +34,11 @@ fn record<'a>(candidate: &Candidate<'a>) -> Option<&'a Group> {
 
 fn grouped(candidate: &Candidate<'_>) -> bool {
     candidate.group_required
-        || candidate
-            .build
-            .is_some_and(|build| build.group.is_some() || build.version != RECORD_VERSION)
+        || candidate.build.is_some_and(|build| {
+            build.group.is_some()
+                || ![RECORD_VERSION, SERVER_RECORD_VERSION].contains(&build.version)
+                || (build.version == SERVER_RECORD_VERSION && build.validate_server().is_err())
+        })
 }
 
 /// Expand a failure of one group member, even if its selected image was filtered. A
@@ -322,6 +326,7 @@ mod tests {
             link: member.link.clone(),
             links: member.links.clone(),
             group: Some(group.clone()),
+            server: None,
         }
     }
 
@@ -422,6 +427,7 @@ mod tests {
                 link: "f".repeat(64),
                 links: BTreeMap::new(),
                 group: None,
+                server: None,
             };
             Self {
                 group,

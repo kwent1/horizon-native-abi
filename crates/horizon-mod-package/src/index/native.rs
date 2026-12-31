@@ -288,6 +288,22 @@ impl Bundle {
 
     /// [`Self::read`] under `rules`.
     pub fn read_with(path: &Path, rules: crate::manifest::Rules) -> Result<Self, String> {
+        Self::read_with_intent(path, rules).map(|(bundle, _)| bundle)
+    }
+
+    /// Read the same checked native archive and report whether it offered a dedicated
+    /// server slot, even an empty or unsupported one. A server installer must not
+    /// mistake missing files in that slot for permission to compile bundled source.
+    /// The flag is derived from the same open and validated ZIP, before directories
+    /// are omitted from the byte map. Ordinary client reads keep their existing API.
+    pub fn read_with_server_intent(path: &Path) -> Result<(Self, bool), String> {
+        Self::read_with_intent(path, crate::manifest::Rules::Current)
+    }
+
+    fn read_with_intent(
+        path: &Path,
+        rules: crate::manifest::Rules,
+    ) -> Result<(Self, bool), String> {
         let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
         let mut zip = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
         let package = crate::Package::read_zip_with(&mut zip, rules)?;
@@ -295,12 +311,20 @@ impl Bundle {
             return Err("not a native package".into());
         }
         let mut files = BTreeMap::new();
+        let mut server_intent = false;
         for i in 0..zip.len() {
             let mut entry = zip.by_index(i).map_err(|e| e.to_string())?;
+            let name = entry.name().map_err(|e| e.to_string())?.into_owned();
+            // Package::read_zip_with already checked every path and all duplicate
+            // entries. Do not require a supported target or a record here: an
+            // incomplete/foreign server slot is still an offered server build.
+            let mut parts = name.split('/');
+            server_intent |= parts.next() == Some(crate::prebuilt::FOLDER)
+                && parts.next().is_some_and(|revision| !revision.is_empty())
+                && parts.next().is_some_and(|slot| slot.ends_with("-server"));
             if entry.is_dir() {
                 continue;
             }
-            let name = entry.name().map_err(|e| e.to_string())?.into_owned();
             let size = entry.size();
             let mut bytes = Vec::new();
             (&mut entry)
@@ -312,10 +336,13 @@ impl Bundle {
             }
             files.insert(name, bytes);
         }
-        Ok(Self {
-            manifest: package.manifest,
-            files,
-        })
+        Ok((
+            Self {
+                manifest: package.manifest,
+                files,
+            },
+            server_intent,
+        ))
     }
 
     /// Registry facts from the one package manifest, never Cargo metadata.
@@ -337,6 +364,46 @@ impl Bundle {
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn empty_server_slot_intent_survives_the_checked_archive_reader() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ready.hmod");
+        let revision = "a".repeat(40);
+        let manifest = format!(
+            "id='fixture'\nname='Fixture'\nversion='0.1.0'\napi='0.2'\nside='both'\ncapabilities=['registries']\n[native]\ngame='26.3'\nhorizon='{revision}'\nmixins='{}'\n",
+            "b".repeat(40)
+        );
+        for (slot, expected) in [
+            ("x86_64-unknown-linux-gnu-server", true),
+            // Even an unsupported empty role slot is not consent for compilation.
+            ("unsupported-target-server", true),
+            ("x86_64-unknown-linux-gnu", false),
+        ] {
+            let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+            let options = zip::write::SimpleFileOptions::default();
+            for (name, bytes) in [
+                (crate::manifest::MANIFEST, manifest.as_bytes()),
+                (
+                    "Cargo.toml",
+                    b"[package]\nname='fixture'\nversion='0.1.0'\n",
+                ),
+                ("src/lib.rs", b"pub fn fixture() {}\n"),
+            ] {
+                zip.start_file(name, options).unwrap();
+                zip.write_all(bytes).unwrap();
+            }
+            let empty = format!("prebuilt/{revision}/{slot}/");
+            zip.add_directory(&empty, options).unwrap();
+            zip.finish().unwrap();
+            let (bundle, intent) = Bundle::read_with_server_intent(&path).unwrap();
+            assert_eq!(intent, expected, "{slot}");
+            assert!(bundle.files.contains_key("src/lib.rs"));
+            assert!(!bundle.files.contains_key(&empty));
+            // Ordinary client callers still receive the same checked source bytes.
+            assert_eq!(Bundle::read(&path).unwrap().files, bundle.files);
+        }
+    }
 
     #[test]
     fn an_oversized_manifest_cannot_supply_a_declared_id() {
