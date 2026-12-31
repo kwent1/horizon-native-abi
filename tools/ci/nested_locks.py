@@ -28,6 +28,7 @@ ROOT = Path(__file__).resolve().parents[2]
 EXCLUDED = {
     # Its horizon-mod-api dependency points into .horizon/sdk/, which tools/ci/fn_replace_check.sh generates first.
     "tools/ci/fn-replace-check/registry/Cargo.lock": "needs the SDK fn_replace_check.sh generates",
+    "tools/ci/ready-made-check/line_crate/Cargo.lock": "needs the SDK the launcher's mod build generates",
 }
 
 # cargo's message when --locked stops a lock change (src/cargo/ops/lockfile.rs), in both wordings: cargo up to at least

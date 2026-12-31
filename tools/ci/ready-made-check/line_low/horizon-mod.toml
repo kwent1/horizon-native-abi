@@ -1,0 +1,27 @@
+id = "line_low"
+name = "Ready-made check: low"
+version = "0.1.0"
+description = "A result change and a start change of the default importance"
+authors = []
+api = "0.2"
+side = "both"
+capabilities = ["registries"]
+
+[native]
+game = "GAME"
+horizon = "HEAD"
+mixins = "MIXINS"
+
+[[native.mixin]]
+id = "returned"
+target = "horizon_client::game::loading_screen::missing_resources"
+kind = "RETURN"
+helper = "src/mixins/returned.rs"
+bindings = [{ name = "value", ty = "Option<String>", value = "$value" }]
+
+[[native.mixin]]
+id = "head"
+target = "horizon_client::game::startup_progress::install"
+kind = "HEAD"
+helper = "src/mixins/head.rs"
+bindings = [{ name = "dedicated", ty = "bool", value = "dedicated" }]

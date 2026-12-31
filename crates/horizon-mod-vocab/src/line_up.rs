@@ -33,15 +33,17 @@ pub fn order(places: &[Place<'_>]) -> Vec<usize> {
     });
     let mut out = Vec::with_capacity(left.len());
     while !left.is_empty() {
-        // Whether a mod still waiting has asked to run before this one.
-        let waits = |index: &usize| {
-            let id = places[*index].mod_id;
-            let first =
-                |other: &usize| places[*other].mod_id != id && places[*other].before.contains(&id);
-            left.iter().any(first)
-        };
+        // The next by its number, or the first that has asked to run before it, or before that one.
         // Mods that each ask to be before the other keep the order of their numbers.
-        let next = left.iter().position(|index| !waits(index)).unwrap_or(0);
+        let mut next = 0;
+        let mut passed = vec![places[left[0]].mod_id];
+        while let Some(at) = left.iter().position(|index| {
+            let place = &places[*index];
+            place.before.contains(&places[left[next]].mod_id) && !passed.contains(&place.mod_id)
+        }) {
+            next = at;
+            passed.push(places[left[at]].mod_id);
+        }
         out.push(left.remove(next));
     }
     out
@@ -204,7 +206,8 @@ mod tests {
             place("b", 300, &[]),
             place("c", 1, &["a"]),
         ];
-        assert_eq!(ordered(&places), ["b", "c", "a"]);
+        // It comes right before that one, and the others stay where they are.
+        assert_eq!(ordered(&places), ["c", "a", "b"]);
         // Two that each want to be first keep their numbers' order.
         let places = [place("a", 1, &["b"]), place("b", 2, &["a"])];
         assert_eq!(ordered(&places), ["b", "a"]);
