@@ -29,7 +29,7 @@ fn import_name(id: u32) -> &'static str {
     static NAMES: OnceLock<Vec<&'static str>> = OnceLock::new();
     NAMES
         .get_or_init(|| {
-            let calls = mod_api::call_layouts().into_iter();
+            let calls = mod_api::native_call_layouts().into_iter();
             calls
                 .filter(|(_, _, export)| !export)
                 .map(|(name, _, _)| name)
