@@ -1,4 +1,4 @@
-"""Compare what native mod calls cost before and after a change (docs/native-abi-package.md).
+"""Compare what native mod calls cost before and after a change (crates/horizon-mod-native-bridge/README.md).
 
 Run from the repository: python tools/native_call_cost.py [--base COMMIT] [--rounds N]
 
