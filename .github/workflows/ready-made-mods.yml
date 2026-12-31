@@ -165,9 +165,9 @@ jobs:
           if [ "$RUNNER_OS" = Linux ]; then
             sudo rm -f /usr/bin/{cc,gcc,g++,c++,clang,ld}* /usr/bin/x86_64-linux-gnu-{gcc,g++,ld}*
           else
-            rm -rf /c/mingw64 /c/msys64
+            rm -rf /c/mingw64 /c/msys64 /c/Strawberry '/c/Program Files/LLVM'
           fi
           for tool in rustc cargo gcc cc clang; do
-            if command -v "$tool"; then echo "$tool is still here"; [ "$tool" = clang ] || exit 1; fi
+            if command -v "$tool"; then echo "$tool is still here"; exit 1; fi
           done
       - run: python tools/ci/ready_made_check.py play bin/horizon-launcher* prebuilt packages
