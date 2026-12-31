@@ -220,8 +220,8 @@ python tools/test_native_bridge.py
 ### Cost by stage and argument shape
 
 `shapes` times an empty hook, a resource scope, the phase check, the codec, a
-copy and nine kinds of call. Every check stays on. Give it a shape's number
-(9 for the empty hook) to repeat that one under a sampling profiler.
+copy and twelve kinds of call. Every check stays on. Give it a shape's number
+(12 for the empty hook) to repeat that one under a sampling profiler.
 
 ```powershell
 cargo build --release --locked -p horizon-mod-native-bridge --features host,guest --example shapes_probe --example shapes
@@ -253,6 +253,20 @@ Short texts are written on the module's stack since then. In a third session,
 which ran faster, that took the call answered with a `LevelRef` from 61 to 55 ns
 and the one answered with a `String` from 74 to 68 ns. The other calls stayed
 as they were.
+
+Items and NBT are written and read without two costs of their published codecs:
+clearing 40 KB for the deepest possible tree before each tag, and copying an
+item's components twice. The bytes are the same. In a fourth session, six runs
+of each build in turn gave these medians:
+
+| Call | Codec | Now | Rust |
+| --- | ---: | ---: | ---: |
+| `(&ItemStack, f32) -> Option<f32>` | 74 | 71 | 2 |
+| The same, with a name and enchantment | 1,085 | 440 | 2 |
+| `(&ItemStack) -> Option<ItemStack>` | 140 | 131 | 12 |
+
+What is left for an item with components is mostly allocation: the game builds
+its own tree of them from the bytes. A Rust build passes a pointer.
 
 The empty hook now also takes the profiler's mark, which came with the missing
 calls. The same calls take 1 to 34 ns in a Rust build of the probe, and 1 to

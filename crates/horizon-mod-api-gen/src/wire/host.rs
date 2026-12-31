@@ -3,7 +3,11 @@
 //! encode: impl FnOnce(&mut Writer), decode: impl FnOnce(&mut Reader<'_>) -> Result<R, WireError>) -> Option<R>`.
 //! `None` means refused/trapped; the runtime poisons the group before returning it.
 use super::older_events::Grown;
-use super::{Method, calls::*, ty::Ty};
+use super::{
+    Method,
+    calls::*,
+    ty::{Ty, Types},
+};
 use heck::ToSnakeCase;
 use std::fmt::Write;
 
@@ -202,7 +206,17 @@ fn supported_resource(ty: &Ty) -> bool {
         _ => false,
     }
 }
-pub(super) fn put(ty: &Ty, expr: &str) -> String {
+fn put(types: &Types<'_>, ty: &Ty, expr: &str) -> String {
+    match nbt(types, ty) {
+        true => {
+            let place = if matches!(ty, Ty::Ref(..)) { "*" } else { "" };
+            format!("mod_api::native_calls::put_nbt(w, &{place}{expr});")
+        }
+        false => put_codec(ty, expr),
+    }
+}
+/// Writes a value with its published codec.
+pub(super) fn put_codec(ty: &Ty, expr: &str) -> String {
     match ty {
         Ty::Ref(..) => format!("w.put(&*{expr});"),
         Ty::Str(super::ty::Str::Borrowed | super::ty::Str::Static)
@@ -335,7 +349,7 @@ fn event_input(
                 {
                     put.push_str(&super::calls::snapshot(types, ty, &path).unwrap());
                 } else {
-                    put.push_str(&self::put(ty, &path));
+                    put.push_str(&self::put(types, ty, &path));
                 }
             }
         }
@@ -860,7 +874,7 @@ impl Cx {
                 take = match ty {
                     Ty::Array(item, _) if native && matches!(**item, Ty::Prim(_)) =>
                         "super::host::take_array(input)",
-                    _ => "input.take()",
+                    _ => take_input(types, ty),
                 }
             )
             .unwrap();
@@ -890,6 +904,8 @@ impl Cx {
         } else if matches!(&m.ret, Ty::Named(d) if types.defs[*d].rust == "mod_api::TicketController")
         {
             "mod_api::wire::published::put_ticket_controller(out, answer);".into()
+        } else if nbt(types, &m.ret) {
+            "mod_api::native_calls::put_nbt_owned(out, answer);".into()
         } else if matches!(&m.ret,Ty::Option(t) if matches!(**t,Ty::Str(super::ty::Str::Borrowed | super::ty::Str::Static) | Ty::Ref(..) | Ty::List(_,super::ty::List::Slice)))
         {
             "out.put_opt(answer);".into()
@@ -1303,7 +1319,9 @@ impl Cx {
                                     | Ty::Str(super::ty::Str::Borrowed)
                                     | Ty::List(_, super::ty::List::Slice)
                             )) {
-                                self::put(ty, &format!("p{i}"))
+                                self::put(types, ty, &format!("p{i}"))
+                            } else if nbt(types, ty) {
+                                format!("mod_api::native_calls::put_nbt_owned(w, p{i});")
                             } else {
                                 format!("w.put_owned(p{i});")
                             });
@@ -1346,11 +1364,15 @@ impl Cx {
                     let isolate = m.owner == "Hooks" && isolated_hooks.contains(&m.name);
                     fallback(types, m, Some("crate::wasm_call_refusal()"), isolate)
                 };
+                let take_answer = match nbt(types, &m.ret) {
+                    true => "mod_api::native_calls::take_nbt(r)",
+                    false => "r.take()",
+                };
                 let mut method = String::new();
                 if payload_handler {
-                    writeln!(method,"{sig} {{ let mut frame = Frame::default(); {setup} match self.module.call_payload(frame, {id}, Some(self.index), |w| {{ {put} }}, |r| {{ let answer: {} = r.take()?; {take} if !r.rest().is_empty() {{ return Err(WireError::Tag(u32::MAX)); }} Ok({tuple}) }}) {{ Ok(Some({tuple})) => {{ {apply} match answer {{ Err(mod_api::PayloadHandleError::Busy {{ holder, .. }}) => Err(mod_api::PayloadHandleError::Busy {{ payload: p0, holder }}), answer => answer }} }}, Ok(None) => {refusal}, Err(holder) => Err(mod_api::PayloadHandleError::Busy {{ payload: p0, holder }}) }} }}",rust_ty(types,&m.ret,true)).unwrap();
+                    writeln!(method,"{sig} {{ let mut frame = Frame::default(); {setup} match self.module.call_payload(frame, {id}, Some(self.index), |w| {{ {put} }}, |r| {{ let answer: {} = {take_answer}?; {take} if !r.rest().is_empty() {{ return Err(WireError::Tag(u32::MAX)); }} Ok({tuple}) }}) {{ Ok(Some({tuple})) => {{ {apply} match answer {{ Err(mod_api::PayloadHandleError::Busy {{ holder, .. }}) => Err(mod_api::PayloadHandleError::Busy {{ payload: p0, holder }}), answer => answer }} }}, Ok(None) => {refusal}, Err(holder) => Err(mod_api::PayloadHandleError::Busy {{ payload: p0, holder }}) }} }}",rust_ty(types,&m.ret,true)).unwrap();
                 } else {
-                    writeln!(method,"{sig} {{ let mut frame = Frame::default(); {setup} match self{module}.call({class}, frame, {id}, {}, |w| {{ {put} }}, |r| {{ let answer: {} = r.take()?; {take} if !r.rest().is_empty() {{ return Err(WireError::Tag(u32::MAX)); }} Ok({tuple}) }}) {{ Some({tuple}) => {{ {apply} answer }}, None => {} }} }}",if receiver=="WasmMod" {"None"} else {"Some(self.index)"},rust_ty(types,&m.ret,true),refusal,module=if receiver=="WasmMod" {""} else {".module"}).unwrap();
+                    writeln!(method,"{sig} {{ let mut frame = Frame::default(); {setup} match self{module}.call({class}, frame, {id}, {}, |w| {{ {put} }}, |r| {{ let answer: {} = {take_answer}?; {take} if !r.rest().is_empty() {{ return Err(WireError::Tag(u32::MAX)); }} Ok({tuple}) }}) {{ Some({tuple}) => {{ {apply} answer }}, None => {} }} }}",if receiver=="WasmMod" {"None"} else {"Some(self.index)"},rust_ty(types,&m.ret,true),refusal,module=if receiver=="WasmMod" {""} else {".module"}).unwrap();
                 }
                 if let Some(event) = prepared_event {
                     let name = &m.name;

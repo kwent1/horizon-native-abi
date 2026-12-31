@@ -13,6 +13,25 @@ pub extern "C" fn shapes_select(shape: u32, times: u32) {
     TIMES.store(times, Relaxed);
 }
 
+pub const SWORD: &str = "minecraft:iron_sword";
+/// A worn sword, as most calls about an item carry it.
+pub fn sword(item: ItemKey) -> ItemStack {
+    let mut stack = ItemStack::of(item);
+    stack.set_damage(12);
+    stack
+}
+/// The same sword with a name and an enchantment.
+pub fn named_sword(item: ItemKey) -> ItemStack {
+    let patch =
+        r#"{"minecraft:custom_name":"Edge","minecraft:enchantments":{"minecraft:sharpness":5}}"#;
+    let Ok(Tag::Compound(patch)) = parse_snbt(patch) else {
+        panic!("the patch is a compound")
+    };
+    let mut stack = sword(item);
+    stack.set_components(patch).unwrap();
+    stack
+}
+
 #[derive(Default)]
 pub struct Shapes;
 
@@ -47,6 +66,25 @@ impl Hooks for Shapes {
                 );
                 assert_eq!(black_box(batch).unwrap().0, 32);
             }),
+            9 | 10 => {
+                let item = host.item_key(&Identifier::parse(SWORD).unwrap()).unwrap();
+                let stack = if SHAPE.load(Relaxed) == 9 {
+                    sword(item)
+                } else {
+                    named_sword(item)
+                };
+                times.for_each(|_| {
+                    let damage = host.item_modify_damage(black_box(&stack), black_box(6.0));
+                    assert_eq!(black_box(damage), Some(7.0));
+                });
+            }
+            11 => {
+                let stack = sword(host.item_key(&Identifier::parse(SWORD).unwrap()).unwrap());
+                times.for_each(|_| {
+                    let left = host.item_crafting_remainder(black_box(&stack));
+                    assert_eq!(black_box(left).unwrap().count(), 1);
+                });
+            }
             other => panic!("unknown shape {other}"),
         }
     }

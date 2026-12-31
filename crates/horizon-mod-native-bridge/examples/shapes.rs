@@ -1,6 +1,6 @@
 //! What one native call costs, by stage and by argument shape. Every check stays on.
 //! Usage: `shapes <shapes_probe library> [shape]`, a trusted local build. Prints CSV, nanoseconds
-//! each. With a shape's number, or 9 for an empty hook, it repeats that one for a sampling profiler.
+//! each. With a shape's number, or 12 for an empty hook, it repeats that one for a sampling profiler.
 #[path = "shared/shapes.rs"]
 mod reference;
 use horizon_mod_native_bridge::Module;
@@ -9,13 +9,26 @@ use std::{hint::black_box, rc::Rc, time::Instant};
 
 struct World(HudMode);
 impl Host for World {}
-mod_api::impl_host_areas!(World, except(entities));
+mod_api::impl_host_areas!(World, except(block_states, entities, items));
 impl EntitiesHost for World {
     fn level(&self, _: &str) -> Option<LevelRef> {
         Some(level())
     }
     fn entity_is_valid(&self, entity: EntityRef) -> bool {
         entity.id() == 77
+    }
+}
+impl BlockStatesHost for World {
+    fn item_crafting_remainder(&self, stack: &ItemStack) -> Option<ItemStack> {
+        Some(stack.clone())
+    }
+}
+impl ItemsHost for World {
+    fn item_key(&self, id: &Identifier) -> Option<ItemKey> {
+        mod_api::__private::item_key_by_identifier(id)
+    }
+    fn item_modify_damage(&self, stack: &ItemStack, damage: f32) -> Option<f32> {
+        Some(damage + stack.count() as f32)
     }
 }
 impl ClientHost for World {}
@@ -67,7 +80,7 @@ impl ResourceCodec for NoResources {
     }
 }
 
-const SHAPES: [&str; 9] = [
+const SHAPES: [&str; 12] = [
     "() -> bool",
     "() -> enum",
     "(enum) -> ()",
@@ -77,6 +90,9 @@ const SHAPES: [&str; 9] = [
     "(&str) -> Option<LevelRef>",
     "(&str) -> Option<String>",
     "(LevelRef,box) -> 64 ids",
+    "(&ItemStack,f32) -> Option<f32>",
+    "the same, with a name and enchantment",
+    "(&ItemStack) -> Option<ItemStack>",
 ];
 
 /// The median of 15 blocks, each long enough for the clock.
@@ -127,6 +143,7 @@ fn codec<A: Wire, R: Wire>(name: &str, args: impl Fn() -> A, answer: impl Fn() -
 
 fn main() {
     mod_api::__private::initialize().expect("install Horizon's phase and resource providers");
+    mod_api::__private::resolve_items([reference::SWORD]).unwrap();
     let _world = mod_api::__private::PhaseOwner::scope(mod_api::__private::ModPhase::World);
     let path = std::env::args().nth(1).expect("the shapes_probe library");
     // SAFETY: the tool is given only a trusted, freshly built probe.
@@ -161,7 +178,7 @@ fn main() {
     if let Some(shape) = std::env::args().nth(2) {
         let shape = shape.parse::<u32>().expect("a shape's number");
         // SAFETY: setting two atomics in the pinned probe.
-        unsafe { select(shape % 9, if shape == 9 { 0 } else { 1000 }) };
+        unsafe { select(shape % 12, if shape == 12 { 0 } else { 1000 }) };
         let end = Instant::now() + std::time::Duration::from_secs(5);
         while Instant::now() < end {
             for _ in 0..1000 {
@@ -195,6 +212,10 @@ fn main() {
         || String::from("minecraft:overworld"),
         || Some(level()),
     );
+    let item = mod_api::__private::item_key(reference::SWORD).unwrap();
+    let named = reference::named_sword(item);
+    codec("item", || reference::sword(item), || Some(1.0f32));
+    codec("item with components", || named.clone(), || Some(1.0f32));
     codec(
         "batch",
         || (level(), (1.0f64, 2.0f64, 3.0f64), (4.0f64, 5.0f64, 6.0f64)),
