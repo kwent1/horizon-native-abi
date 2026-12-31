@@ -8,7 +8,8 @@ changes no encoding, and leaves all ABI checks enabled.
 Both an exact-SDK Rust dylib and a generated-ABI guest use the same mod source
 and same ordered input with missing and repeated columns. The deterministic
 host models a retained-column lookup. It validates every argument and counts
-actual host invocations, encoded ABI crossings (zero for Rust), and successful
+actual host invocations, corresponding encoded call crossings (one per
+successful generated host invocation, zero for Rust), and successful
 allocation/reallocation requests separately in the host and loaded image. The
 mod checks a literal expected result. A deliberately corrupted first reply must
 be detected by all 16 route/width combinations before the measurements begin.
@@ -21,32 +22,34 @@ crossings is not evidence that ABI is faster than equally batched native Rust.
 
 ## Reproduce (PowerShell 7, matching Rust toolchain)
 
-Run these from a trusted checkout at one pinned revision. Use a fresh target
-and retain the two SHA-256 hashes, control receipt, Cargo event stream and raw
-CSV. Keep the computer otherwise idle. Coordinate with the full-game study;
+Run these from a clean trusted checkout at one pinned revision, using the
+matching default Rust toolchain without custom compiler or profile overrides.
+The fresh study directory holds the target, both Cargo event streams, exact
+Rust-control receipt, combined artifact/revision/target receipt, and verified
+raw CSV. Keep it private (event streams contain local paths). Keep the
+computer otherwise idle. Coordinate with the full-game study;
 do not run this or compile while that study is sampling.
 
 ```powershell
-$env:CARGO_TARGET_DIR = "$PWD\target\batch-crossing"
-$env:CARGO_BUILD_JOBS = "1"
-$env:RUSTFLAGS = "-Zthreads=1"
-cargo build --release --locked -p horizon-mod-native-bridge --features guest --example batch_crossing_probe
-cargo build --release --locked -p horizon-mod-native-bridge --features host --example batch_crossing --message-format=json-render-diagnostics > batch-crossing-events.jsonl
-$bin = "$env:CARGO_TARGET_DIR\release\examples"
-python -S -B tools/native_frame_bench/batch_crossing.py build-pinned batch-crossing-events.jsonl "$bin\exact-batch.dll"
-$guest = "$bin\batch_crossing_probe.dll"
-$pinned = "$bin\exact-batch.dll"
-& "$bin\batch_crossing.exe" $guest (Get-FileHash $guest).Hash $pinned (Get-FileHash $pinned).Hash > batch-crossing.csv
-python -S -B tools/native_frame_bench/batch_crossing.py analyze batch-crossing.csv
+$study = "$PWD\target\batch-crossing-study"
+python -S -B tools/native_frame_bench/batch_crossing.py prepare $study
+python -S -B tools/native_frame_bench/batch_crossing.py run $study
+python -S -B tools/native_frame_bench/batch_crossing.py analyze $study
 ```
 
-On Linux/macOS use `.so`/`.dylib` and `libbatch_crossing_probe` for the guest,
-`sha256sum`/`shasum -a 256` to get digests, and `batch_crossing` without `.exe`.
-The exact Rust factory and selector are for this comparison only, not the
-production loader. Only load trusted local fixture libraries.
+On Linux/macOS use the same Python commands with a native path. `prepare`
+builds both images at the compiler's native target, then compiles the control
+against the host build's actual SDK artifact. `run` revalidates the receipt,
+revision/toolchain, Cargo target/profile and artifact hashes before loading
+either image, then audits the complete output before sealing its digest.
+`analyze` refuses raw data without a matching verified run. Do not invoke the
+internal Rust executable directly with arbitrary libraries or freshly computed
+hashes: a mismatched Rust trait-object ABI can be unsafe. These local receipts
+prevent accidental artifact mix-ups; they are not signatures or a sandbox.
+Use only trusted local builds. Start another trial in a new study directory.
 
-For a low-resource correctness smoke, use debug Cargo builds (omit
-`--release`), `build-pinned --smoke`, and `batch_crossing ... --smoke`.
+For a low-resource correctness smoke, use a new study directory and pass
+`--smoke` to `prepare`; `run` selects the smoke mode from its receipt.
 The analyzer validates the smoke's 64 CSV rows and refuses to report speedups.
 Debug host builds and debug-assertion probe images refuse timing mode. The fixture uses 16 positive and 16
 corrupted-answer checks in both modes. On Linux a larger stack may be necessary

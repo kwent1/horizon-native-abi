@@ -1,6 +1,8 @@
 """Contract tests for the diagnostic's raw-data audit and paired estimates."""
 import csv
+import io
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -103,6 +105,152 @@ class Audit(unittest.TestCase):
         self.assertEqual(bench.bootstrap([-10, 10, -10, 10]), (0, 0, 0))
         with self.assertRaises(ValueError):
             bench.bootstrap([1, 2, 3])
+
+
+CONTEXT = {"revision": "a" * 40, "target": "x86_64-unknown-linux-gnu",
+           "rustc": "rustc fixture\nhost: x86_64-unknown-linux-gnu"}
+
+
+class Study(unittest.TestCase):
+    def fake_build(self, work, feature, mode="release"):
+        base = work / "target" / CONTEXT["target"] / ("debug" if mode == "smoke" else "release")
+        examples = base / "examples"
+        examples.mkdir(parents=True, exist_ok=True)
+        profile = {"opt_level": "0" if mode == "smoke" else "3",
+                   "debug_assertions": mode == "smoke"}
+
+        def artifact(name, path, executable=False):
+            path.write_bytes(name.encode())
+            return dict(reason="compiler-artifact", target=dict(name=name),
+                        profile=profile, filenames=[str(path)],
+                        executable=str(path) if executable else None)
+
+        if feature == "guest":
+            return [artifact("batch_crossing_probe", examples / "libbatch_crossing_probe.so")]
+        deps = base / "deps"
+        deps.mkdir(exist_ok=True)
+        return [artifact("mod_api", deps / "libmod_api-123.rlib"),
+                artifact("batch_crossing", examples / "batch_crossing", True)]
+
+    def prepared(self, work, mode="smoke"):
+        for feature in ("guest", "host"):
+            events = self.fake_build(work, feature, mode)
+            (work / (feature + "-events.jsonl")).write_text(
+                "\n".join(map(json.dumps, events)), encoding="utf-8")
+        paths = bench.study_artifacts(work, CONTEXT, mode)
+        paths["pinned"].write_bytes(b"exact control")
+        receipt = bench.study_receipt(work, CONTEXT, mode)
+        (work / "study.json").write_text(json.dumps(receipt), encoding="utf-8")
+        return paths
+
+    def test_prepare_builds_both_routes_at_one_explicit_native_target(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp).resolve() / "study"
+            invocations = []
+
+            def fake_command(command, **kwargs):
+                invocations.append(command)
+                if command[0] == "cargo":
+                    self.assertIn(CONTEXT["target"], command)
+                    self.assertNotIn("--release", command)
+                    self.assertEqual(kwargs["env"]["CARGO_TARGET_DIR"], str(work / "target"))
+                    feature = command[command.index("--features") + 1]
+                    events = self.fake_build(work, feature, "smoke")
+                    kwargs["stdout"].write("\n".join(map(json.dumps, events)).encode())
+                else:
+                    args = Path(command[1][1:]).read_text(encoding="utf-8").splitlines()
+                    self.assertIn("--target=" + CONTEXT["target"], args)
+                    Path(args[args.index("-o") + 1]).write_bytes(b"pinned")
+
+            with patch.object(bench, "checkout_context", return_value=CONTEXT), patch.object(
+                    bench.subprocess, "run", side_effect=fake_command), patch.object(
+                    bench.subprocess, "check_output", return_value=CONTEXT["rustc"]), patch.dict(
+                    os.environ, {}, clear=True):
+                bench.prepare(work, smoke=True)
+                receipt = bench.validate_study(work)
+            self.assertEqual(len(invocations), 3)
+            self.assertEqual(receipt["mode"], "smoke")
+            self.assertEqual(set(receipt["artifacts"]),
+                             {"host", "guest", "sdk", "pinned", "host_events", "guest_events"})
+
+    def test_stale_artifact_or_revision_refused_before_loading(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp).resolve()
+            artifacts = self.prepared(work)
+            for role in ("host", "guest", "sdk", "pinned", "guest_events"):
+                with self.subTest(role=role):
+                    original = artifacts[role].read_bytes()
+                    artifacts[role].write_bytes(original + b"\n")
+                    with patch.object(bench, "checkout_context", return_value=CONTEXT), patch.object(
+                            bench.subprocess, "run") as execute:
+                        with self.assertRaises(ValueError):
+                            bench.run_study(work)
+                        execute.assert_not_called()
+                    artifacts[role].write_bytes(original)
+            for context in ({**CONTEXT, "revision": "b" * 40},
+                            {**CONTEXT, "target": "aarch64-unknown-linux-gnu"},
+                            {**CONTEXT, "rustc": "a different compiler"}):
+                with patch.object(bench, "checkout_context", return_value=context), patch.object(
+                        bench.subprocess, "run") as execute:
+                    with self.assertRaises(ValueError):
+                        bench.run_study(work)
+                    execute.assert_not_called()
+
+    def test_debug_cannot_be_relabelled_as_release(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp).resolve()
+            self.prepared(work)
+            path = work / "study.json"
+            receipt = json.loads(path.read_text(encoding="utf-8"))
+            path.write_text(json.dumps({**receipt, "mode": "release"}), encoding="utf-8")
+            with patch.object(bench, "checkout_context", return_value=CONTEXT), patch.object(
+                    bench.subprocess, "run") as execute:
+                with self.assertRaisesRegex(ValueError, "optimization/debug profile"):
+                    bench.run_study(work)
+                execute.assert_not_called()
+
+    def test_release_profile_rejects_unoptimized_images_even_without_debug_assertions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp).resolve()
+            self.prepared(work, mode="release")
+            with patch.object(bench, "checkout_context", return_value=CONTEXT):
+                self.assertEqual(bench.validate_study(work)["mode"], "release")
+                path = work / "guest-events.jsonl"
+                event = json.loads(path.read_text(encoding="utf-8"))
+                event["profile"]["opt_level"] = "0"
+                path.write_text(json.dumps(event), encoding="utf-8")
+                with patch.object(bench.subprocess, "run") as execute:
+                    with self.assertRaisesRegex(ValueError, "optimization/debug profile"):
+                        bench.run_study(work)
+                    execute.assert_not_called()
+
+    def test_run_seals_and_requires_the_actual_verified_raw_output(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp).resolve()
+            self.prepared(work)
+
+            def fake_run(command, **kwargs):
+                self.assertEqual(command[-1], "--smoke")
+                self.assertEqual(command[2], bench.sha256(Path(command[1])))
+                self.assertEqual(command[4], bench.sha256(Path(command[3])))
+                stream = io.StringIO()
+                writer = csv.DictWriter(stream, fieldnames=bench.FIELDS)
+                writer.writeheader()
+                writer.writerows(rows())
+                kwargs["stdout"].write(stream.getvalue().encode())
+
+            with patch.object(bench, "checkout_context", return_value=CONTEXT), patch.object(
+                    bench.subprocess, "run", side_effect=fake_run), patch.object(
+                    bench, "analyze") as analyze:
+                bench.run_study(work)
+                bench.analyze_study(work)
+                analyze.assert_called_once_with(work / "raw.csv")
+                analyze.reset_mock()
+                raw = work / "raw.csv"
+                raw.write_bytes(raw.read_bytes() + b"\n")
+                with self.assertRaisesRegex(ValueError, "verified study run"):
+                    bench.analyze_study(work)
+                analyze.assert_not_called()
 
 
 if __name__ == "__main__":
