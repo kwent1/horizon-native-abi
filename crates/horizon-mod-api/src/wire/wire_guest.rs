@@ -1578,7 +1578,7 @@ mod tests {
         let senders: &[fn(Writer)] = &[
             |arguments| drop(host(0, arguments)),
             #[cfg(feature = "native-guest")]
-            |arguments| ask_native(0, arguments, Answer::ignore),
+            |arguments| ask_native(0, arguments, |answer| answer.ignore()),
         ];
         for send in senders {
             let mut arguments = begin();
