@@ -27,6 +27,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       build: ${{ steps.files.outputs.build }}
+      systems: ${{ steps.systems.outputs.systems }}
     steps:
       - id: files
         env:
@@ -41,6 +42,22 @@ jobs:
           fi
           printf '%s\n' "$files"
           echo "build=$build" | tee -a "$GITHUB_OUTPUT"
+      # Finished pull requests are merged together, from a branch named claude/abi-batch-*. Only that one, main and a
+      # run by hand use the Macs, so nothing reaches main without them and nothing waits for them twice.
+      - id: systems
+        env:
+          BRANCH: ${{ github.head_ref }}
+        run: |
+          systems='{"name":"linux","os":"ubuntu-24.04"},{"name":"windows","os":"windows-2025"}'
+          case "$GITHUB_EVENT_NAME:$BRANCH" in
+            pull_request:claude/abi-batch-*) macs=true ;;
+            pull_request:*) macs=false ;;
+            *) macs=true ;;
+          esac
+          if $macs; then
+            systems+=',{"name":"macos-arm64","os":"macos-26"},{"name":"macos-intel","os":"macos-26-intel"}'
+          fi
+          echo "systems=[$systems]" | tee -a "$GITHUB_OUTPUT"
   bridge:
     name: bridge (${{ matrix.name }})
     needs: changes
@@ -53,11 +70,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix: &systems
-        include:
-          - { name: linux, os: ubuntu-24.04 }
-          - { name: macos-arm64, os: macos-26 }
-          - { name: macos-intel, os: macos-26-intel }
-          - { name: windows, os: windows-2025 }
+        include: ${{ fromJSON(needs.changes.outputs.systems) }}
     defaults:
       run:
         shell: bash
@@ -261,7 +274,7 @@ jobs:
           retention-days: 1
   clean:
     name: no Rust (${{ matrix.name }})
-    needs: launcher
+    needs: [changes, launcher]
     if: ${{ !cancelled() && needs.launcher.result != 'skipped' }}
     runs-on: ${{ matrix.os }}
     # A bare system on Linux. The others are GitHub's images with Rust taken off.

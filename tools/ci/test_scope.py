@@ -89,6 +89,12 @@ READERS = {
     # The struct mapping tests read the block state value.
     "horizon-mod-api-gen": [*MOD_API_GEN, "crates/horizon-gameplay/src/api_values/block_state.rs"],
     "horizon-mod-api-gen-tests": MOD_API_GEN,
+    # The C loaders' tests pack a mod with the manifests of the compiled examples.
+    "horizon-mod-host": [
+        "crates/horizon-mod-native-bridge/examples/shared", "crates/horizon-mod-native-c/examples/native-c.toml",
+    ],
+    # Its build script runs the generator, and it shares the prepared hooks' source.
+    "horizon-mod-native-bridge": [*MOD_API_GEN, "crates/horizon-mod-wasm/src/prepared.rs"],
     "horizon-mod-package": [
         "Cargo.lock", "docs/modding/src/how-to/native-mods/07-local-developer-builds.md",
     ],

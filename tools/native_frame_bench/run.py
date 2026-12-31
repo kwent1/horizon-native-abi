@@ -4,7 +4,7 @@ import argparse, hashlib, json, os, shutil, socket, subprocess, sys, time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from lab import game_env
+import lab  # noqa: E402
 
 WORLD_SEED = 314159
 
@@ -58,11 +58,11 @@ def isolated_env(folder, extra):
         sub = folder / name
         sub.mkdir(exist_ok=True)
         env[name] = str(sub)
-    return game_env(env, **extra)
+    return lab.game_env(env, **extra)
 
 
 def play(base, exe, folder, extra, commands):
-    resources = base / "resources/26.4.1"
+    resources = base / "resources" / lab.VERSION
     folder.mkdir(exist_ok=True, parents=True)
     game = folder / "game"
     game.mkdir(exist_ok=True)
