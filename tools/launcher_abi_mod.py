@@ -80,7 +80,21 @@ mod_api = {{ package = "horizon-mod-api", path = {json.dumps(api)} }}
         "impl mod_api::Hooks for Check {}\n", encoding="utf-8")
 
 
-def build(out: Path, sdk: Path | None) -> None:
+def fast_author_config(scratch: Path) -> None:
+    """Reduce compile cost of this disposable author fixture, never a player's build.
+
+    Toolchain::command deliberately scrubs CARGO_PROFILE_* and uses its own CARGO_HOME,
+    so setting a workflow environment variable can't override native-pack's release
+    profile. Only the Intel job asks for this; install/profile behavior outside the
+    fixture is untouched. The entry crate is still genuinely compiled and packaged.
+    """
+    config = scratch / "launcher" / "cargo" / "config.toml"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    with config.open("x", encoding="utf-8") as file:
+        file.write('[profile.release]\nopt-level = 0\nlto = "off"\ncodegen-units = 16\n')
+
+
+def build(out: Path, sdk: Path | None, *, fast_author_build: bool = False) -> None:
     out.mkdir(parents=True, exist_ok=True)
     audit = ("--example", "abi_imports") if EXE else ()
     launcher = cargo("--locked", "--manifest-path", "launcher/Cargo.toml",
@@ -93,6 +107,8 @@ def build(out: Path, sdk: Path | None) -> None:
         shutil.copy2(one(made[name], name + EXE), out / (name + EXE))
     with tempfile.TemporaryDirectory() as scratch:
         env = isolated(Path(scratch))
+        if fast_author_build:
+            fast_author_config(Path(scratch))
         mod = other = Path(scratch, "mod")
         author(mod, (ROOT / "crates/horizon-mod-api").as_posix())
         if sdk:
@@ -202,8 +218,13 @@ if __name__ == "__main__":
     parser.add_argument("action", choices=["build", "check"])
     parser.add_argument("folder", type=Path, help="where the built files are")
     parser.add_argument("--sdk", type=Path, metavar="FILE", help="build: an API source to make an SDK of")
+    parser.add_argument("--fast-author-build", action="store_true",
+                        help="build: unoptimized author fixtures using isolated managed Cargo configuration")
     args = parser.parse_args()
     if args.action == "build":
-        build(args.folder.resolve(), args.sdk and args.sdk.resolve())
+        build(args.folder.resolve(), args.sdk and args.sdk.resolve(),
+              fast_author_build=args.fast_author_build)
     else:
+        if args.fast_author_build:
+            parser.error("--fast-author-build only applies to build")
         check(args.folder.resolve())

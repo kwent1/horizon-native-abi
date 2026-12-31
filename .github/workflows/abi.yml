@@ -384,11 +384,13 @@ jobs:
           name: api-source
           path: api-source
       - name: Build the launcher, two versions of a mod from the SDK, another mod and a loader
-        env:
-          # Optimizing the API for one mod takes an Intel Mac 50 minutes, 5 on the other systems, where the packages
-          # are optimized. What this job checks is the same either way.
-          CARGO_PROFILE_RELEASE_OPT_LEVEL: ${{ matrix.name == 'macos-intel' && '0' || '3' }}
-        run: python tools/launcher_abi_mod.py build --sdk api-source/api-source.tar.xz abi-clean
+        run: |
+          # The managed Rust toolchain deliberately scrubs CARGO_PROFILE_*; put the fast profile
+          # only into the disposable Intel author's managed Cargo home, not the player's environment.
+          # The SDK and both versions are still really compiled and tested.
+          args=()
+          if [ "${{ matrix.name }}" = macos-intel ]; then args+=(--fast-author-build); fi
+          python tools/launcher_abi_mod.py build --sdk api-source/api-source.tar.xz abi-clean "${args[@]}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: abi-clean-${{ matrix.name }}
