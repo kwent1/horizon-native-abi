@@ -95,7 +95,6 @@ impl IPayloadContext for Connection {
     }
 }
 
-#[cfg(feature = "system-allocator")]
 fn expected_built(built: &[BuiltMod]) {
     assert_eq!(
         built
