@@ -32,7 +32,7 @@ permission. The loader does not compile or execute bundled source.
 
 Build `horizon-game` with `--features generated-native`. Set
 `HORIZON_EXPERIMENTAL_NATIVE_C` to the absolute package directory, or to a
-`.hmod`, for that process. Without that variable no experimental module loads. A directory with
+`.hmod`, for that process. Separate several paths as in `PATH`. Without that variable no experimental module loads. A directory with
 both native record types is rejected. The ordinary native build-ID, compiler,
 and integrity checks stay in their original path.
 
@@ -72,11 +72,19 @@ and integrity checks stay in their original path.
   `capabilities = ["clipboard"]`, or `clipboard = true` under `[abi]` in a `.hmod`. Without it a read answers `None`, a write
   `false`, and the first attempt is logged. The game's own rule stays: the
   clipboard is there only while a key, mouse or typed-text event is handled.
-* Only one client package is admitted by the experimental loader. Handler
+* Several client packages run in one game
+  ([how](../../docs/native-abi-package.md#several-mods)). Each module has its
+  own tables of handlers and of the game's objects, and a call from one can
+  reach another in the middle of it. Handler
   callbacks stay on the thread that gave them, unless their trait is `Send` and
   `Sync`: those run and drop on any thread. A handler the game asks while it
-  serves its module's own call nests, up to 16 deep.
-  What the game gives a mod to keep, as a socket or a cache, is called inside a
+  serves its module's own call nests, up to 16 deep over all modules. Beyond
+  that the module with the most calls in progress is stopped, not one it reached.
+* A module that panics, refuses a call or answers wrongly is stopped: it is
+  called no more, and the game takes back what the module held once none of its
+  calls runs on that thread. An event it was hearing goes on to the next
+  listener as it was before.
+* What the game gives a mod to keep, as a socket or a cache, is called inside a
   hook on the thread it was given on; elsewhere the call panics in the mod. It
   can be dropped anywhere: the game hears at that thread's next call. Registration, persistence, live reload, server operation, handler
   lifecycles across threads, large mod packs, and all individual methods need

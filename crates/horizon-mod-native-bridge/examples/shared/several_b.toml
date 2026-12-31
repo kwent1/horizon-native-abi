@@ -1,0 +1,10 @@
+id = "several_b"
+name = "One of several, b"
+version = "1.0.0"
+api = "0.2"
+side = "client"
+license = "LGPL-3.0-or-later"
+capabilities = ["registries"]
+
+[abi]
+bridge = 1

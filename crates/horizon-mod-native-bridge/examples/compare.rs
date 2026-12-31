@@ -175,9 +175,15 @@ fn main() {
         vec![],
     );
     // SAFETY: the probe is the pinned, process-lifetime local cdylib.
-    let generated =
-        unsafe { Module::attach(library, include_bytes!("shared/manifest.toml"), package) }
-            .unwrap();
+    let generated = unsafe {
+        Module::attach(
+            library,
+            include_bytes!("shared/manifest.toml"),
+            package.id(),
+        )
+    }
+    .unwrap();
+    generated.initialize(&[package]).unwrap();
     if args.len() == 2 {
         verify(&generated);
         let cases = conformance::compare(&*reference::hooks(), &generated);

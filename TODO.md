@@ -68,7 +68,7 @@ Use [coverage.tsv](prototype/coverage.tsv) as the work queue. Start with the [gu
 - [ ] Generate differential fixtures for every supported API shape. Extend the [current fixture](crates/horizon-mod-native-bridge/examples/shared/conformance.rs) to compare return values, side effects, order, errors, mutation, cancellation and cleanup.
 - [ ] Test Dreams Menu's Horizon port with its original Rust source. Record the exact version, APIs used, missing capabilities and behavioral comparison. Respect its ARR license and keep third-party source and binaries out of this repo unless permitted.
 - [ ] Test complex client and server mods, including registration, rendering, persistence, networking and lifecycle hooks.
-- [ ] Load multiple simultaneous mods. Check handler ownership, isolation, event order, cancellation and failure containment.
+- [x] Load multiple simultaneous mods. Check handler ownership, isolation, event order, cancellation and failure containment. See [several mods](docs/native-abi-package.md#several-mods). A full game run with several packages is open.
 - [ ] Support backward-compatible API evolution. Check first whether a newer SDK revision makes the game refuse older mods, as a reading of the code suggests. Keep earlier DLLs as fixtures. Accept additive changes and reject incompatible required calls with useful errors. Address the current full-catalog check for unused methods.
 
 ## Phase 5 — Distribution
