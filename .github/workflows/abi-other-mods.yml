@@ -9,6 +9,8 @@ on:
       - .github/workflows/abi-other-mods.yml
       - crates/cargo-horizon-mod/**
       - crates/horizon-mod-*/**
+      - tools/ci/mod_api_before_abi.py
+      - tools/ci/wasm_before_abi.sh
       - tools/native_abi_package.py
       - tools/native_abi_routes.py
       - tools/native_dylib_probe*
@@ -126,8 +128,19 @@ jobs:
           rustup default stable
           python tools/native_abi_package.py --release --keep "$RUNNER_TEMP/mods"
           rm -rf target
+      # As in daily-tests.yml: the largest crates need more than the runner's 16 GB, optimized and side by side.
+      - name: Swap for the compiler
+        if: runner.os == 'Linux'
+        run: |
+          sudo fallocate -l 16G /swap-abi
+          sudo chmod 600 /swap-abi
+          sudo mkswap /swap-abi
+          sudo swapon /swap-abi
+          free -g && df -h /
       # The game as the launcher downloads it to compile such mods against, with the ABI switched on.
       - name: Build the game's library
+        env:
+          CARGO_BUILD_JOBS: "2"
         run: |
           rustup default "$GAME_RUST"
           HORIZON_SDK_EXTRA_FEATURES=generated-native python tools/prebuilt_game.py build prebuilt
