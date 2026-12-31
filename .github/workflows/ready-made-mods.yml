@@ -24,14 +24,13 @@ env:
   CARGO_NET_RETRY: "5"
   HORIZON_TELEMETRY_URL: "off"
   PYTHONUTF8: "1"
-  SDK_RUN: ${{ inputs.sdk_run }}
 defaults:
   run:
     shell: bash
 jobs:
   sdk:
     name: game build (${{ matrix.name }})
-    if: ${{ !inputs.sdk_run }}
+    if: ${{ github.event_name == 'workflow_dispatch' && !inputs.sdk_run }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 350
     strategy:
@@ -119,7 +118,7 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: sdk-${{ matrix.name }}
-          run-id: ${{ inputs.sdk_run || github.run_id }}
+          run-id: ${{ inputs.sdk_run || (github.event_name == 'push' && '52952544055') || github.run_id }}
           github-token: ${{ github.token }}
       - &unpack
         name: Unpack the game build and what the launcher loads
