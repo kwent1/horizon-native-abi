@@ -205,13 +205,36 @@ impl Game {
             return Err(super::changed("Hooks::subscribed"));
         }
         for &(id, name) in self.ids {
-            if changed.contains(name) {
-                linked.unanswered.push((id, Unanswered::Changed(name)));
-            } else if !exports.contains(name) {
+            // The guest advertises the public hook and its single prepared layout,
+            // not three independent exports for prepare/ask/release. Link those
+            // reserved entries to the canonical hook or every preparation is
+            // silently treated as an export that this mod never declared.
+            let canonical = name
+                .strip_prefix("ItemPart::")
+                .and_then(|entry| {
+                    boundary::PREPARED_EXPORTS
+                        .iter()
+                        .find_map(|(hook, entries)| {
+                            entries
+                                .iter()
+                                .any(|(alias, _)| *alias == entry)
+                                .then_some(*hook)
+                        })
+                })
+                .and_then(|hook| {
+                    self.ids.iter().find_map(|(_, key)| {
+                        (key.strip_prefix("ItemPart::") == Some(hook)).then_some(*key)
+                    })
+                })
+                .unwrap_or(name);
+            if changed.contains(canonical) {
+                linked.unanswered.push((id, Unanswered::Changed(canonical)));
+            } else if !exports.contains(canonical) {
                 linked.unanswered.push((id, Unanswered::Missing));
             }
         }
         linked.unanswered.sort_unstable_by_key(|(id, _)| *id);
+        linked.unanswered.dedup_by_key(|(id, _)| *id);
         linked.changed = changed;
         Ok(linked)
     }

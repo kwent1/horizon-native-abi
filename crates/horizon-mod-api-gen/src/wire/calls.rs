@@ -701,7 +701,7 @@ const FIXED_HANDLES: &[&str] = &[
 
 /// The length of `ty`'s published bytes, where every value of it has the same and none is refused:
 /// a number, a handle made of numbers, or an array of either.
-fn fixed_size(types: &Types<'_>, ty: &Ty) -> Option<String> {
+pub(super) fn fixed_size(types: &Types<'_>, ty: &Ty) -> Option<String> {
     Some(match ty {
         Ty::Prim("bool" | "u8" | "i8") => "1".into(),
         Ty::Prim("u16" | "i16") => "2".into(),
