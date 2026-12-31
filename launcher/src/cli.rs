@@ -946,6 +946,12 @@ enum Cmd {
         /// prebuilt one: for CI, which keeps that path proven
         #[arg(long, hide = true)]
         mixins_from_source: bool,
+        #[arg(
+            long,
+            conflicts_with_all = ["sync_internals", "catalog", "server_output", "mixins_from_source", "timings"],
+            help = tr("Install only matching prebuilt native mod libraries; never compile mod source")
+        )]
+        prebuilt_only: bool,
         /// When a mod this build can't use was saved into the instance's worlds, back those
         /// worlds up (into the game folder's backups/) and build without it. Without this the
         /// build stops and names the worlds, leaving the instance as it is
@@ -1642,6 +1648,7 @@ fn execute(command: Cmd, as_json: bool) -> Result<i32, String> {
             trust_native_code,
             profile,
             mixins_from_source,
+            prebuilt_only,
             back_up_worlds,
             timings,
             verbose,
@@ -1740,6 +1747,7 @@ fn execute(command: Cmd, as_json: bool) -> Result<i32, String> {
             let profile = explicit.then_some(target.native_profile);
             let asked = native_mods::Asked {
                 caller: native_mods::Caller::CommandLine,
+                prebuilt_only,
                 back_up: match back_up_worlds {
                     true => native_mods::BackUp::All,
                     false => native_mods::BackUp::Ask,
@@ -5153,6 +5161,42 @@ mod tests {
             );
         }
         assert_eq!(native_mods::base_for(None, &[], false), None);
+    }
+
+    #[test]
+    fn native_build_prebuilt_only_is_an_explicit_client_install_option() {
+        let parse = |args: &[&str]| {
+            Cli::try_parse_from([&["horizon-launcher", "native-build"][..], args].concat())
+        };
+        assert!(matches!(
+            parse(&["--prebuilt-only"]).unwrap().command,
+            Some(Cmd::NativeBuild {
+                prebuilt_only: true,
+                ..
+            })
+        ));
+        assert!(matches!(
+            parse(&[]).unwrap().command,
+            Some(Cmd::NativeBuild {
+                prebuilt_only: false,
+                ..
+            })
+        ));
+        for conflict in [
+            &["--prebuilt-only", "--server-output", "server", "mods"][..],
+            &["--prebuilt-only", "--sync-internals", "mod"][..],
+            &[
+                "--prebuilt-only",
+                "--catalog",
+                "--catalog-output",
+                "out",
+                "mod",
+            ][..],
+            &["--prebuilt-only", "--mixins-from-source"][..],
+            &["--prebuilt-only", "--timings"][..],
+        ] {
+            assert!(parse(conflict).is_err(), "accepted {conflict:?}");
+        }
     }
 
     #[test]

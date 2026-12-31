@@ -37,7 +37,21 @@ Any other mod compiles, beside the ready-made ones. A mod that can neither be us
 reason, as one that fails to build is. When no mod has to compile, the launcher fetches no Rust, no source and no mod tools; it
 fetches the game's own libraries for mods (part of the SDK), as for every native mod.
 
-A dedicated server export always compiles.
+Players who want a client installation that must never compile mod source can request
+`horizon-launcher native-build --prebuilt-only` (normal package trust approval still applies).
+This mode checks matching ready-made images even when the package includes source. A wrong
+revision, platform, compiled SDK, linked dependency or conflicting body receives an actionable
+refusal; unaffected compatible mods can still be installed under the existing dependency and
+world-backup rules. When none remain, it stops rather than compiling a stock game.
+It checks the actual compiled SDK before installing, bypasses the legacy compiled-build cache,
+and installs validated images under a distinct build identity instead of reusing a potentially
+stale installation. It also checks the SHA-256 of the actual SDK executable and every SDK
+runtime library it copies against the selected SDK record, not just the cache's file lengths.
+The game SDK's own libraries may still need to be fetched.
+
+This is an explicit client command, not a change to the default launcher window or legacy
+source-build behavior. Author package creation is unchanged. A dedicated server export always
+compiles and does not accept this flag; author-made combined body patches remain separate work.
 
 ## Changes to one game function
 
@@ -70,3 +84,8 @@ asks the same approval for it. It can't show that a library was really made from
 - `.github/workflows/ready-made-mods.yml`: the real game and launcher on Linux and Windows. One computer packs the
   mods of `tools/ci/ready-made-check/`; another, without Rust or a C compiler, installs and starts them, with and without
   source in the packages. The same mods compiled together must give the same order.
+- The strict client option has focused Rust policy/selection, CLI and isolation tests. On a
+  clean runner with the authentic SDK and packages from that workflow, run
+  `python tools/ci/prebuilt_only_check.py LAUNCHER SDK PACKAGES` to test both package forms,
+  SDK/missing-image refusal with bundled source, an all-refused set and stale installation repair.
+  The dedicated-server and source-less negative-admission contracts are separate.

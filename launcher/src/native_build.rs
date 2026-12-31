@@ -486,6 +486,7 @@ impl Launcher {
                         None,
                         native_mods::Asked {
                             caller: native_mods::Caller::Window,
+                            prebuilt_only: false,
                             back_up,
                             diagnostics: native_mods::Diagnostics::default(),
                         },
