@@ -370,7 +370,9 @@ python tools/test_native_bridge.py
 python tools/native_abi_package.py
 cargo test --locked --manifest-path launcher/Cargo.toml --lib abi_mods
 python tools/launcher_abi_mod.py build /tmp/abi && python tools/launcher_abi_mod.py check /tmp/abi
-python tools/launcher_abi_mod.py build --sdk /tmp/abi-sdk   # Linux: mods that have nothing but the SDK
+# With mods that have nothing but the SDK. Its API source is made on Linux.
+python tools/sdk_api_source.py build /tmp/api && python tools/sdk_api_source.py archive /tmp/api /tmp/api-source.tar.xz
+python tools/launcher_abi_mod.py build --sdk /tmp/api-source.tar.xz /tmp/abi-sdk
 ```
 
 `native_abi_package.py` compiles six small mods to real libraries, packs them and loads the `.hmod` files with the
