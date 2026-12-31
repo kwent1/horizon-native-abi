@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import tempfile
 
+import lab
 from native_bridge import wrap
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -97,9 +98,8 @@ def check(built: Path) -> None:
     names = {"HORIZON_HOME": "game", "HORIZON_LAUNCHER_HOME": "launcher", "XDG_DATA_HOME": "data",
              "XDG_CONFIG_HOME": "config", "HORIZON_LAUNCHER_TRASH": "trash",
              "HORIZON_LAUNCHER_CLIPBOARD": "clipboard", "HORIZON_LAUNCHER_DESKTOP": "desktop"}
-    env = {**os.environ, **{name: str(scratch / folder) for name, folder in names.items()},
-           "HORIZON_LAUNCHER_NO_SELF_UPDATE": "1", "HORIZON_NO_AUDIO": "1",
-           "HORIZON_TELEMETRY_URL": "off"}
+    env = lab.game_env(HORIZON_TELEMETRY_URL="off",
+                       **{name: scratch / folder for name, folder in names.items()})
     # The stand-in is the installed game, so the launcher asks it which packages it opens.
     version = scratch / "launcher/versions" / TAG
     version.mkdir(parents=True)

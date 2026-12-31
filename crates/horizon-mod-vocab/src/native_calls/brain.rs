@@ -184,6 +184,7 @@ impl GoalCxCalls for GoalContext<'_> {
 // no wire: borrows the call's own proxies.
 /// Draws come from a copy of the mob's random, which goes back before the next call that could
 /// read it and when the context ends.
+// exhaustive: its fields are private, so mods cannot build or destructure it
 #[doc(hidden)]
 pub struct RemoteGoalCx<'a> {
     calls: &'a mut dyn GoalCxCalls,
@@ -332,6 +333,7 @@ macro_rules! behavior_cx {
 }
 // hidden: a module's side of a behavior context.
 // no wire: borrows the call's own proxies.
+// exhaustive: its fields are private, so mods cannot build or destructure it
 #[doc(hidden)]
 pub struct RemoteBehaviorCx<'a>(&'a mut dyn BehaviorCxCalls);
 behavior_cx!(BehaviorCxBackend for RemoteBehaviorCx<'_>, self => self.0, self.0);
@@ -356,6 +358,7 @@ impl<'a> BehaviorCx<'a> {
 
 // hidden: a module's side of a behavior registrar.
 // no wire: borrows the call's own proxies.
+// exhaustive: its fields are private, so mods cannot build or destructure it
 #[doc(hidden)]
 pub struct RemoteBehaviorRegistrar<'a> {
     calls: &'a mut dyn BehaviorRegistrarBackend,

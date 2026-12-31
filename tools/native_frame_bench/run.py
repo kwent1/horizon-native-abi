@@ -1,7 +1,10 @@
 """Local Windows controller for the experimental real-client flight runs."""
 
-import argparse, hashlib, json, os, shutil, socket, subprocess, time
+import argparse, hashlib, json, os, shutil, socket, subprocess, sys, time
 from pathlib import Path
+
+sys.path.append(str(Path(__file__).resolve().parents[1]))
+import lab  # noqa: E402
 
 
 def request(endpoint, command):
@@ -21,7 +24,7 @@ def request(endpoint, command):
 
 
 def play(base, exe, folder, extra, commands):
-    resources = base / "resources/26.4.1"
+    resources = base / "resources" / lab.VERSION
     folder.mkdir(exist_ok=True, parents=True)
     game = folder / "game"
     game.mkdir(exist_ok=True)
@@ -38,11 +41,7 @@ def play(base, exe, folder, extra, commands):
         )
         if k in os.environ
     }
-    env.update(
-        PATH=os.path.join(env["SystemRoot"], "System32"),
-        HORIZON_NO_AUDIO="1",
-        HORIZON_LAUNCHER_NO_SELF_UPDATE="1",
-    )
+    env["PATH"] = os.path.join(env["SystemRoot"], "System32")
     for name in (
         "HORIZON_HOME",
         "HORIZON_LAUNCHER_HOME",
@@ -59,7 +58,7 @@ def play(base, exe, folder, extra, commands):
         sub = folder / name
         sub.mkdir(exist_ok=True)
         env[name] = str(sub)
-    env.update(extra)
+    env = lab.game_env(env, **extra)
     args = [
         exe,
         "--game-dir",
