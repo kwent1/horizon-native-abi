@@ -1,0 +1,204 @@
+# Ready-made native mods in a `.hmod`
+
+Experimental. A mod author compiles a native mod once for each platform and ships the libraries in one `.hmod`. The
+player's game opens it without Rust, Cargo or a build. The libraries speak the
+[generated native bridge](../crates/horizon-mod-native-bridge/README.md), so one package works on every game build
+the bridge is compatible with.
+
+Only a game built with `--features generated-native` opens these packages, and only the one it is told to open. The
+launcher, the mod registry and ordinary games refuse them (see [Who opens it](#who-opens-it)).
+
+## What is in the file
+
+A `.hmod` is a zip:
+
+```text
+horizon-mod.toml                      the manifest, with [abi]
+abi.json                              which libraries are inside, and their SHA-256
+abi/x86_64-pc-windows-msvc/mod.dll    one folder for each platform
+abi/x86_64-unknown-linux-gnu/mod.so
+abi/aarch64-apple-darwin/mod.dylib
+LICENSE, README, NOTICE, ...          the project's notices, always packed
+assets/ data/ icon.png                content, under the rules of any other mod
+Cargo.toml src/ ...                   the source, only when the author chooses to include it
+```
+
+Any other file is refused. So is a library anywhere else, or an executable file under another name.
+
+The platforms are `x86_64-pc-windows-msvc`, `aarch64-pc-windows-msvc`, `x86_64-unknown-linux-gnu`,
+`aarch64-unknown-linux-gnu`, `x86_64-apple-darwin` and `aarch64-apple-darwin`. A package needs at least one.
+
+### The manifest
+
+It is an ordinary [`horizon-mod.toml`](modding/src/reference/manifest.md) with one more table:
+
+```toml
+id = "my_mod"
+name = "My mod"
+version = "1.0.0"
+api = "0.2"
+side = "client"
+license = "All Rights Reserved"
+capabilities = ["registries"]
+
+[abi]
+bridge = 1
+```
+
+`bridge` is the revision of the native bridge, which is 1 today. A mod with `[abi]` uses the mod API only, so it has no
+`[native]`, `[wasm]`, `[[internals]]`, `[[jar]]` or `builtin`.
+
+Each library is compiled with the identity of these exact bytes, comments and line endings included. Finish the
+manifest first. Changing it afterwards means compiling every library again.
+
+### `abi.json`
+
+`cargo horizon-mod pack-abi` writes it:
+
+```json
+{
+  "version": 1,
+  "manifest_sha256": "<64 hex digits>",
+  "libraries": {
+    "x86_64-pc-windows-msvc": { "sha256": "<64 hex digits>" }
+  }
+}
+```
+
+It is separate from the manifest because a library can't contain its own digest. A platform's path in the zip is fixed,
+so the record names no paths.
+
+## Make a package
+
+The mod is a library crate that exports `hooks()`, as `#[mod_api::horizon_mod]` makes it, and depends on this
+checkout's `horizon-mod-api`. A mod that already has a `[native]` manifest keeps it, and gets a second file, for example
+`abi.toml`.
+
+1. On each platform, from the root of this checkout, make the entry crate and compile it:
+
+   ```sh
+   python tools/native_bridge.py wrap ../my-mod ../my-mod/abi.toml ../entry
+   cargo build --release --manifest-path ../entry/Cargo.toml --target-dir ../entry-target
+   ```
+
+   The library is `horizon_native_entry.dll`, `libhorizon_native_entry.so` or `libhorizon_native_entry.dylib` in
+   `../entry-target/release/`.
+
+2. In the mod's folder, pack the libraries together. Leave out the platforms you haven't compiled:
+
+   ```sh
+   cargo horizon-mod pack-abi --manifest abi.toml \
+     x86_64-pc-windows-msvc=../built/horizon_native_entry.dll \
+     x86_64-unknown-linux-gnu=../built/libhorizon_native_entry.so
+   ```
+
+   The package is `target/horizon-mod/<id>.hmod`. The command compiles nothing, and reads the file back before it says
+   it is built. Without `--manifest` it takes the folder's `horizon-mod.toml`.
+
+`cargo horizon-mod` here is the one of this checkout: `cargo run -p cargo-horizon-mod --manifest-path <checkout>/Cargo.toml -- pack-abi ...`
+runs it without installing.
+
+A Linux library needs at least the glibc of the computer it was compiled on, so compile on an old distribution.
+
+### Licences and source
+
+Files at the top of the project whose names start with `README`, `LICENSE`, `LICENCE`, `COPYING` or `NOTICE` always go
+in. That covers an All Rights Reserved mod: its licence travels with it, and its source stays out.
+
+`--with-source` adds `Cargo.toml`, `Cargo.lock`, `build.rs` and the `.rs` and `.toml` files in `src/`, for players to
+read. Nothing compiles it on the player's computer. Without the option no source is packed. A compiled library still holds names
+and text from its source, such as panic messages with file paths. Compile with `--remap-path-prefix` if the paths of
+your computer should stay private.
+
+## Run a package
+
+Build the game with the feature and give it the absolute path of the `.hmod`:
+
+```sh
+cargo build --release -p horizon-game --features generated-native
+HORIZON_EXPERIMENTAL_NATIVE_C=/path/to/my_mod.hmod target/release/horizon-client ...
+```
+
+**Only open packages you trust.** A library runs with all your rights from the moment it loads, before any
+compatibility check. SHA-256 shows that a file is damaged or changed. It doesn't show who made it.
+
+At startup the game:
+
+1. checks the zip's layout, the manifest, and that the manifest is the one the package was made with;
+2. takes the library for its own platform, and checks its SHA-256 and file type;
+3. writes it to `.horizon-abi-cache/<sha256>/` in the game folder, because the system loads libraries from files. A
+   library already there is compared with the package's and replaced if it differs;
+4. loads it, then compares the bridge revision, the manifest identity and the signatures of the calls;
+5. adds the mod, with its content read from the `.hmod`.
+
+A failure in any step stops the start with the reason. The cache may be deleted while the game is closed. Old versions
+of a mod's library stay in it until then.
+
+### Messages
+
+| Message | What to do |
+| --- | --- |
+| `the mod has no library for this platform (...); it has ...` | The author has to compile it for that platform |
+| `the library for ... doesn't match its SHA-256` | The file is damaged or changed: download it again |
+| `horizon-mod.toml changed after the package was made` | Compile and pack again with the new manifest |
+| `the library for ... is not a ... library` | The author gave the file under the wrong platform |
+| `the mod is made for native bridge N; this Horizon has 1` | The mod and the game are of different bridge revisions: update the older one |
+| `native bridge descriptor mismatch` | The library was compiled with another manifest or an incompatible SDK: compile it again |
+| `changed native signature: ...`, `missing native call: ...` | This game's API changed incompatibly: compile the mod against its SDK |
+| `the native bridge runs side = "client" mods only` | Server and two-sided mods need the pinned native route or WebAssembly |
+
+## Who opens it
+
+`horizon_mod_package::Package::read`, which the launcher, the registry checks, the Mods page and ordinary games use,
+refuses a package with `[abi]` and says why. Those places call every mod without `[native]` and `[wasm]` a content mod
+with "no program code", and install it without asking. Native code must not arrive that way. Horizon versions from
+before this format refuse it as well, since they don't know the `[abi]` field.
+
+The one reader is `horizon_mod_package::abi::AbiPackage`. A launcher that installs these packages has to call it by
+name, and ask for the same permission as for a native mod before it turns one on.
+
+## If a mod doesn't fit
+
+There is no silent fallback. The game doesn't try another package or build the source. The other routes stay as they were:
+
+| The mod needs | Route |
+| --- | --- |
+| The mod API on the client, compiled once | This package |
+| Mixins, internals, bridges, added state | [Pinned native mod](modding/src/how-to/native-mods.md), built for one game build |
+| The server or both sides | Pinned native mod or [WebAssembly](modding/src/how-to/wasm-mods.md) |
+| Blocks, items, textures and data only | [Content mod](modding/src/how-to/content-mods.md) |
+
+[The method inventory](../prototype/coverage.tsv) lists what the bridge supports, method by method.
+
+## Move an existing mod
+
+1. Remove what the bridge doesn't have: `[native]` tables, internals, server hooks, and calls marked unsupported,
+   excluded or denied in the inventory.
+2. Write the `[abi]` manifest beside the old one. Keep `id` the same, so settings and dependencies still find the mod.
+3. Make and run a package as above. The same Rust source can go on building as a pinned native mod.
+
+## Limits
+
+- One package at a time, through the environment variable. The launcher doesn't install or update these mods yet.
+- Client mods only.
+- The older test folder with `native-bridge.json` still works on Windows and is unchanged.
+
+## Working on the format
+
+| Part | Where |
+| --- | --- |
+| Reading, packing, unpacking | `crates/horizon-mod-package/src/abi.rs` |
+| Loading in the game | `crates/horizon-mod-host/src/native_c/package.rs` |
+| `pack-abi` | `crates/cargo-horizon-mod/src/abi.rs` |
+
+```sh
+cargo test --locked -p horizon-mod-package --lib abi
+cargo test --locked -p cargo-horizon-mod --bin cargo-horizon-mod abi
+python tools/test_native_bridge.py
+python tools/native_abi_package.py
+```
+
+The last one compiles a small mod to a real library, packs it, loads the `.hmod` with the game's loader and calls a hook.
+
+A change that an older game can't read needs a new `version` in `abi.json` or a new `bridge`. Both are checked before any
+library is unpacked. Adding a platform needs neither: older games look only for their own.
