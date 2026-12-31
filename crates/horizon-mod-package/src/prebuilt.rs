@@ -76,9 +76,14 @@ pub struct Build {
     /// out can't be checked against it.
     pub source_sha256: String,
     pub libraries: Vec<Library>,
-    /// The game functions its patch library replaces: only one copy of each can be installed.
+    /// The game functions whose bodies its patch library changes: only one copy of each can be
+    /// installed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub patches: Vec<String>,
+    /// The other ones it changes, only around the body: any number of mods' changes line up there
+    /// (`mod_vocab::line_up`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lines: Vec<String>,
     /// Identifies the mod's library to the mods that link it: one with another key may hold the
     /// same functions and types in another form.
     pub link: String,
@@ -121,7 +126,8 @@ impl Build {
                 "{place} needs one mod library, and one patch at most"
             ));
         }
-        if build.patches.is_empty() != (count(Role::Patch) == 0) {
+        let changes = !build.patches.is_empty() || !build.lines.is_empty();
+        if changes != (count(Role::Patch) == 1) {
             return Err(format!(
                 "{place}: the patch library and its functions don't agree"
             ));

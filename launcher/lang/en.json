@@ -2279,5 +2279,20 @@
   "{file} was made with another {manifest} of {mod}. Make it again on its platform, then add it.": "{file} was made with another {manifest} of {mod}. Make it again on its platform, then add it.",
   "The packages to add have two different libraries of {mod} for {platform}.": "The packages to add have two different libraries of {mod} for {platform}.",
   "{mod} doesn't compile. Cargo's messages are above.": "{mod} doesn't compile. Cargo's messages are above.",
-  "The horizon-mod-api {mod} uses can't make ready-made mods: {folder} is missing. Use the one of a newer Horizon.": "The horizon-mod-api {mod} uses can't make ready-made mods: {folder} is missing. Use the one of a newer Horizon."
+  "The horizon-mod-api {mod} uses can't make ready-made mods: {folder} is missing. Use the one of a newer Horizon.": "The horizon-mod-api {mod} uses can't make ready-made mods: {folder} is missing. Use the one of a newer Horizon.",
+  "Some ready-made builds were made with another compile of this game, and aren't used.": "Some ready-made builds were made with another compile of this game, and aren't used.",
+  "This version of the game takes changes to {function} from one mod only. Update the game.": "This version of the game takes changes to {function} from one mod only. Update the game.",
+  "it doesn't bring Rust's standard library": "it doesn't bring Rust's standard library",
+  "it isn't made for this version of the game": "it isn't made for this version of the game",
+  "it was made for another build of the game": "it was made for another build of the game",
+  "it was made for another version of the mod": "it was made for another version of the mod",
+  "it was made with another release of Rust": "it was made with another release of Rust",
+  "the mod's source has changed since it was made": "the mod's source has changed since it was made",
+  "{mod} and {other} both change the inside of the game's {function}, and can't be put together without the source of both.": "{mod} and {other} both change the inside of the game's {function}, and can't be put together without the source of both.",
+  "{mod} comes ready-made for other versions of the game only. Its author has to make it for this one.": "{mod} comes ready-made for other versions of the game only. Its author has to make it for this one.",
+  "{mod} has no ready-made build for this version of the game, and doesn't bring its source. Its author has to make one.": "{mod} has no ready-made build for this version of the game, and doesn't bring its source. Its author has to make one.",
+  "{mod} was made with another build of {library}. Its author has to make {mod} again with this one.": "{mod} was made with another build of {library}. Its author has to make {mod} again with this one.",
+  "{mod}: its ready-made build isn't used: {why}": "{mod}: its ready-made build isn't used: {why}",
+  "{mod}: using its ready-made build.": "{mod}: using its ready-made build.",
+  "{other} has to be compiled together with {mod}, which doesn't bring its source.": "{other} has to be compiled together with {mod}, which doesn't bring its source."
 }

@@ -1,5 +1,6 @@
 //! Mods that bring ready-made builds (`docs/ready-made-native-mods.md`): choosing the ones that
 //! can be installed as they are, without Rust or a compiler, and making them for a mod's author.
+use super::prebuilt::Patching;
 use super::{dependencies, library_record, prebuilt, Bundle};
 use crate::i18n::{tr, trf};
 use crate::rust_toolchain;
@@ -105,8 +106,9 @@ pub(super) struct Candidate {
     pub source: bool,
     /// The mods of this set whose code it uses.
     pub links: Vec<String>,
-    /// The game functions its source changes.
-    pub changes: Vec<String>,
+    /// The game functions its source changes, each with whether that can line up around the
+    /// function's body.
+    pub changes: Vec<(String, bool)>,
     /// Whether it fills a published loop, whose function only the game's own files name.
     pub loops: bool,
 }
@@ -127,7 +129,9 @@ impl Candidate {
                 .filter(|dependency| present.contains(dependency.id.as_str()))
                 .map(|dependency| dependency.id.clone())
                 .collect(),
-            changes: native.mixin.iter().map(|row| row.target.clone()).collect(),
+            changes: (native.mixin.iter())
+                .map(|row| (row.target.clone(), super::patch::may_link(row)))
+                .collect(),
             loops: !native.r#loop.is_empty(),
             build,
         }
@@ -143,9 +147,9 @@ pub(super) struct Unusable {
 
 /// The mods of `mods` (in load order) installed from their ready-made builds; the others compile.
 ///
-/// A ready-made build is used only beside the same libraries it was made with, and a game function
-/// takes one changed copy: mods that change the same one are compiled together, which merges their
-/// changes. A mod whose build can't be used and that has no source is refused, with the reason.
+/// A ready-made build is used only beside the same libraries it was made with. Any number of mods
+/// can change a game function around its body, but only one library can change the body itself:
+/// mods that both do are compiled together, which merges their changes. A mod whose build can't be used and that has no source is refused, with the reason.
 pub(super) fn choose(mods: Vec<Candidate>) -> Result<BTreeMap<String, Build>, Unusable> {
     let key = |target: &String| horizon_platform::mod_build::api_gen::functions::key(target);
     let mut ready: BTreeMap<String, Build> = BTreeMap::new();
@@ -212,7 +216,12 @@ pub(super) fn choose(mods: Vec<Candidate>) -> Result<BTreeMap<String, Build>, Un
                 }
                 let theirs: Vec<String> = match ready.get(&other.id) {
                     Some(other) => other.patches.iter().map(key).collect(),
-                    None => other.changes.iter().map(key).collect(),
+                    // Whether a change that is compiled here can really line up shows only then,
+                    // so that is tried just where the two can't be compiled together.
+                    None => (other.changes.iter())
+                        .filter(|(_, around)| candidate.source || !around)
+                        .map(|(function, _)| key(function))
+                        .collect(),
                 };
                 let clash = build
                     .patches
@@ -224,7 +233,7 @@ pub(super) fn choose(mods: Vec<Candidate>) -> Result<BTreeMap<String, Build>, Un
                     out = Some((
                         id.clone(),
                         trf(
-                            "{mod} and {other} both change the game's {function}, and can't be put together without the source of both.",
+                            "{mod} and {other} both change the inside of the game's {function}, and can't be put together without the source of both.",
                             &[("mod", id), ("other", &other.id), ("function", function)],
                         ),
                     ));
@@ -251,6 +260,15 @@ pub(super) fn choose(mods: Vec<Candidate>) -> Result<BTreeMap<String, Build>, Un
         }),
         None => Ok(ready),
     }
+}
+
+/// The game functions (keys) that the `ready` mods change, which what is compiled beside them
+/// lines up with.
+pub(super) fn functions(ready: &BTreeMap<String, Build>) -> BTreeSet<String> {
+    (ready.values())
+        .flat_map(|build| build.patches.iter().chain(&build.lines))
+        .map(|function| horizon_platform::mod_build::api_gen::functions::key(function))
+        .collect()
 }
 
 /// The SHA-256 of the compiled game's own record, which names each of its libraries' digests.
@@ -362,10 +380,11 @@ pub(super) fn assemble(
         source_sha256: source_digest(&super::package::checked_files(bundle)?),
         libraries: Vec::new(),
         patches: Vec::new(),
+        lines: Vec::new(),
         link,
         links: links.clone(),
     };
-    let patch = prebuilt::dylib_name(&prebuilt::Patching { only: Some(id) }.library());
+    let patch = prebuilt::dylib_name(&Patching::for_mod(id).library());
     let mut files = BTreeMap::new();
     let own = |path: &&PathBuf| path.file_name().is_none_or(|name| !game.contains(name));
     for path in compiled.iter().filter(own) {
@@ -380,8 +399,9 @@ pub(super) fn assemble(
             // Another mod's library is in that mod's own build.
             Some(row) if row.kind == "mod" => continue,
             Some(row) if file == patch => {
-                build.patches = library_record::patches(path)?;
-                if build.patches.is_empty() {
+                let changes = library_record::patches(path)?;
+                (build.patches, build.lines) = (changes.bodies, changes.lines);
+                if build.patches.is_empty() && build.lines.is_empty() {
                     continue;
                 }
                 (Role::Patch, row.identity)

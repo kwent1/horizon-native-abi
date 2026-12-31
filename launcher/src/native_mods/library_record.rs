@@ -69,9 +69,18 @@ pub(super) fn kept(path: &Path) -> Result<Option<Library>, String> {
         .map_err(|e| e.to_string())
 }
 
-/// Keeps which game functions the patch library at `path` replaces beside it, for a ready-made
+/// The game functions a patch library changes.
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+pub(super) struct Changes {
+    /// Those whose bodies it changes.
+    pub bodies: Vec<String>,
+    /// The others, which it changes only around the body, in line with other mods' changes.
+    pub lines: Vec<String>,
+}
+
+/// Keeps which game functions the patch library at `path` changes beside it, for a ready-made
 /// build's record.
-pub(super) fn note_patches(path: &Path, targets: &[String]) -> Result<(), String> {
+pub(super) fn note_patches(path: &Path, targets: &Changes) -> Result<(), String> {
     fs::write(
         path.with_extension("patches.json"),
         serde_json::to_vec(targets).map_err(|e| e.to_string())?,
@@ -79,7 +88,7 @@ pub(super) fn note_patches(path: &Path, targets: &[String]) -> Result<(), String
     .map_err(|e| e.to_string())
 }
 
-pub(super) fn patches(path: &Path) -> Result<Vec<String>, String> {
+pub(super) fn patches(path: &Path) -> Result<Changes, String> {
     let bytes = fs::read(path.with_extension("patches.json")).map_err(|e| e.to_string())?;
     serde_json::from_slice(&bytes).map_err(|e| e.to_string())
 }

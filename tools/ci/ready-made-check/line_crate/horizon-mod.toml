@@ -1,0 +1,21 @@
+id = "line_crate"
+name = "Ready-made check: crate"
+version = "0.1.0"
+description = "A mod with a crates.io dependency"
+authors = []
+api = "0.2"
+side = "both"
+capabilities = ["registries"]
+
+[native]
+game = "GAME"
+horizon = "HEAD"
+mixins = "MIXINS"
+
+[[native.mixin]]
+id = "head"
+target = "horizon_client::game::startup_progress::install"
+kind = "HEAD"
+priority = 10
+helper = "src/mixins/head.rs"
+bindings = [{ name = "dedicated", ty = "bool", value = "dedicated" }]

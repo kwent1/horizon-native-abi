@@ -69,6 +69,10 @@ const WORKSPACE_SELECTION: [&str; 2] = ["--workspace", "--no-default-features"];
 /// Keep mod registration in the individual DLLs, but let rustc load one copy of the
 /// registry crates they share. The provider has no hooks or function replacements.
 /// Returns its folder and the packages it links.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each is one separate input of the build"
+)]
 fn stage_shared_libraries(
     out: &Path,
     sdk: &Path,
@@ -819,7 +823,10 @@ pub(super) fn compile(
     super::library_record::stamp(&library, sdk.commit(), &patch_name, "0", true)?;
     super::library_record::note_patches(
         &library,
-        patch.as_ref().map_or(&[], |patch| patch.targets.as_slice()),
+        &patch
+            .as_ref()
+            .map(|patch| patch.targets.clone())
+            .unwrap_or_default(),
     )?;
     runtime.push(library);
     // Each built library with the SDK providers linked into it: the shared library's when several

@@ -17,6 +17,7 @@ fn build(id: &str, patches: &[&str], links: &[(&str, &str)]) -> Build {
         source_sha256: "0".repeat(64),
         libraries: Vec::new(),
         patches: patches.iter().map(|p| p.to_string()).collect(),
+        lines: Vec::new(),
         link: format!("{id}-key"),
         links: links
             .iter()
@@ -32,7 +33,7 @@ fn made(id: &str, patches: &[&str]) -> Candidate {
         build: Some(build(id, patches, &[])),
         source: true,
         links: Vec::new(),
-        changes: patches.iter().map(|p| p.to_string()).collect(),
+        changes: patches.iter().map(|p| (p.to_string(), false)).collect(),
         loops: false,
     }
 }
@@ -81,6 +82,31 @@ fn two_mods_without_source_on_one_function_are_refused_by_name() {
 }
 
 #[test]
+fn changes_around_a_function_line_up_with_any_others() {
+    let around = |id| {
+        let mut one = made(id, &[]);
+        one.changes = vec![("game::one".into(), true)];
+        one.build.as_mut().unwrap().lines = vec!["game::one".into()];
+        one
+    };
+    let mods = vec![around("a"), made("b", &["game::one"]), around("c")];
+    assert_eq!(installed(mods), ["a", "b", "c"]);
+    // One that compiles here lines up with those that are ready.
+    let compiled = |id| Candidate {
+        build: None,
+        ..around(id)
+    };
+    assert_eq!(installed(vec![compiled("a"), around("c")]), ["c"]);
+    let closed = Candidate {
+        source: false,
+        ..made("b", &["game::one"])
+    };
+    assert_eq!(installed(vec![compiled("a"), closed]), ["b"]);
+    // With the source of both, the change inside and the one around are put together.
+    assert!(installed(vec![compiled("a"), made("b", &["game::one"])]).is_empty());
+}
+
+#[test]
 fn a_mod_with_neither_a_build_nor_source_is_the_one_named() {
     let empty = Candidate {
         build: None,
@@ -126,6 +152,34 @@ fn mods_that_use_each_other_are_one_group() {
     assert_eq!(groups, [vec![0, 2, 3], vec![1]]);
 }
 
+/// The start of a dynamic library of this computer's kind, then `tag`.
+fn library_file(tag: &str) -> Vec<u8> {
+    let mut bytes = vec![0; 256];
+    let mut put = |at: usize, part: &[u8]| bytes[at..at + part.len()].copy_from_slice(part);
+    let arm = cfg!(target_arch = "aarch64");
+    if cfg!(windows) {
+        put(0, b"MZ");
+        put(60, &64u32.to_le_bytes());
+        put(64, b"PE\0\0");
+        put(68, &(if arm { 0xaa64u16 } else { 0x8664 }).to_le_bytes());
+        put(86, &0x2000u16.to_le_bytes());
+        put(88, &0x20bu16.to_le_bytes());
+    } else if cfg!(target_os = "macos") {
+        put(0, &0xfeed_facfu32.to_le_bytes());
+        put(
+            4,
+            &(if arm { 0x0100_000cu32 } else { 0x0100_0007 }).to_le_bytes(),
+        );
+        put(12, &6u32.to_le_bytes());
+    } else {
+        put(0, b"\x7fELF\x02\x01");
+        put(16, &3u16.to_le_bytes());
+        put(18, &(if arm { 183u16 } else { 62 }).to_le_bytes());
+    }
+    bytes.extend(tag.as_bytes());
+    bytes
+}
+
 /// A mod's folder, the libraries a compile left for it, and what the game ships.
 fn compiled(name: &str) -> (PathBuf, Vec<PathBuf>, BTreeSet<std::ffi::OsString>) {
     let root = dir(name);
@@ -141,7 +195,7 @@ fn compiled(name: &str) -> (PathBuf, Vec<PathBuf>, BTreeSet<std::ffi::OsString>)
     let file = |stem: &str| out.join(prebuilt::dylib_name(stem));
     let (own, std, game) = (file("greeter"), file("std-0123456789abcdef"), file("game"));
     for path in [&own, &std, &game] {
-        fs::write(path, path.to_string_lossy().as_bytes()).unwrap();
+        fs::write(path, library_file(&path.to_string_lossy())).unwrap();
     }
     let identity = library_record::identity(GAME, &manifest.id, &manifest.version);
     library_record::keep(&own, &manifest.id, &identity, false).unwrap();

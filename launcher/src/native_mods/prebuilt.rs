@@ -5,7 +5,7 @@ use crate::i18n::{tr, trf};
 use crate::rust_toolchain::{self, Toolchain};
 use horizon_platform::mod_package::index::native::all_dependencies;
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -872,14 +872,31 @@ pub(super) fn registry_dependency(project: &api::Project<'_>) -> bool {
 pub(super) struct Patching<'a> {
     /// The one mod whose changes are built, for its ready-made build.
     pub only: Option<&'a str>,
+    /// The game functions ([`functions::key`](api_gen::functions::key)s) that ready-made builds
+    /// also change: this compile's changes to them line up with those. A ready-made build's own
+    /// do for every function, wherever the game can.
+    pub shared_functions: Option<&'a BTreeSet<String>>,
 }
 
-impl Patching<'_> {
+impl<'a> Patching<'a> {
+    /// What a ready-made build of the mod `id` compiles.
+    pub(super) fn for_mod(id: &'a str) -> Self {
+        Self {
+            only: Some(id),
+            shared_functions: None,
+        }
+    }
+
     fn named(&self, name: &str) -> String {
         match self.only {
             Some(id) => format!("{name}_{}", id.replace('-', "_")),
             None => name.to_owned(),
         }
+    }
+
+    /// Whether this compile's changes to `function` (a key) line up with other libraries'.
+    pub(super) fn lines_up(&self, function: &str) -> bool {
+        self.only.is_some() || self.shared_functions.is_some_and(|f| f.contains(function))
     }
 
     /// The library that installs the changed functions.

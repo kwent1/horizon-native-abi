@@ -2394,5 +2394,20 @@
   "{file} was made with another {manifest} of {mod}. Make it again on its platform, then add it.": "{file} 是用 {mod} 的另一份 {manifest} 制作的。请在对应的平台上重新制作，然后再添加。",
   "The packages to add have two different libraries of {mod} for {platform}.": "要添加的包中有两个不同的 {mod} 库，都用于 {platform}。",
   "{mod} doesn't compile. Cargo's messages are above.": "{mod} 无法编译。Cargo 的消息见上方。",
-  "The horizon-mod-api {mod} uses can't make ready-made mods: {folder} is missing. Use the one of a newer Horizon.": "{mod} 使用的 horizon-mod-api 无法制作现成的模组：缺少 {folder}。请使用较新 Horizon 的版本。"
+  "The horizon-mod-api {mod} uses can't make ready-made mods: {folder} is missing. Use the one of a newer Horizon.": "{mod} 使用的 horizon-mod-api 无法制作现成的模组：缺少 {folder}。请使用较新 Horizon 的版本。",
+  "Some ready-made builds were made with another compile of this game, and aren't used.": "有些预编译版本是用此游戏的另一次编译制作的，因此不会使用。",
+  "This version of the game takes changes to {function} from one mod only. Update the game.": "此版本的游戏只接受一个模组对 {function} 的更改。请更新游戏。",
+  "it doesn't bring Rust's standard library": "它没有附带 Rust 的标准库",
+  "it isn't made for this version of the game": "它不是为此版本的游戏制作的",
+  "it was made for another build of the game": "它是为游戏的另一个构建版本制作的",
+  "it was made for another version of the mod": "它是为该模组的另一个版本制作的",
+  "it was made with another release of Rust": "它是用另一个 Rust 版本制作的",
+  "the mod's source has changed since it was made": "制作之后，该模组的源代码已更改",
+  "{mod} and {other} both change the inside of the game's {function}, and can't be put together without the source of both.": "{mod} 和 {other} 都更改了游戏中 {function} 的内部，没有两者的源代码就无法合并。",
+  "{mod} comes ready-made for other versions of the game only. Its author has to make it for this one.": "{mod} 只有适用于其他游戏版本的预编译版本。需要由其作者为此版本制作。",
+  "{mod} has no ready-made build for this version of the game, and doesn't bring its source. Its author has to make one.": "{mod} 没有适用于此游戏版本的预编译版本，也没有附带源代码。需要由其作者制作一个。",
+  "{mod} was made with another build of {library}. Its author has to make {mod} again with this one.": "{mod} 是用 {library} 的另一个构建版本制作的。需要由其作者用当前版本重新制作 {mod}。",
+  "{mod}: its ready-made build isn't used: {why}": "{mod}：未使用其预编译版本：{why}",
+  "{mod}: using its ready-made build.": "{mod}：正在使用其预编译版本。",
+  "{other} has to be compiled together with {mod}, which doesn't bring its source.": "{other} 必须与 {mod} 一起编译，但后者没有附带源代码。"
 }

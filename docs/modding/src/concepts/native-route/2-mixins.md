@@ -86,7 +86,7 @@ callee without arguments: `autosave_interval` or `self.next_autosave_interval`. 
 | `cancellable` | no | `HEAD`, `BEFORE_CALL`, `AFTER_CALL`, `AFTER_ASSIGN`: the helper returns `ControlFlow` and can end the function. |
 | `selector`, `require`, `ordinal` | one-place kinds | Which call, how many matches, which match. |
 | `variable` | `MODIFY_VARIABLE` | `{ name, ordinal, at = "LOAD" or "STORE", parameter = true for a parameter }`. It replaces `selector`; `require` and `ordinal` then count accesses. |
-| `priority` | no | Orders rows of several mods at one place: **higher** runs first. The default is 100. (Loop slots run the other way.) |
+| `priority` | no | Orders the rows of several mods: **higher** runs first. The default is 100 ([With other mods](#with-other-mods)). (Loop slots run the other way.) |
 | `result` | `MODIFY_ARGS`, and `AFTER_CALL` reading the result | The selected call's result type. Refused on other kinds. |
 | `slice`, `argument` | no | `slice = { from = { selector, ordinal, require } }` narrows the search to a region; `argument` picks an argument. Both are in the tool's docs below. |
 
@@ -144,8 +144,34 @@ The one generic function you can target is a [published loop's body](3-loops.md#
 
 ## With other mods
 
-Several mods' rows on one function all apply. An `OVERWRITE` must be the only mixin on its function,
-from any mod including its own.
+Several mods' rows on one function all apply, in one line. Every row starts with the same importance, 100. To run
+earlier than other mods, give your row a higher `priority`; to run later, a lower one:
+
+```toml
+[[native.mixin]]
+id = "head"
+kind = "HEAD"
+priority = 200      # before every mod that left it at 100
+```
+
+To run before one certain mod whatever the numbers say, name it in the manifest's top-level `load_before`:
+
+```toml
+load_before = ["minimap"]
+```
+
+The whole rule, for one function:
+
+1. `RETURN` rows get the value after the function and every `HEAD` row are done, also when a `HEAD` ended it early.
+2. Among the `HEAD` rows, and among the `RETURN` rows, a mod runs before those its `load_before` names.
+3. Otherwise the higher `priority` runs first. The first `HEAD` row that cancels ends the line of `HEAD` rows; each
+   `RETURN` row gets the value the one before it returned, so the last one has the final say.
+4. Equal numbers go by the mods' ids, then the rows' ids, from a to z. The order never changes from one start to the
+   next, or from one computer to another. Two mods that each name the other in `load_before` fall back to the numbers.
+
+An `OVERWRITE` must be the only mixin on its function, from any mod including its own.
+
+Mods [shipped ready-made](../../how-to/native-mods/021-ready-made.md) follow the same order.
 
 ## Errors
 
