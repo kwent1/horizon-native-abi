@@ -69,3 +69,12 @@ required-features = ["host"]
 name = "shapes_probe"
 crate-type = ["cdylib"]
 required-features = ["guest"]
+
+[[example]]
+name = "generated_frame_probe"
+crate-type = ["cdylib"]
+required-features = ["guest"]
+
+[[example]]
+name = "frame_probe_check"
+required-features = ["host"]

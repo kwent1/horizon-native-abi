@@ -1,7 +1,12 @@
 """Local Windows controller for the experimental real-client flight runs."""
 
-import argparse, hashlib, json, os, shutil, socket, subprocess, time
+import argparse, hashlib, json, os, shutil, socket, subprocess, sys, time
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from lab import game_env
+
+WORLD_SEED = 314159
 
 
 def request(endpoint, command):
@@ -20,12 +25,7 @@ def request(endpoint, command):
         return response
 
 
-def play(base, exe, folder, extra, commands):
-    resources = base / "resources/26.4.1"
-    folder.mkdir(exist_ok=True, parents=True)
-    game = folder / "game"
-    game.mkdir(exist_ok=True)
-    endpoint = folder / "control.json"
+def isolated_env(folder, extra):
     env = {
         k: os.environ[k]
         for k in (
@@ -38,16 +38,15 @@ def play(base, exe, folder, extra, commands):
         )
         if k in os.environ
     }
-    env.update(
-        PATH=os.path.join(env["SystemRoot"], "System32"),
-        HORIZON_NO_AUDIO="1",
-        HORIZON_LAUNCHER_NO_SELF_UPDATE="1",
-    )
+    env["PATH"] = os.path.join(env["SystemRoot"], "System32")
     for name in (
         "HORIZON_HOME",
         "HORIZON_LAUNCHER_HOME",
         "XDG_DATA_HOME",
         "XDG_CONFIG_HOME",
+        "HORIZON_LAUNCHER_TRASH",
+        "HORIZON_LAUNCHER_CLIPBOARD",
+        "HORIZON_LAUNCHER_DESKTOP",
         "APPDATA",
         "LOCALAPPDATA",
         "TEMP",
@@ -59,7 +58,16 @@ def play(base, exe, folder, extra, commands):
         sub = folder / name
         sub.mkdir(exist_ok=True)
         env[name] = str(sub)
-    env.update(extra)
+    return game_env(env, **extra)
+
+
+def play(base, exe, folder, extra, commands):
+    resources = base / "resources/26.4.1"
+    folder.mkdir(exist_ok=True, parents=True)
+    game = folder / "game"
+    game.mkdir(exist_ok=True)
+    endpoint = folder / "control.json"
+    env = isolated_env(folder, extra)
     args = [
         exe,
         "--game-dir",
@@ -78,7 +86,7 @@ def play(base, exe, folder, extra, commands):
         "FrameTrial",
         "--creative",
         "--seed",
-        "314159",
+        str(WORLD_SEED),
         "--control-socket",
         endpoint,
         "--no-experimental-warning",

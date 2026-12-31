@@ -102,6 +102,16 @@ jobs:
           cargo rustc "${build[@]}" --features host --example compare ${link[@]+"${link[@]}"}
           out=target/debug/examples
           python tools/native_frame_bench/replay_bridge.py --host "$out/compare$exe" --probe "$out/$probe"
+      # The real game timing is only on the owner's Windows PC. This quick
+      # Linux check runs the controller/audit tests and loads the actual guest.
+      - name: Validate full-game benchmark tooling
+        if: matrix.name == 'linux'
+        run: |
+          python -S -B -m unittest discover -s tools/native_frame_bench
+          cargo build --locked -p horizon-mod-native-bridge --features guest --example generated_frame_probe
+          probe=target/debug/examples/libgenerated_frame_probe.so
+          digest=$(sha256sum "$probe" | cut -d' ' -f1)
+          cargo run --locked -p horizon-mod-native-bridge --features host --example frame_probe_check -- "$probe" "$digest"
       # Compiled mods stay the same while the game changes: one of an earlier commit here, and one of this commit in
       # a next game with a new wire revision.
       - name: Load older compiled mods in a newer game

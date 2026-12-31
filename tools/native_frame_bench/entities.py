@@ -27,7 +27,7 @@ def herd(call):
     return [cows[p] for p in GRID]
 
 
-def populate(base, exe):
+def populate(base, exe, *, fixed_day=False):
     folder = base / "herd"
     scene(base, folder / "game")
 
@@ -35,6 +35,13 @@ def populate(base, exe):
         short = PATH.replace(" 4 32 raw", " 3 32 raw")
         call(short)
         call("mobs 28")
+        if fixed_day:
+            # An isolated benchmark save, not the player's world. Keep light,
+            # weather and naturally spawning entities comparable across launches.
+            for cmd in ("gamerule spawn_mobs false", "gamerule spawn_monsters false",
+                        "gamerule advance_time false", "gamerule advance_weather false",
+                        "time set noon", "weather clear 1000000"):
+                call("chat /" + cmd)
         for x, y, z in GRID:
             call(
                 f"chat /summon minecraft:cow {x} {int(y)} {z} "
@@ -43,6 +50,8 @@ def populate(base, exe):
         for _ in range(2):
             call(short)
             herd(call)
+        if fixed_day and call("status")["day_time"] != 6000:
+            raise ValueError("could not freeze benchmark daylight at noon")
 
     play(base, exe, folder, {}, commands)
 
@@ -101,6 +110,7 @@ def session(
     repeats=1,
     measured_command=PATH,
     measured_laps=None,
+    abi_fixture=False,
 ):
     folder = root / f"{number:02}-{route}-{width}"
     original = target / "frame-exe/horizon-client.exe"
@@ -116,7 +126,7 @@ def session(
             shutil.copyfile(original, exe)
         if sha(exe) != sha(original):
             raise ValueError("unequal clients")
-    elif route == "c":
+    elif route in ("c", "abi"):
         env["HORIZON_EXPERIMENTAL_NATIVE_C"] = str(base / package)
         if rows_only:
             env["HORIZON_ENTITY_ROWS"] = "1"
@@ -149,6 +159,17 @@ def session(
         laps=[],
     )
 
+    if abi_fixture:
+        meta["abi_fixture"] = True
+        meta["abi_manifest"] = sha(base / package / "native-c.toml")
+        meta["abi_record"] = sha(base / package / "native-bridge.json")
+        meta["rust_record"] = sha(target / "frame-rust/native-mods.json")
+        meta["rust_build"] = sha(target / "frame-rust/fixture-build.json")
+        meta["rust_manifest"] = sha(target / "frame-rust/horizon-native-mods/fixture/horizon-mod.toml")
+        meta["rust_runtime"] = {
+            dll.name: sha(dll) for dll in sorted((target / "frame-rust").glob("std-*.dll"))
+        }
+
     def commands(call, status):
         meta["start"] = status["player"]["position"]
         count = (1 if pilot else 3) if measured_laps is None else measured_laps
@@ -157,7 +178,8 @@ def session(
                 from system_load import snapshot
 
                 before = snapshot()
-            data = call(PATH if lap < 2 else measured_command)
+            command = PATH if lap < 2 else measured_command
+            data = call(command)
             load = [before, snapshot()] if monitor else None
             (folder / f"flight-{lap}.json").write_text(json.dumps(data))
             b = data["native_frame"]
@@ -201,6 +223,7 @@ def session(
             meta["laps"].append(
                 dict(
                     warmup=lap < 2,
+                    command=command,
                     load=load,
                     ids=ids,
                     end=s["player"]["position"],
@@ -236,6 +259,8 @@ def session(
         ]
     ):
         raise ValueError("client fault")
+    if ("generated-native id=fixture " in log) != (route == "abi"):
+        raise ValueError("unexpected generated listener")
     if ("native-c build=" in log) != (route == "c") or ("entity-bench wasm width=" in log) != (
         route == "wasm"
     ):
