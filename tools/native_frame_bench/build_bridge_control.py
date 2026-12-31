@@ -17,13 +17,15 @@ def build(events: Path, output: Path, shape_fixtures: bool = False) -> None:
     example = "pinned_shape_probe.rs" if shape_fixtures else "pinned_probe.rs"
     src = Path(__file__).resolve().parents[2] / "crates/horizon-mod-native-bridge/examples" / example
     output.parent.mkdir(exist_ok=True, parents=True)
-    args = ["--edition=2024", "--crate-type=dylib"]
+    args = ["--edition=2024"]
     if shape_fixtures:
-        # Semantic coverage, never timing: use the matching debug SDK and
-        # avoid optimized/LTO-only code paths in the control build.
-        args.extend(["-Copt-level=0", "-Cdebuginfo=0"])
+        # Only fixture_hooks is looked up by name, with its exact Rust ABI.
+        # A Rust dylib exports transitive SDK symbols too, overflowing MSVC's
+        # 65535-member import-library limit. A cdylib limits the exports while
+        # retaining the same host rlib and unoptimized Rust calls.
+        args.extend(["--crate-type=cdylib", "-Copt-level=0", "-Cdebuginfo=0"])
     else:
-        args.extend(["-Copt-level=3", "-Clto=thin", "-Ccodegen-units=1", "-Zdylib-lto"])
+        args.extend(["--crate-type=dylib", "-Copt-level=3", "-Clto=thin", "-Ccodegen-units=1", "-Zdylib-lto"])
     args.extend(["--extern", "mod_api=" + api])
     args.extend("-Ldependency=" + directory for directory in dirs)
     args.extend([str(src), "-o", str(output)])

@@ -141,10 +141,15 @@ python tools/native_frame_bench/analyze_bridge.py bridge.csv
 ### Untimed differential API shape fixtures
 
 The additional `shape_probe` compiles the *same* Rust source as a native C-ABI
-library and as a trusted, exact-SDK Rust dylib. `compare --shape-fixtures`
-uses the actual hooks, registration, callbacks and host traits in a deterministic
-in-memory host. Independently specified expected values verify return values,
-errors (including denied clipboard access), call order, mutable writeback,
+library and as a trusted, exact-SDK Rust control. The control uses a
+`cdylib` container with a single explicitly named Rust-ABI factory: the
+MSVC import library would overflow its member limit if the unused SDK
+symbols were also exported by a Rust `dylib`. The factory still returns a
+Rust `Box<dyn Hooks>` from the comparison executable's exact SDK artifact.
+`compare --shape-fixtures` uses the actual hooks, registration, callbacks
+and host traits in a deterministic in-memory host. Independently specified
+expected values verify return values, errors (including denied clipboard
+access), call order, mutable writeback,
 cancellation and owned resource cleanup. Event-specific fixture state and
 nested/reentrant calls are observed; no game data, device or network is used.
 This is complementary to the original probe, rather than replacing its old
