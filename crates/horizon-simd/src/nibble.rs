@@ -524,8 +524,18 @@ pub fn merge_nibble_rows_with_isa(sky: &[u64], block: &[u64], out: &mut [u8], is
 
     let full_rows = out.len() / 16;
     let full_bytes = full_rows * 16;
-    // Never set where the platform has no vector code, such as wasm32 without simd128.
-    #[allow(unused_mut)]
+    #[cfg_attr(
+        not(all(
+            target_endian = "little",
+            any(
+                target_arch = "x86",
+                target_arch = "x86_64",
+                target_arch = "aarch64",
+                all(target_arch = "wasm32", target_feature = "simd128")
+            )
+        )),
+        expect(unused_mut, reason = "set only where the platform has vector code")
+    )]
     let mut handled_full = false;
 
     #[cfg(all(
