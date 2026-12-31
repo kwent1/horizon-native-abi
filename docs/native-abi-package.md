@@ -106,8 +106,7 @@ A Linux library needs at least the glibc of the computer it was compiled on, so 
 
 ### macOS (experimental)
 
-macOS packages use the same format and loader. GitHub's Macs load a test package, but no full game on a Mac has run one yet. Please report what happens on yours, with
-the game's log.
+macOS packages use the same format and loader. GitHub's Macs load a test package, but no full game on a Mac has run one yet. Please run the smoke test below on yours and report its evidence.
 
 - Apple Silicon and Intel are two platforms, `aarch64-apple-darwin` and `x86_64-apple-darwin`. Compile the library once
   for each with `--target` and pack both. Universal binaries are refused.
@@ -118,6 +117,41 @@ the game's log.
 - A game signed with a Developer ID and the hardened runtime loads only libraries of the same developer, unless it has
   the `com.apple.security.cs.disable-library-validation` entitlement. Horizon's signed releases don't have it. Games you
   build yourself and ad hoc signed ones aren't affected.
+
+#### Full-game smoke test on a Mac
+
+Use a Mac with previously prepared, private game resources from your own official Minecraft installation
+([run from a checkout](native-client.md#run-from-a-checkout)). The hosted loader checks do not replace
+running this test. Use a native Rust toolchain for the Mac you are testing (not an emulated one),
+and Python 3.11 or newer. From this checkout:
+
+```sh
+repo="$PWD"
+work="$(mktemp -d)"
+build="$repo/target"
+target="$(rustc -vV | sed -n 's/^host: //p')"
+cargo build --locked --release --target-dir "$build" -p horizon-mod-native-bridge --features guest --example package_probe
+cargo build --locked --release --target-dir "$build" -p cargo-horizon-mod
+cargo build --locked --release --target-dir "$build" -p horizon-game --features generated-native
+(cd "$work" && "$build/release/cargo-horizon-mod" pack-abi \
+  --manifest "$repo/crates/horizon-mod-native-bridge/examples/shared/package.toml" \
+  "$target=$build/release/examples/libpackage_probe.dylib")
+python3 tools/native_abi_game_smoke.py "$build/release/horizon-client" \
+  "$work/target/horizon-mod/bridge_package.hmod" "$repo/.local/horizon-client/26.4.1" "$work/game-smoke"
+```
+
+The run opens a fresh offscreen world (seed 1), requires 1,500 rendered world frames, and checks
+the game's advertised ABI target, the exact package and library hashes, the successful
+`generated-native id=bridge_package` load and both probe callbacks (`client_setup` and
+`client_tick_post`). Packages, resources, saves and the raw game log remain local;
+share only the path-free `$work/game-smoke/evidence.json` on success, not the raw log or any
+Mojang files. The script refuses an existing run directory and never downloads game data.
+Its harness tests run on the free CI runners without resources; they do not prove a Mac game run.
+The [opt-in Mac workflow](../.github/workflows/native-abi-mac-game.yml) also tests the real game on a
+free native ARM64 Mac for the platform PR, ABI integration batches or manual runs. It stages only
+checksummed official inputs in private runner scratch (no sound/music objects) after all builds,
+publishes only the path-free smoke evidence on success, and never uploads or caches the input data,
+game binaries, prepared resources, saves, screenshots or raw logs.
 
 ### Licences and source
 
