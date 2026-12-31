@@ -132,8 +132,10 @@ class Mutations(unittest.TestCase):
         self.assertEqual(cargo["package"]["name"], "line-collision")
         original = tomllib.loads((source / policy.MANIFEST).read_text(encoding="utf-8"))
         self.assertEqual(manifest["native"], original["native"])
-        self.assertEqual((project / "src/mixins/shown.rs").read_bytes(),
-                         (source / "src/mixins/shown.rs").read_bytes())
+        def bodies(mod):
+            return {file.name: file.read_bytes() for file in (mod / "src/mixins").iterdir()}
+        self.assertTrue(bodies(source))
+        self.assertEqual(bodies(project), bodies(source))
 
     def test_collision_pair_rejects_duplicate_library_instead_of_testing_two_causes(self):
         first = self.work / "first.hmod"
