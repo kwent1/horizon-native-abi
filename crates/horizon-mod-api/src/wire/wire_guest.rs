@@ -627,6 +627,11 @@ impl Answer<'_> {
         }
     }
 
+    /// `take` of an item or NBT.
+    fn take_nbt<T: crate::native_calls::TakeNbt>(self) -> Result<T, WireError> {
+        self.whole(crate::native_calls::take_nbt)
+    }
+
     /// `take` of an array of numbers, without the `Vec` its codec collects them in.
     fn take_array<T: Wire, const N: usize>(self) -> Result<[T; N], WireError> {
         self.whole(crate::wire::take_array)
