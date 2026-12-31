@@ -22,15 +22,18 @@ what the game does with it and every message.
 
 | Your mod | Use |
 | --- | --- |
-| uses `mod_api` only, and runs on the player's side (`side = "client"`) | **a ready-made native mod**, this guide |
+| uses `mod_api` only | **a ready-made native mod**, this guide |
 | has `[[native.*]]` tables (mixins, loops, bridges) or `[[internals]]` | [a pinned native mod](modding/src/how-to/native-mods.md), compiled for one exact game build |
-| runs on the server, or on both sides | a pinned native mod, or [WebAssembly](modding/src/how-to/wasm-mods.md) |
-| comes from someone players have no reason to trust with their computer | WebAssembly: it runs in a sandbox |
+| comes from someone players have no reason to trust with their computer | [WebAssembly](modding/src/how-to/wasm-mods.md): it runs in a sandbox |
 | has no code, only blocks, items, textures or data | [a content mod](modding/src/how-to/content-mods.md) |
 
 All of them can run in one game together. They share one order of events, and none of them has to know what kind the
 others are. Your source can also be built in more than one way: the hooks are the same for all three kinds of code
 mod.
+
+`side` in the manifest is where the mod runs: `client` on the player's side, `server` on a dedicated server and in
+singleplayer worlds, `both` on the two, and then players need it to join. The launcher installs only client mods so far.
+Start the others by hand, as in [Test it](#test-it).
 
 There is no silent fallback. If a ready-made mod doesn't load, the game says why and starts without it. It doesn't
 compile your source or look for another version.
@@ -116,39 +119,35 @@ bridge = 1
 Finish it before you compile. Every library carries the identity of these exact bytes, so after a change, even of a
 comment, all of them have to be compiled again.
 
-**3. Compile**, on each platform you support. From the root of this repository:
+**3. Make the package**, from the mod's folder:
 
 ```sh
-python tools/native_bridge.py wrap ../hello-chat ../hello-chat/horizon-mod.toml ../hello-entry
-cargo build --release --manifest-path ../hello-entry/Cargo.toml --target-dir ../hello-target
+horizon-launcher native-pack . --output dist --trust-native-code
 ```
 
-The first command makes a small crate around your mod and has to be run once: delete `../hello-entry` to make it again
-after a change to the manifest. The second makes `../hello-target/release/horizon_native_entry.dll`,
-`libhorizon_native_entry.so` or `libhorizon_native_entry.dylib`.
+This compiles the mod with the launcher's own Rust and writes `dist/hello_chat.hmod`, the one file you publish.
+`assets/`, `data/` and `icon.png` of the mod's folder are packed with it. The option allows the mod's code, and that of
+the crates it uses, to run on your computer while they compile. On Linux and macOS you need the system's C compiler.
+Until a released launcher has the command, compile it from this repository: `cargo build --release` in `launcher/`.
 
-**4. Pack** the libraries into one file, from the mod's folder:
+**4. Add the other platforms.** The library is for the kind of computer it was made on. Run the command on each platform
+with the same manifest file, and hand each run the package of the one before:
 
 ```sh
-cargo run --manifest-path ../horizon-native-abi/Cargo.toml -p cargo-horizon-mod -- horizon-mod pack-abi \
-  x86_64-pc-windows-msvc=../hello-target/release/horizon_native_entry.dll
+horizon-launcher native-pack . --output dist --trust-native-code --add from-linux/hello_chat.hmod
 ```
 
-Name each platform you have, one after the other. The names are in
-[What is in the file](native-abi-package.md#what-is-in-the-file). The result is
-`target/horizon-mod/hello_chat.hmod`, the one file you publish. `assets/`, `data/` and `icon.png` of the mod's folder are
-packed with it.
-
-On Windows compile with the ordinary MSVC toolchain (`x86_64-pc-windows-msvc`). Linux libraries need at least the
-glibc of the computer they were made on, so use an old distribution. For Macs read
-[macOS](native-abi-package.md#macos-experimental).
+Linux libraries need at least the glibc of the computer they were made on, so use an old distribution. For Macs read
+[macOS](native-abi-package.md#macos-experimental). You can also do the steps yourself with Cargo:
+[Compile and pack by hand](native-abi-package.md#compile-and-pack-by-hand).
 
 ## Test it
 
 First without a game: `mod_api::testing` has a [`FakeHost`](modding/src/concepts/testing.md) for unit tests. They run
 your mod inside the test, not as a library.
 
-Then in a game that opens these mods, from this repository:
+Then in a game that opens these mods. In the launcher, drop the `.hmod` on the window and allow it
+([Install a package](native-abi-package.md#install-a-package)). Or start a game from this repository:
 
 ```sh
 cargo build --release -p horizon-game --features generated-native
@@ -177,13 +176,12 @@ Before you publish, check these as well:
 
 1. Remove the `[native]` table, all `[[native.*]]` tables, `[[internals]]` and `[[jar]]`. If you can't do without
    them, stay with the pinned kind: this ABI has no mixins on purpose, because they depend on one game build.
-2. Set `side = "client"`. Server code has to go into a mod of its own, pinned or WebAssembly.
-3. Add `[abi]` with `bridge = 1`. Keep the `id`: settings, key bindings and other mods' dependencies find the mod by it.
-4. Look for what crossed between mods as Rust: calls into another mod's crate, or a shared `static`. Replace it with
+2. Add `[abi]` with `bridge = 1`. Keep the `id`: settings, key bindings and other mods' dependencies find the mod by it.
+3. Look for what crossed between mods as Rust: calls into another mod's crate, or a shared `static`. Replace it with
    events, registries or [capabilities](modding/src/concepts/capabilities.md).
 
-To go on publishing the pinned kind too, keep its manifest and put this one beside it as `abi.toml`. Name that
-file in `wrap`, and give `pack-abi` the option `--manifest abi.toml`.
+To go on publishing the pinned kind too, keep its manifest and put this one beside it as `abi.toml`. Give
+`native-pack` that file instead of the folder.
 
 **From WebAssembly.** Remove `[wasm]` and add `[abi]`. The hooks stay. The limits on time and memory are gone, and so is
 the sandbox: players have to trust you with their computer.
@@ -205,11 +203,11 @@ If it isn't, [report it](https://github.com/kwent1/horizon-native-abi/issues) wi
 ## Licence and source
 
 - `LICENSE`, `COPYING`, `NOTICE` and `README` files in the mod's folder are always packed.
-- Source is packed only if you ask with `--with-source`. Players can read it. Nothing compiles it.
-- An All Rights Reserved mod can ship as a library alone. Write `license = "All Rights Reserved"` and add the licence
-  file.
-- A compiled library still contains text from your source, such as panic messages with the paths of your files. Compile
-  with `--remap-path-prefix` if they should stay private.
+- Your source is packed too, for players to read. Nothing compiles it. `--without-source` leaves it out.
+- An All Rights Reserved mod can ship as a library alone: use `--without-source`, write
+  `license = "All Rights Reserved"` and add the licence file.
+- A compiled library still contains text from your source, such as panic messages. The names of your own folders are
+  left out.
 - Check that the licences of the crates you use allow you to give out a compiled copy, and add their notices.
 
 ## When something goes wrong
