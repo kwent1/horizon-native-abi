@@ -51,7 +51,7 @@ class LongSessionTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {"HORIZON_TEST_PARENT_PRIVATE": "must not reach child"}):
             with contextlib.redirect_stdout(io.StringIO()):
                 arguments = self.arguments(out)
-                if mode == "startup_hang":
+                if mode in ("startup_hang", "bad_endpoint"):
                     arguments[arguments.index("--startup-timeout") + 1] = ".6"
                 status = soak.main(arguments,
                                    executable=[sys.executable, "-S", "-B", str(FIXTURE), "--fixture-mode", mode])
@@ -93,6 +93,8 @@ class LongSessionTests(unittest.TestCase):
             "hang": ("control_timeout", True), "tamper": ("input_changed", True),
             "bad_stats": ("frame_stats_invalid", True), "shutdown_hang": ("shutdown_failure", True),
             "stalled": ("world_stalled", True), "startup_hang": ("startup_timeout", False),
+            "trickle": ("control_timeout", True), "bad_inventory": ("control_invalid", False),
+            "bad_status": ("control_invalid", False), "bad_endpoint": ("startup_timeout", False),
         }
         for mode, (outcome, sampled) in cases.items():
             with self.subTest(mode=mode):
@@ -104,7 +106,7 @@ class LongSessionTests(unittest.TestCase):
                 if mode == "crash":
                     self.assertEqual(report["exit_code"], 7)
                     self.assertEqual(report["crash_reports"], 1)
-                if mode in ("hang", "shutdown_hang", "startup_hang"):
+                if mode in ("hang", "shutdown_hang", "startup_hang", "trickle"):
                     self.assertIn(report["cleanup"], ("terminated", "killed"))
                 if mode == "tamper":
                     self.assertFalse(report["inputs_unchanged"])

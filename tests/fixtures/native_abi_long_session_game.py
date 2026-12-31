@@ -53,8 +53,8 @@ if mode == "startup_hang":
 with socket.socket() as listener:
     listener.bind(("127.0.0.1", 0))
     listener.listen()
-    args.control_socket.write_text(json.dumps({"transport": "tcp", "port": listener.getsockname()[1],
-                                               "token": token}), encoding="utf-8")
+    endpoint = {"transport": "tcp", "port": listener.getsockname()[1], "token": token}
+    args.control_socket.write_text(json.dumps([] if mode == "bad_endpoint" else endpoint), encoding="utf-8")
     while True:
         conn, _ = listener.accept()
         with conn, conn.makefile("rwb") as stream:
@@ -69,9 +69,9 @@ with socket.socket() as listener:
                 elapsed = time.monotonic() - start
                 reply({"player": {"position": [1, 2, 3]}, "renderer": {"gpu_reserved_bytes": 4 * 2**20},
                        "terrain_loading": False, "ticks": 0 if mode == "stalled" else 5 + int(elapsed * 20),
-                       "frames": 5 + int(elapsed * 100)})
+                       "frames": "invalid" if mode == "bad_status" else 5 + int(elapsed * 100)})
             elif command == "observe --fields mods":
-                reply({"data": {"mods": mods}})
+                reply({"data": [] if mode == "bad_inventory" else {"mods": mods}})
             elif command == "stats reset":
                 resets += 1
                 if resets == 3:
@@ -100,9 +100,21 @@ with socket.socket() as listener:
                 now = time.monotonic()
                 frames = max(1, int((now - reset) * 100))
                 reset = now
-                reply({"frames": 0} if mode == "bad_stats" and resets > 1 else
-                      {"frames": frames, "seconds": frames / 100, "avg_fps": 100,
-                       "p50_ms": 9, "p95_ms": 11, "p99_ms": 12})
+                data = ({"frames": 0} if mode == "bad_stats" and resets > 1 else
+                        {"frames": frames, "seconds": frames / 100, "avg_fps": 100,
+                         "p50_ms": 9, "p95_ms": 11, "p99_ms": 12})
+                if mode == "trickle" and resets == 3:
+                    # Every byte arrives within the socket's inactivity timeout,
+                    # but finishing the response exceeds the command deadline.
+                    try:
+                        for byte in json.dumps(data).encode() + b"\n":
+                            stream.write(bytes([byte]))
+                            stream.flush()
+                            time.sleep(.05)
+                    except OSError:
+                        time.sleep(60)  # Remain a stuck child until reaped.
+                else:
+                    reply(data)
             elif command == "quit":
                 reply({"ok": True})
                 if mode == "shutdown_hang":

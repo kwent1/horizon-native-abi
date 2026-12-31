@@ -113,27 +113,48 @@ def game_environment(private, rows):
 
 
 def request(endpoint, command, timeout):
+    # A socket's timeout applies to each read, not the whole JSON line. Bound
+    # connect, authentication, send and response together so a trickling child
+    # cannot extend the command (including quit) forever.
+    deadline = time.monotonic() + timeout
+
+    def remaining():
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise TimeoutError("control command exceeded its deadline")
+        return left
+
     address = json.loads(endpoint.read_text(encoding="utf-8"))
+    if not isinstance(address, dict):
+        raise ValueError("invalid private control endpoint")
     port, token = address.get("port"), address.get("token")
     if (type(port) is not int or not 1 <= port <= 65535
             or not isinstance(token, str) or not re.fullmatch(r"[0-9a-fA-F]{32}", token)):
         raise ValueError("invalid private control endpoint")
-    with socket.create_connection(("127.0.0.1", port), timeout=timeout) as conn:
-        conn.settimeout(timeout)
-        with conn.makefile("rwb") as stream:
-            def exchange(line):
-                stream.write((line + "\n").encode())
-                stream.flush()
-                raw = stream.readline(4 * MIB + 1)
-                if not raw.endswith(b"\n") or len(raw) > 4 * MIB:
-                    raise OSError("incomplete or oversized control reply")
-                reply = json.loads(raw)
-                if not isinstance(reply, dict) or "error" in reply:
-                    raise RunFailure("control_rejected", f"{command}: {reply}")
-                return reply
-            if exchange("auth " + token).get("ok") is not True:
-                raise RunFailure("control_rejected", "control authentication failed")
-            return exchange(command)
+    with socket.create_connection(("127.0.0.1", port), timeout=remaining()) as conn:
+        def exchange(line):
+            conn.settimeout(remaining())
+            conn.sendall((line + "\n").encode())
+            raw = bytearray()
+            while len(raw) <= 4 * MIB:
+                conn.settimeout(remaining())
+                chunk = conn.recv(min(65536, 4 * MIB + 1 - len(raw)))
+                if not chunk:
+                    break
+                raw.extend(chunk)
+                if b"\n" in chunk:
+                    break
+            if not raw.endswith(b"\n") or len(raw) > 4 * MIB:
+                raise OSError("incomplete or oversized control reply")
+            reply = json.loads(raw)
+            if not isinstance(reply, dict):
+                raise RunFailure("control_invalid", f"{command}: reply is not an object")
+            if "error" in reply:
+                raise RunFailure("control_rejected", f"{command}: {reply}")
+            return reply
+        if exchange("auth " + token).get("ok") is not True:
+            raise RunFailure("control_rejected", "control authentication failed")
+        return exchange(command)
 
 
 class LogScan:
@@ -162,7 +183,8 @@ class LogScan:
 
 
 def check_pack(call, rows, logs):
-    mods = call("observe --fields mods").get("data", {}).get("mods")
+    data = call("observe --fields mods").get("data")
+    mods = data.get("mods") if isinstance(data, dict) else None
     if not isinstance(mods, list):
         raise RunFailure("control_invalid", "missing mod inventory")
     logs.read()
@@ -199,8 +221,11 @@ def await_ready(process, endpoint, startup_timeout, control_timeout):
         still_running(process)
         try:
             status = request(endpoint, "status", min(control_timeout, max(.05, deadline - time.monotonic())))
+            frames = status.get("frames")
+            if type(frames) is not int or frames < 0:
+                raise RunFailure("control_invalid", "invalid startup frame counter")
             if (status.get("player") is not None and status.get("renderer") is not None
-                    and status.get("frames", 0) > 0 and status.get("terrain_loading") is False):
+                    and frames > 0 and status.get("terrain_loading") is False):
                 return status
         except (OSError, ValueError):
             pass  # Endpoint file is created during launch.

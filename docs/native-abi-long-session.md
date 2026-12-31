@@ -79,7 +79,9 @@ settings. On Linux/macOS use the corresponding game binary and private paths.
   leak. The p99 is a worst *window* p99, not a session-wide frame percentile.
 - Nonzero exit means the run did not complete: refusal/stop, lack of frame
   or tick progress, crash or premature exit, startup/control timeout,
-  changed inputs, interrupted sampling or unsuccessful shutdown. The report
+  changed inputs, interrupted sampling or unsuccessful shutdown. Each TCP
+  control command has one elapsed-time deadline including authentication and
+  the complete reply, even if the game keeps sending partial bytes. The report
   records actual exit code, crash-report count, completed samples, and
   cleanup method. The supervisor requests a save/quit, then terminates or
   kills only its own launched process if necessary. A forcibly killed
@@ -107,5 +109,6 @@ same supervisor, staging, parsing, output and cleanup path using actual OS
 memory samples. Its mock renderer values only validate reporting; they are
 **not** Horizon FPS. Failure cases include missing/refused mods, a stopped
 module, corrupted staged bytes, a crash, clean early exit, stalled world,
-startup/control timeout and shutdown timeout. The real game trial above and
-long runs against existing packs remain separate evidence.
+startup/control timeout, a trickling control reply, malformed endpoint and
+observation data, and shutdown timeout. The real game trial above and long
+runs against existing packs remain separate evidence.
