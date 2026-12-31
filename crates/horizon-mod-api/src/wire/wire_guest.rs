@@ -50,7 +50,7 @@ macro_rules! host_read {
 /// `host_read!` for arguments of a fixed `$size`: numbers, and arrays of them. A native module
 /// writes the published bytes on its stack.
 macro_rules! host_fixed {
-    ($name:literal, $id:expr, $size:literal, [$($arg:expr),*], $read:ident) => {{
+    ($name:literal, $id:expr, $size:expr, [$($arg:expr),*], $read:ident) => {{
         #[cfg(all(not(target_arch = "wasm32"), feature = "native-guest"))]
         let answer = {
             let mut args = [0u8; $size];
@@ -131,14 +131,7 @@ fn ask_native<R>(id: u32, args: Writer, read: impl FnOnce(Answer<'_>) -> R) -> R
         unwritten(error);
     }
     let answer = ask_native_bytes(id, args.bytes(), read);
-    let mut buffer = args.into_bytes();
-    if buffer.capacity() <= MAX_SPARE_CAPACITY {
-        // Empty, or what a call made meanwhile left: that one goes to the pool.
-        buffer = NATIVE_ARGS.replace(buffer);
-    }
-    if buffer.capacity() != 0 {
-        RUNTIME.with(|rt| rt.borrow_mut().recycle(buffer));
-    }
+    RUNTIME.with(|rt| rt.borrow_mut().recycle(args.into_bytes()));
     answer
 }
 
@@ -158,51 +151,8 @@ fn ask_native_bytes<R>(id: u32, args: &[u8], read: impl FnOnce(Answer<'_>) -> R)
     answer.expect("the game answered once")
 }
 
-/// A value whose published bytes have one length: a number, or an array of them.
 #[cfg(all(not(target_arch = "wasm32"), feature = "native-guest"))]
-trait Fixed {
-    /// Writes it at the start of `out`, and returns what is left.
-    fn write(self, out: &mut [u8]) -> &mut [u8];
-}
-#[cfg(all(not(target_arch = "wasm32"), feature = "native-guest"))]
-macro_rules! fixed {
-    ($($ty:ty),*) => {$(
-        impl Fixed for $ty {
-            #[inline(always)]
-            fn write(self, out: &mut [u8]) -> &mut [u8] {
-                let (head, rest) = out.split_first_chunk_mut().expect("sized by the generator");
-                *head = self.to_le_bytes();
-                rest
-            }
-        }
-    )*};
-}
-#[cfg(all(not(target_arch = "wasm32"), feature = "native-guest"))]
-fixed!(u8, i8, u16, i16, u32, i32, u64, i64, u128, i128, f32, f64);
-#[cfg(all(not(target_arch = "wasm32"), feature = "native-guest"))]
-impl Fixed for bool {
-    #[inline(always)]
-    fn write(self, out: &mut [u8]) -> &mut [u8] {
-        u8::from(self).write(out)
-    }
-}
-#[cfg(all(not(target_arch = "wasm32"), feature = "native-guest"))]
-impl Fixed for usize {
-    #[inline(always)]
-    fn write(self, out: &mut [u8]) -> &mut [u8] {
-        (self as u64).write(out)
-    }
-}
-#[cfg(all(not(target_arch = "wasm32"), feature = "native-guest"))]
-impl<T: Fixed, const N: usize> Fixed for [T; N] {
-    #[inline(always)]
-    fn write(self, mut out: &mut [u8]) -> &mut [u8] {
-        for item in self {
-            out = item.write(out);
-        }
-        out
-    }
-}
+use crate::native_calls::Fixed;
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "native-guest"))]
 static NATIVE: std::sync::OnceLock<NativeGuest> = std::sync::OnceLock::new();
@@ -357,14 +307,12 @@ struct Runtime {
     strings: StaticStrings,
 }
 
-/// Storage larger than this isn't kept for another call.
-const MAX_SPARE_CAPACITY: usize = 1024 * 1024;
-
 impl Runtime {
     fn recycle(&mut self, buffer: Vec<u8>) {
         // Retain buffers for bounded call nesting, not the history of all calls. Large
         // arguments remain allowed, but their storage must not stay pinned in the pool.
         const MAX_SPARE_BUFFERS: usize = 64;
+        const MAX_SPARE_CAPACITY: usize = 1024 * 1024;
         if self.spare.len() < MAX_SPARE_BUFFERS && buffer.capacity() <= MAX_SPARE_CAPACITY {
             self.spare.push(buffer);
         }
@@ -373,12 +321,6 @@ impl Runtime {
 
 thread_local! {
     static RUNTIME: RefCell<Runtime> = RefCell::new(Runtime::default());
-}
-
-#[cfg(all(not(target_arch = "wasm32"), feature = "native-guest"))]
-thread_local! {
-    /// The buffer the last call's arguments were in, ahead of the pool: most calls don't nest.
-    static NATIVE_ARGS: std::cell::Cell<Vec<u8>> = const { std::cell::Cell::new(Vec::new()) };
 }
 
 #[cfg(any(target_arch = "wasm32", not(feature = "native-guest")))]
@@ -604,14 +546,6 @@ pub fn reset_static_strings() {
 /// A buffer to write a call's arguments into.
 pub fn begin() -> Writer {
     let mut writer = Writer::new();
-    #[cfg(all(not(target_arch = "wasm32"), feature = "native-guest"))]
-    {
-        let buffer = NATIVE_ARGS.take();
-        if buffer.capacity() != 0 {
-            writer.replace(buffer);
-            return writer;
-        }
-    }
     if let Some(buffer) = RUNTIME.with(|rt| rt.borrow_mut().spare.pop()) {
         writer.replace(buffer);
     }
@@ -1169,9 +1103,13 @@ pub fn run(id: u32) -> (*const u8, u32) {
 #[inline(never)]
 fn run_reserved(id: u32, reader: &mut Reader<'_>, reply: &mut Writer) -> Result<(), WireError> {
     match id {
-        crate::wire::INIT => reader
-            .take::<crate::wire::InitInput>()
-            .map(crate::install_guest_packages),
+        crate::wire::INIT => {
+            // The list of calls was the longest reply there will be: its storage goes.
+            reply.replace(Vec::new());
+            reader
+                .take::<crate::wire::InitInput>()
+                .map(crate::install_guest_packages)
+        }
         crate::wire::RELEASE => reader.take::<crate::wire::ReleaseInput>().map(release),
         crate::wire::CALLS => {
             #[cfg(any(target_arch = "wasm32", not(feature = "native-guest")))]
@@ -1301,34 +1239,6 @@ fn release(ids: Vec<Id>) {
 mod tests {
     use super::*;
 
-    #[cfg(feature = "native-guest")]
-    #[test]
-    fn fixed_arguments_are_the_published_bytes() {
-        fn check<T: Fixed + Wire + Copy, const SIZE: usize>(value: T) {
-            let mut published = Writer::new();
-            published.put(&value);
-            let mut fixed = [0xAA; SIZE];
-            assert!(value.write(&mut fixed).is_empty());
-            assert_eq!(fixed, published.bytes());
-        }
-        check::<_, 1>(true);
-        check::<_, 1>(i8::MIN);
-        check::<_, 1>(200u8);
-        check::<_, 2>(i16::MIN);
-        check::<_, 2>(u16::MAX - 1);
-        check::<_, 4>(-7i32);
-        check::<_, 4>(0x0102_0304u32);
-        check::<_, 4>(-0.0f32);
-        check::<_, 8>(i64::MIN + 5);
-        check::<_, 8>(0x0102_0304_0506_0708u64);
-        check::<_, 8>(f64::NAN);
-        check::<_, 8>(usize::MAX - 9);
-        check::<_, 16>(u128::MAX - 3);
-        check::<_, 16>(i128::MIN + 3);
-        check::<_, 24>([1.5f64, -2.0, f64::INFINITY]);
-        check::<_, 32>([[1.0f32, 2.0], [3.0, 4.0], [5.0, 6.0], [7.0, 8.0]]);
-    }
-
     #[test]
     fn answered_arrays_are_read_as_the_published_codec_reads_them() {
         for value in [Some([1.5f64, -2.0, f64::MIN]), None] {
@@ -1347,33 +1257,6 @@ mod tests {
             let answer = Answer(&bytes);
             assert_eq!(answer.take_array::<bool, 3>(), answer.take());
         }
-    }
-
-    #[cfg(feature = "native-guest")]
-    #[test]
-    fn nested_native_arguments_have_their_own_buffers_and_all_are_kept() {
-        set_transport(Some(std::rc::Rc::new(|id, bytes| {
-            if id == 0 {
-                let mut inner = begin();
-                inner.put(&37u32);
-                assert_eq!(ask_native(1, inner, |answer| answer.take::<u32>()), Ok(37));
-            }
-            bytes.to_vec()
-        })));
-        let pooled = || RUNTIME.with(|rt| rt.borrow().spare.len());
-        let ask = || {
-            let mut outer = begin();
-            outer.put(&5u32);
-            assert_eq!(ask_native(0, outer, |answer| answer.take::<u32>()), Ok(5));
-            pooled()
-        };
-        let first = ask();
-        assert_eq!((ask(), ask()), (first, first));
-        let mut large = begin();
-        large.put_str(&"x".repeat(MAX_SPARE_CAPACITY + 1));
-        ask_native(1, large, |answer| answer.ignore());
-        assert!(begin().into_bytes().capacity() <= MAX_SPARE_CAPACITY);
-        set_transport(None);
     }
 
     #[test]

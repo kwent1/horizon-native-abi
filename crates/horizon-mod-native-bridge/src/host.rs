@@ -599,14 +599,10 @@ fn changed(name: &str) -> String {
 fn checked_hook(module: &Module, owner: &str, name: &str) -> Result<HookId, String> {
     let key = format!("{owner}::{name}");
     let linked = module.inner.linked.get().ok_or("unlinked native module")?;
-    let known = boundary::export_id(owner, name).and_then(|id| {
-        boundary::EXPORT_NAMES
-            .iter()
-            .find(|(n, _)| *n == id)
-            .map(|(_, name)| *name)
-    });
+    let known = boundary::export_id(owner, name)
+        .filter(|id| boundary::EXPORT_NAMES.iter().any(|(known, _)| known == id));
     if boundary::UNSUPPORTED_EXPORTS.contains(&key.as_str())
-        || !known.is_some_and(|n| linked.exports.contains(n))
+        || !known.is_some_and(|id| linked.unanswered(id).is_none())
     {
         return Err(changed(&key));
     }

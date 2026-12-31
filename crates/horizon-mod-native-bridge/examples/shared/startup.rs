@@ -121,11 +121,14 @@ fn one(backend: &str, path: PathBuf) -> [f64; COLUMNS.len()] {
     ]
 }
 
-/// Memory only this process uses, in KiB, or NaN where this tool can't ask for it.
+/// Memory this process wrote and shares with no other, in KiB, or NaN where this tool can't ask
+/// for it. The file's own pages are left out, as the system can drop them.
 #[cfg(target_os = "linux")]
 fn private_kib() -> f64 {
     let rollup = std::fs::read_to_string("/proc/self/smaps_rollup").unwrap();
-    let private = rollup.lines().filter(|line| line.starts_with("Private_"));
+    let private = rollup
+        .lines()
+        .filter(|line| line.starts_with("Private_Dirty:"));
     let kib = |line: &str| line.split_whitespace().nth(1)?.parse::<f64>().ok();
     private.map(|line| kib(line).expect("a size in kB")).sum()
 }

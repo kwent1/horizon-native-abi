@@ -605,9 +605,14 @@ fn uncached_import_body(
     } else {
         prefix.to_string()
     };
-    let sizes = m.params.iter().map(|(_, ty)| fixed_size(ty));
-    let fixed = (sizes.sum::<Option<usize>>()).filter(|_| prefix.is_empty());
-    let read = |method: &str| match fixed {
+    let sizes = m.params.iter().map(|(_, ty)| fixed_size(types, ty));
+    let fixed = (sizes.collect::<Option<Vec<_>>>())
+        .filter(|_| prefix.is_empty())
+        .map(|sizes| match sizes.is_empty() {
+            true => "0".to_owned(),
+            false => sizes.join(" + "),
+        });
+    let read = |method: &str| match &fixed {
         Some(size) => {
             let args = (0..m.params.len()).map(|i| format!("p{i}"));
             let args = args.collect::<Vec<_>>().join(", ");
@@ -652,9 +657,9 @@ fn uncached_import_body(
         format!(
             "let answer: {owned} = {}.expect(\"the host answered with a value of the wrong type\"); {lent}",
             read(match &m.ret {
-                Ty::Array(..) if fixed_size(&m.ret).is_some() => "take_array",
+                Ty::Array(..) if fixed_size(types, &m.ret).is_some() => "take_array",
                 Ty::Option(some)
-                    if matches!(**some, Ty::Array(..)) && fixed_size(some).is_some() =>
+                    if matches!(**some, Ty::Array(..)) && fixed_size(types, some).is_some() =>
                     "take_some_array",
                 _ => "take",
             })
@@ -666,18 +671,53 @@ fn uncached_import_body(
     format!("{sig} {{ let mut w = {guest}::begin(); {prefix} {put} {take} }}")
 }
 
+/// The handles `mod_api::native_calls::Fixed` writes, each a `Copy` record of numbers.
+const FIXED_HANDLES: &[&str] = &[
+    "BlockEntityRef",
+    "BlockKey",
+    "BossBarRef",
+    "ChunkRef",
+    "DisplayRef",
+    "DragonRef",
+    "EffectKey",
+    "EntityRef",
+    "FishingHookRef",
+    "FluidKey",
+    "ItemEntityRef",
+    "ItemKey",
+    "LevelRef",
+    "LivingRef",
+    "MenuRef",
+    "MerchantRef",
+    "MinecartRef",
+    "MobRef",
+    "ObjectiveRef",
+    "PlayerRef",
+    "ProjectileRef",
+    "RaidRef",
+    "TagKey",
+    "UnspawnedMobRef",
+];
+
 /// The length of `ty`'s published bytes, where every value of it has the same and none is refused:
-/// a number, or an array of them.
-fn fixed_size(ty: &Ty) -> Option<usize> {
-    match ty {
-        Ty::Prim("bool" | "u8" | "i8") => Some(1),
-        Ty::Prim("u16" | "i16") => Some(2),
-        Ty::Prim("u32" | "i32" | "f32") => Some(4),
-        Ty::Prim("u64" | "i64" | "f64" | "usize") => Some(8),
-        Ty::Wide(_) => Some(16),
-        Ty::Array(item, count) => Some(fixed_size(item)? * count),
-        _ => None,
-    }
+/// a number, a handle made of numbers, or an array of either.
+fn fixed_size(types: &Types<'_>, ty: &Ty) -> Option<String> {
+    Some(match ty {
+        Ty::Prim("bool" | "u8" | "i8") => "1".into(),
+        Ty::Prim("u16" | "i16") => "2".into(),
+        Ty::Prim("u32" | "i32" | "f32") => "4".into(),
+        Ty::Prim("u64" | "i64" | "f64" | "usize") => "8".into(),
+        Ty::Wide(_) => "16".into(),
+        Ty::Array(item, count) => format!("{} * {count}", fixed_size(types, item)?),
+        Ty::Named(def) => {
+            let rust = &types.defs[*def].rust;
+            let name = rust.strip_prefix("mod_api::")?;
+            FIXED_HANDLES
+                .contains(&name)
+                .then(|| format!("<{rust} as crate::native_calls::Fixed>::SIZE"))?
+        }
+        _ => return None,
+    })
 }
 
 /// A length and fixed ID array use the normal optional tuple bytes, without a Vec.

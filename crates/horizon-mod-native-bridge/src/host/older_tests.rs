@@ -63,7 +63,6 @@ fn an_export_the_mod_answers_otherwise_is_never_called() {
     assert_eq!(linked.unanswered(2), Some(Changed("Hooks::tick")));
     assert_eq!(linked.unanswered(5), Some(Missing));
     assert_eq!(linked.unanswered(4), None);
-    assert!(!linked.exports.contains("Hooks::tick"));
 
     let changed = older(&[("Hooks::subscribed", 0)]);
     assert!(game().link(changed, true).is_err());
@@ -81,7 +80,7 @@ fn a_changed_prepared_layout_costs_only_its_hook() {
     for calls in [changed, unprepared.clone()] {
         let linked = game().link(calls, true).unwrap();
         assert_eq!(linked.unanswered(4), Some(Changed("ItemPart::can_equip")));
-        assert!(linked.exports.contains("Hooks::tick"));
+        assert_eq!(linked.unanswered(2), None);
     }
     // The first libraries had the prepared layouts in their core, which was compared already.
     let first = game().link(unprepared, false).unwrap();

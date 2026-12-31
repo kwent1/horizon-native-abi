@@ -305,6 +305,25 @@ fn load<T: 'static>(id: Id) -> Result<T, WireError> {
         .map_err(|_| WireError::Invalid("wrong resource view"))
 }
 
+/// An array, without the published codec's buffer. It reads the same bytes and refuses the same.
+// hidden: transport plumbing used by generated boundary code.
+#[doc(hidden)]
+pub fn take_array<T: crate::wire::Wire, const N: usize>(
+    r: &mut crate::wire::Reader<'_>,
+) -> Result<[T; N], WireError> {
+    let mut failed = None;
+    let items: [Option<T>; N] = std::array::from_fn(|_| {
+        if failed.is_some() {
+            return None;
+        }
+        r.take().map_err(|error| failed = Some(error)).ok()
+    });
+    match failed {
+        Some(error) => Err(error),
+        None => Ok(items.map(|item| item.expect("read above"))),
+    }
+}
+
 #[cfg(test)]
 #[allow(
     unsafe_code,
@@ -466,24 +485,5 @@ mod tests {
             store(Box::new(())),
             Err(WireError::Invalid("no resource context"))
         );
-    }
-}
-
-/// An array, without the published codec's buffer. It reads the same bytes and refuses the same.
-// hidden: transport plumbing used by generated boundary code.
-#[doc(hidden)]
-pub fn take_array<T: crate::wire::Wire, const N: usize>(
-    r: &mut crate::wire::Reader<'_>,
-) -> Result<[T; N], WireError> {
-    let mut failed = None;
-    let items: [Option<T>; N] = std::array::from_fn(|_| {
-        if failed.is_some() {
-            return None;
-        }
-        r.take().map_err(|error| failed = Some(error)).ok()
-    });
-    match failed {
-        Some(error) => Err(error),
-        None => Ok(items.map(|item| item.expect("read above"))),
     }
 }
