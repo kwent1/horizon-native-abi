@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import tempfile
 
+import lab
 
 ROOT = Path(__file__).resolve().parents[1]
 EXE = ".exe" if os.name == "nt" else ""
@@ -44,9 +45,8 @@ def isolated(scratch: Path) -> dict[str, str]:
     names = {"HORIZON_HOME": "game", "HORIZON_LAUNCHER_HOME": "launcher", "XDG_DATA_HOME": "data",
              "XDG_CONFIG_HOME": "config", "HORIZON_LAUNCHER_TRASH": "trash",
              "HORIZON_LAUNCHER_CLIPBOARD": "clipboard", "HORIZON_LAUNCHER_DESKTOP": "desktop"}
-    return {**os.environ, **{name: str(scratch / folder) for name, folder in names.items()},
-            "HORIZON_LAUNCHER_NO_SELF_UPDATE": "1", "HORIZON_NO_AUDIO": "1",
-            "HORIZON_TELEMETRY_URL": "off"}
+    return lab.game_env(HORIZON_TELEMETRY_URL="off",
+                        **{name: scratch / folder for name, folder in names.items()})
 
 
 def build(out: Path) -> None:

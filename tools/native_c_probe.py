@@ -11,6 +11,8 @@ import shutil
 import subprocess
 import time
 
+import lab
+
 
 def process_counter():
     """The driver joins before starting Horizon. Count children even if they exit immediately."""
@@ -74,13 +76,13 @@ def main():
     (root / "game").mkdir()
     env = {k: os.environ[k] for k in ("SystemRoot", "WINDIR", "SystemDrive", "ComSpec",
                                        "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE") if k in os.environ}
-    env.update(PATH=os.path.join(env["SystemRoot"], "System32"),
-               HORIZON_LAUNCHER_NO_SELF_UPDATE="1", HORIZON_NO_AUDIO="1")
+    env["PATH"] = os.path.join(env["SystemRoot"], "System32")
     for key in ("HORIZON_HOME", "HORIZON_LAUNCHER_HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME",
                 "APPDATA", "LOCALAPPDATA", "TEMP", "TMP", "USERPROFILE", "CARGO_HOME", "RUSTUP_HOME"):
         path = root / key
         path.mkdir()
         env[key] = str(path)
+    env = lab.game_env(env)
     if not args.disabled:
         env["HORIZON_EXPERIMENTAL_NATIVE_C"] = str(package)
     for tool in ("rustc.exe", "cargo.exe", "rustup.exe"):
