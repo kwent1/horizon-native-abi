@@ -61,7 +61,7 @@ pub(super) fn install(
             "generated-native id={} package={} sha256={} entry_us={}",
             built.id,
             path.display(),
-            package.digest(bridge::TARGET)?,
+            package.digest(bridge::PACKAGE_TARGET)?,
             started.elapsed().as_micros()
         );
     }
@@ -73,9 +73,9 @@ fn load(package: &mut AbiPackage, game_dir: &Path) -> Result<Box<dyn Hooks>> {
     if package.manifest.side != Side::Client {
         return Err("the native bridge runs side = \"client\" mods only".into());
     }
-    let digest = package.digest(bridge::TARGET)?.to_owned();
-    let folder = fs::canonicalize(package.extract(bridge::TARGET, &game_dir.join(CACHE))?)?;
-    let file = library_name(bridge::TARGET).ok_or("unsupported platform")?;
+    let digest = package.digest(bridge::PACKAGE_TARGET)?.to_owned();
+    let folder = fs::canonicalize(package.extract(bridge::PACKAGE_TARGET, &game_dir.join(CACHE))?)?;
+    let file = library_name(bridge::PACKAGE_TARGET).ok_or("unsupported platform")?;
     let library = load_library(&folder.join(file), &digest)?;
     let clipboard = package.manifest.abi.is_some_and(|abi| abi.clipboard);
     attach(

@@ -95,7 +95,7 @@ pub fn pack(manifests: &[PathBuf], pack: &Pack, rust: impl Fn(f32)) -> Result<Ve
     let mut added = others(&mods, pack.add)?;
     rust_toolchain::linker_server()?;
     let rust = rust_toolchain::install(rust)?;
-    let target = platform(rust.host.target);
+    let target = platform(rust.host.target)?;
     fs::create_dir_all(pack.output).map_err(at(pack.output))?;
     mods.iter()
         .map(|(path, id, text)| {
@@ -110,11 +110,10 @@ pub fn pack(manifests: &[PathBuf], pack: &Pack, rust: impl Fn(f32)) -> Result<Ve
 
 /// The name packages use for the platform the launcher's Rust compiles for. On Windows that Rust
 /// is the GNU one; the bridge is C's calling convention, which both share.
-fn platform(host: &str) -> String {
-    match host.split_once("-windows-") {
-        Some((machine, _)) => format!("{machine}-windows-msvc"),
-        None => host.to_owned(),
-    }
+fn platform(host: &str) -> Result<String, String> {
+    abi::canonical_target(host)
+        .map(str::to_owned)
+        .ok_or_else(|| abi::AbiError::UnknownTarget(host.to_owned()).to_string())
 }
 
 /// The libraries of the packages `add`, by mod id and platform. Each has to be of one of `mods`,
