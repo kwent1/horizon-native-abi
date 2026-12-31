@@ -13,7 +13,7 @@ use mod_api::{
 use sha2::{Digest, Sha256};
 use std::{
     hint::black_box,
-    path::Path,
+    path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
     time::Instant,
 };
@@ -130,13 +130,18 @@ fn sample(hooks: &dyn Hooks, w: &mut World, render: bool, n: u64) -> f64 {
     elapsed.as_secs_f64() * 1e9 / n as f64
 }
 
-fn load(path: &str, digest: &str) -> &'static libloading::Library {
+/// The library at `path`, once its bytes are those of `digest`.
+fn trusted(path: &str, digest: &str) -> PathBuf {
     let path = Path::new(path).canonicalize().unwrap();
     let bytes = std::fs::read(&path).unwrap();
     assert_eq!(
         format!("{:x}", Sha256::digest(bytes)),
         digest.to_lowercase()
     );
+    path
+}
+
+fn open(path: PathBuf) -> &'static libloading::Library {
     // SAFETY: this tool accepts only trusted, freshly built probes of matching provenance.
     let library: libloading::Library = unsafe {
         #[cfg(windows)]
@@ -153,19 +158,12 @@ fn load(path: &str, digest: &str) -> &'static libloading::Library {
     Box::leak(Box::new(library))
 }
 
-fn main() {
-    mod_api::__private::initialize().expect("install Horizon's phase and resource providers");
-    let _world = mod_api::__private::PhaseOwner::scope(mod_api::__private::ModPhase::World);
-    assert_eq!(
-        mod_api::__private::current_phase(),
-        mod_api::__private::ModPhase::World
-    );
-    let args = std::env::args().skip(1).collect::<Vec<_>>();
-    assert!(
-        matches!(args.len(), 2 | 4),
-        "generated DLL, SHA256 [, pinned DLL, SHA256]"
-    );
-    let library = load(&args[0], &args[1]);
+fn load(path: &str, digest: &str) -> &'static libloading::Library {
+    open(trusted(path, digest))
+}
+
+/// The probe of `library`, checked and ready for its first hook.
+fn attach(library: &'static libloading::Library) -> Module {
     let package = PackageInfo::new(
         "bridge_probe".into(),
         "1.0.0".into(),
@@ -184,6 +182,40 @@ fn main() {
     }
     .unwrap();
     generated.initialize(&[package]).unwrap();
+    generated
+}
+
+/// The hooks of the exact Rust control.
+fn pin(control: &'static libloading::Library) -> Box<dyn Hooks> {
+    // SAFETY: the control must come from the same compiler, graph, SDK and source.
+    unsafe {
+        control
+            .get::<unsafe fn() -> Box<dyn Hooks>>(b"benchmark_hooks\0")
+            .unwrap()()
+    }
+}
+
+#[path = "shared/startup.rs"]
+mod startup;
+
+fn main() {
+    mod_api::__private::initialize().expect("install Horizon's phase and resource providers");
+    let _world = mod_api::__private::PhaseOwner::scope(mod_api::__private::ModPhase::World);
+    assert_eq!(
+        mod_api::__private::current_phase(),
+        mod_api::__private::ModPhase::World
+    );
+    let mut args = std::env::args().skip(1).collect::<Vec<_>>();
+    if args.first().is_some_and(|arg| arg == "startup") {
+        startup::run(&args.split_off(1));
+        return;
+    }
+    assert!(
+        matches!(args.len(), 2 | 4),
+        "generated DLL, SHA256 [, pinned DLL, SHA256]"
+    );
+    let library = load(&args[0], &args[1]);
+    let generated = attach(library);
     if args.len() == 2 {
         verify(&generated);
         let cases = conformance::compare(&*reference::hooks(), &generated);
@@ -195,12 +227,7 @@ fn main() {
         return;
     }
     let control = load(&args[2], &args[3]);
-    // SAFETY: the control must come from the same compiler, graph, SDK and source.
-    let pinned = unsafe {
-        control
-            .get::<unsafe fn() -> Box<dyn Hooks>>(b"benchmark_hooks\0")
-            .unwrap()()
-    };
+    let pinned = pin(control);
     let cases = conformance::compare(&*pinned, &generated);
     eprintln!("{cases} Rust dylib comparisons passed");
     // SAFETY: both probes export this exact, non-mutating C function.

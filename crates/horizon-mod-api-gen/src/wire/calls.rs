@@ -651,7 +651,13 @@ fn uncached_import_body(
     } else {
         format!(
             "let answer: {owned} = {}.expect(\"the host answered with a value of the wrong type\"); {lent}",
-            read("take")
+            read(match &m.ret {
+                Ty::Array(..) if fixed_size(&m.ret).is_some() => "take_array",
+                Ty::Option(some)
+                    if matches!(**some, Ty::Array(..)) && fixed_size(some).is_some() =>
+                    "take_some_array",
+                _ => "take",
+            })
         )
     };
     if fixed.is_some() {

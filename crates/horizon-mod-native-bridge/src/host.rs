@@ -31,22 +31,7 @@ pub(crate) fn put_ids<const N: usize>(w: &mut Writer, answer: Option<(u32, [u32;
     }
 }
 
-/// An array, without the published codec's buffer. It reads the same bytes and refuses the same.
-pub(crate) fn take_array<T: wire::Wire, const N: usize>(
-    r: &mut Reader<'_>,
-) -> Result<[T; N], WireError> {
-    let mut failed = None;
-    let items: [Option<T>; N] = std::array::from_fn(|_| {
-        if failed.is_some() {
-            return None;
-        }
-        r.take().map_err(|error| failed = Some(error)).ok()
-    });
-    match failed {
-        Some(error) => Err(error),
-        None => Ok(items.map(|item| item.expect("read above"))),
-    }
-}
+pub(crate) use wire::take_array;
 
 pub fn inventory() -> &'static str {
     include_str!(concat!(env!("OUT_DIR"), "/coverage.tsv"))

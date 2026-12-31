@@ -131,7 +131,14 @@ fn ask_native<R>(id: u32, args: Writer, read: impl FnOnce(Answer<'_>) -> R) -> R
         unwritten(error);
     }
     let answer = ask_native_bytes(id, args.bytes(), read);
-    RUNTIME.with(|rt| rt.borrow_mut().recycle(args.into_bytes()));
+    let mut buffer = args.into_bytes();
+    if buffer.capacity() <= MAX_SPARE_CAPACITY {
+        // Empty, or what a call made meanwhile left: that one goes to the pool.
+        buffer = NATIVE_ARGS.replace(buffer);
+    }
+    if buffer.capacity() != 0 {
+        RUNTIME.with(|rt| rt.borrow_mut().recycle(buffer));
+    }
     answer
 }
 
@@ -350,12 +357,14 @@ struct Runtime {
     strings: StaticStrings,
 }
 
+/// Storage larger than this isn't kept for another call.
+const MAX_SPARE_CAPACITY: usize = 1024 * 1024;
+
 impl Runtime {
     fn recycle(&mut self, buffer: Vec<u8>) {
         // Retain buffers for bounded call nesting, not the history of all calls. Large
         // arguments remain allowed, but their storage must not stay pinned in the pool.
         const MAX_SPARE_BUFFERS: usize = 64;
-        const MAX_SPARE_CAPACITY: usize = 1024 * 1024;
         if self.spare.len() < MAX_SPARE_BUFFERS && buffer.capacity() <= MAX_SPARE_CAPACITY {
             self.spare.push(buffer);
         }
@@ -364,6 +373,12 @@ impl Runtime {
 
 thread_local! {
     static RUNTIME: RefCell<Runtime> = RefCell::new(Runtime::default());
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "native-guest"))]
+thread_local! {
+    /// The buffer the last call's arguments were in, ahead of the pool: most calls don't nest.
+    static NATIVE_ARGS: std::cell::Cell<Vec<u8>> = const { std::cell::Cell::new(Vec::new()) };
 }
 
 #[cfg(any(target_arch = "wasm32", not(feature = "native-guest")))]
@@ -589,6 +604,14 @@ pub fn reset_static_strings() {
 /// A buffer to write a call's arguments into.
 pub fn begin() -> Writer {
     let mut writer = Writer::new();
+    #[cfg(all(not(target_arch = "wasm32"), feature = "native-guest"))]
+    {
+        let buffer = NATIVE_ARGS.take();
+        if buffer.capacity() != 0 {
+            writer.replace(buffer);
+            return writer;
+        }
+    }
     if let Some(buffer) = RUNTIME.with(|rt| rt.borrow_mut().spare.pop()) {
         writer.replace(buffer);
     }
@@ -624,6 +647,31 @@ pub struct Answer<'a>(&'a [u8]);
 impl Answer<'_> {
     /// For a method that answers nothing.
     fn ignore(self) {}
+
+    fn whole<T>(
+        self,
+        read: impl FnOnce(&mut Reader<'_>) -> Result<T, WireError>,
+    ) -> Result<T, WireError> {
+        let mut reader = Reader::new(self.0);
+        let value = read(&mut reader)?;
+        match reader.rest().is_empty() {
+            true => Ok(value),
+            false => Err(WireError::Trailing),
+        }
+    }
+
+    /// `take` of an array of numbers, without the `Vec` its codec collects them in.
+    fn take_array<T: Wire, const N: usize>(self) -> Result<[T; N], WireError> {
+        self.whole(crate::wire::take_array)
+    }
+
+    /// `take_array`, for a method that may have none.
+    fn take_some_array<T: Wire, const N: usize>(self) -> Result<Option<[T; N]>, WireError> {
+        self.whole(|r| match r.take::<Option<()>>()? {
+            Some(()) => crate::wire::take_array(r).map(Some),
+            None => Ok(None),
+        })
+    }
 
     fn take_ids<const N: usize>(self) -> Result<Option<(u32, [u32; N])>, WireError> {
         let mut r = Reader::new(self.0);
@@ -686,12 +734,7 @@ impl Answer<'_> {
 
     /// The value of type `T` the game answered with.
     pub fn take<T: Wire>(self) -> Result<T, WireError> {
-        let mut reader = Reader::new(self.0);
-        let value = reader.take()?;
-        match reader.rest().is_empty() {
-            true => Ok(value),
-            false => Err(WireError::Trailing),
-        }
+        self.whole(|r| r.take())
     }
 }
 
@@ -1284,6 +1327,53 @@ mod tests {
         check::<_, 16>(i128::MIN + 3);
         check::<_, 24>([1.5f64, -2.0, f64::INFINITY]);
         check::<_, 32>([[1.0f32, 2.0], [3.0, 4.0], [5.0, 6.0], [7.0, 8.0]]);
+    }
+
+    #[test]
+    fn answered_arrays_are_read_as_the_published_codec_reads_them() {
+        for value in [Some([1.5f64, -2.0, f64::MIN]), None] {
+            let mut sent = Writer::new();
+            sent.put(&value);
+            sent.put(&9u8);
+            let bytes = sent.bytes();
+            for end in 0..=bytes.len() {
+                let answer = Answer(&bytes[..end]);
+                let published = answer.take::<Option<[f64; 3]>>();
+                assert_eq!(published.is_ok(), end + 1 == bytes.len());
+                assert_eq!(answer.take_some_array::<f64, 3>(), published);
+            }
+        }
+        for bytes in [[1u8, 0, 1], [0, 2, 3]] {
+            let answer = Answer(&bytes);
+            assert_eq!(answer.take_array::<bool, 3>(), answer.take());
+        }
+    }
+
+    #[cfg(feature = "native-guest")]
+    #[test]
+    fn nested_native_arguments_have_their_own_buffers_and_all_are_kept() {
+        set_transport(Some(std::rc::Rc::new(|id, bytes| {
+            if id == 0 {
+                let mut inner = begin();
+                inner.put(&37u32);
+                assert_eq!(ask_native(1, inner, |answer| answer.take::<u32>()), Ok(37));
+            }
+            bytes.to_vec()
+        })));
+        let pooled = || RUNTIME.with(|rt| rt.borrow().spare.len());
+        let ask = || {
+            let mut outer = begin();
+            outer.put(&5u32);
+            assert_eq!(ask_native(0, outer, |answer| answer.take::<u32>()), Ok(5));
+            pooled()
+        };
+        let first = ask();
+        assert_eq!((ask(), ask()), (first, first));
+        let mut large = begin();
+        large.put_str(&"x".repeat(MAX_SPARE_CAPACITY + 1));
+        ask_native(1, large, |answer| answer.ignore());
+        assert!(begin().into_bytes().capacity() <= MAX_SPARE_CAPACITY);
+        set_transport(None);
     }
 
     #[test]
