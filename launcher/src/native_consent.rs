@@ -501,6 +501,7 @@ mod tests {
             let status = std::process::Command::new(std::env::current_exe().unwrap())
                 .args([
                     "--exact",
+                    "--include-ignored",
                     "native_consent::tests::a_ready_made_mod_is_allowed_alone",
                 ])
                 .env("HORIZON_CONSENT_TEST_CHILD", "1")
