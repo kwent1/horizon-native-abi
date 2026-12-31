@@ -223,7 +223,9 @@ fn module() -> Module {
                 vec!["probe".into()],
                 vec![],
             );
-            Module::connect(d, manifest, package).unwrap()
+            let module = Module::connect(d, manifest, "probe").unwrap();
+            module.initialize(&[package]).unwrap();
+            module
         })
         .clone()
 }

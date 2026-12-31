@@ -423,6 +423,35 @@ fn generated(folder: &Path, text: &str, manifest: &Manifest) -> Result<Box<dyn H
     attach(library, text, manifest, asks_clipboard(text)?)
 }
 
+/// The attached modules: what the loader still has to tell them, and whether one stopped.
+#[cfg(feature = "generated-native")]
+static MODULES: std::sync::Mutex<Vec<horizon_mod_native_bridge::Module>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// Gives each attached module that runs the packages of this start, itself among them, in dispatch
+/// order. Call once, before the first hook. One that fails is stopped and named in the log.
+#[cfg_attr(not(feature = "generated-native"), expect(unused_variables))]
+pub(super) fn initialize(packages: &[mod_api::PackageInfo]) {
+    #[cfg(feature = "generated-native")]
+    for module in &*MODULES.lock().unwrap_or_else(|e| e.into_inner()) {
+        if packages.iter().any(|p| p.id() == module.mod_id())
+            && let Err(error) = module.initialize(packages)
+        {
+            log::error!("native mod {}: {error}", module.mod_id());
+        }
+    }
+}
+
+/// Whether the mod `id` is an attached module that failed since, and is called no more.
+#[cfg_attr(not(feature = "generated-native"), expect(unused_variables))]
+pub(super) fn stopped(id: &str) -> bool {
+    #[cfg(feature = "generated-native")]
+    return (MODULES.lock().unwrap_or_else(|e| e.into_inner()).iter())
+        .any(|module| module.mod_id() == id && module.is_stopped());
+    #[cfg(not(feature = "generated-native"))]
+    false
+}
+
 /// The generated bridge's listener for a loaded library, made with exactly this manifest `text`.
 #[cfg(feature = "generated-native")]
 fn attach(
@@ -433,19 +462,15 @@ fn attach(
 ) -> Result<Box<dyn Hooks>> {
     use horizon_mod_native_bridge as bridge;
 
-    let package = mod_api::PackageInfo::new(
-        manifest.id.clone(),
-        manifest.version.clone(),
-        mod_api::PackageKind::Code,
-        manifest.side,
-        vec![manifest.id.clone()],
-        vec![],
-    );
     // SAFETY: explicit trusted native directory, verified and pinned DLL.
-    let module = unsafe { bridge::Module::attach(library, text.as_bytes(), package) }?;
+    let module = unsafe { bridge::Module::attach(library, text.as_bytes(), &manifest.id) }?;
     if clipboard {
         module.allow_clipboard();
     }
+    MODULES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push(module.clone());
     Ok(Box::new(module))
 }
 
@@ -471,25 +496,78 @@ fn open(folder: &Path, manifest: u64) -> Result<(abi::Item, abi::Item, abi::Call
     ))
 }
 
+/// What [`install`] did with the paths it was given.
+#[derive(Default)]
+pub(super) struct Installed {
+    pub started: Option<Instant>,
+    /// The packages left out, by mod id, with the reason. Each has an entry that hears nothing,
+    /// for the loader to refuse with the mods that need it.
+    pub refused: Vec<(String, String)>,
+}
+
+/// Adds the mods `HORIZON_EXPERIMENTAL_NATIVE_C` names: one path or several, separated as in
+/// `PATH`. A `.hmod` that can't run is left out and the others go on; a wrong path or a broken
+/// test folder is an error.
 pub(super) fn install(
     side: Side,
+    game_dir: &Path,
+    native: &mut Runtime,
+    mods: &mut Vec<ModEntry>,
+) -> Result<Installed> {
+    let Some(paths) = std::env::var_os("HORIZON_EXPERIMENTAL_NATIVE_C") else {
+        return Ok(Installed::default());
+    };
+    if side != Side::Client {
+        return Err("expected a client launch for native-c packages".into());
+    }
+    install_paths(&paths, game_dir, native, mods)
+}
+
+fn install_paths(
+    paths: &std::ffi::OsStr,
     #[cfg_attr(not(feature = "generated-native"), allow(unused_variables))] game_dir: &Path,
     native: &mut Runtime,
     mods: &mut Vec<ModEntry>,
-) -> Result<Option<Instant>> {
-    let Some(folder) = std::env::var_os("HORIZON_EXPERIMENTAL_NATIVE_C") else {
-        return Ok(None);
-    };
-    if side != Side::Client || !Path::new(&folder).is_absolute() {
-        return Err("expected a client launch and an absolute native-c package path".into());
-    }
+) -> Result<Installed> {
     let started = Instant::now();
-    let folder = fs::canonicalize(folder)?;
-    #[cfg(feature = "generated-native")]
-    if folder.is_file() {
-        package::install(&folder, game_dir, native, mods)?;
-        return Ok(Some(started));
+    // All paths first: a library's constructors run as it loads.
+    let paths = std::env::split_paths(paths)
+        .filter(|path| !path.as_os_str().is_empty())
+        .map(|path| {
+            if !path.is_absolute() {
+                return Err(format!("not an absolute path: {}", path.display()).into());
+            }
+            fs::canonicalize(&path).map_err(|e| format!("{}: {e}", path.display()).into())
+        })
+        .collect::<Result<Vec<_>>>()?;
+    if paths.is_empty() {
+        return Err("expected an absolute native-c package path".into());
     }
+    #[cfg_attr(not(feature = "generated-native"), expect(unused_mut))]
+    let mut installed = Installed {
+        started: Some(started),
+        ..Installed::default()
+    };
+    for path in paths {
+        #[cfg(feature = "generated-native")]
+        if path.is_file() {
+            match package::install(&path, game_dir, native, mods) {
+                Ok(refused) => installed.refused.extend(refused),
+                // Without an id of its own it has no row on the Mods page.
+                Err(error) => {
+                    eprintln!("Horizon: native mod left out: {}: {error}", path.display())
+                }
+            }
+            continue;
+        }
+        install_folder(&path, native, mods)?;
+    }
+    Ok(installed)
+}
+
+/// Adds the mod of an unpacked test folder.
+fn install_folder(folder: &Path, native: &mut Runtime, mods: &mut Vec<ModEntry>) -> Result<()> {
+    let started = Instant::now();
     let text = fs::read_to_string(folder.join("native-c.toml"))?;
     let manifest = manifest(&text)?;
     if native.built().iter().any(|m| m.id == manifest.id) {
@@ -502,7 +580,7 @@ pub(super) fn install(
     };
     #[cfg(feature = "generated-native")]
     if folder.join("native-bridge.json").try_exists()? {
-        let listener = generated(&folder, &text, &manifest)?;
+        let listener = generated(folder, &text, &manifest)?;
         native.push_builtin(built, manifest);
         mods.push(ModEntry::new(built.id, listener));
         eprintln!(
@@ -510,12 +588,12 @@ pub(super) fn install(
             built.id,
             started.elapsed().as_micros()
         );
-        return Ok(Some(started));
+        return Ok(());
     }
     if asks_clipboard(&text)? {
         return Err("native-c v1 has no clipboard: use a generated native package".into());
     }
-    let (hook, call, callback) = open(&folder, abi::manifest_id(text.as_bytes()))?;
+    let (hook, call, callback) = open(folder, abi::manifest_id(text.as_bytes()))?;
     let loaded = started.elapsed();
     // Same in-memory inventory as builtins, with builtin=false. No source package.
     native.push_builtin(built, manifest);
@@ -545,7 +623,7 @@ pub(super) fn install(
         loaded.as_micros(),
         started.elapsed().as_micros()
     );
-    Ok(Some(started))
+    Ok(())
 }
 
 #[cfg(test)]

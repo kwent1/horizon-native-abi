@@ -118,6 +118,9 @@ protocol! {
 /// 4. `fe2aeab5` (2026-12-23), 5. `0342a42b` (2026-12-25), 6. `050b3041` (2026-12-27),
 /// 7. `a397caea` (2026-12-28), 8. the next one
 ///
+/// Native libraries (`horizon-mod-native-bridge`) were compiled with 8 already and name their
+/// revision, so a mark added now takes 9.
+///
 /// No mod says which one it was built with: the game finds the revision whose call hashes are the
 /// mod's own (`horizon-mod-wasm`'s `calls`), so a wrong mark refuses a mod instead of misreading it.
 // hidden: transport plumbing used by the Wire derive.
