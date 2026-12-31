@@ -189,9 +189,8 @@ fn compile(rust: &Toolchain, project: &Path, id: &str, text: &str) -> Result<Pat
             .as_str()
             .ok_or("no target folder")?,
     )
-    .join("horizon-abi")
-    .join(id);
-    let entry = work.join("entry");
+    .join("horizon-abi");
+    let entry = work.join(id);
     fs::create_dir_all(&entry).map_err(at(&entry))?;
     let put = |name: &str, bytes: &[u8]| {
         let path = entry.join(name);
@@ -216,7 +215,7 @@ fn compile(rust: &Toolchain, project: &Path, id: &str, text: &str) -> Result<Pat
 
     let mut cmd = crate::native_mods::cargo(rust, &entry, "build");
     cmd.args(["--release", "--message-format=json-render-diagnostics"]);
-    cmd.arg("--target-dir").arg(work.join("target"));
+    cmd.arg("--target-dir").arg(work.join(".target"));
     // The author's folders, which panic messages would name otherwise.
     let mut hidden = vec![(project.to_owned(), "/mod"), (entry, "/entry")];
     hidden.push((rust_toolchain::cargo_home(), "/cargo"));

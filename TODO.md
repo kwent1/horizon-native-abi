@@ -76,7 +76,7 @@ Use [coverage.tsv](prototype/coverage.tsv) as the work queue. Start with the [gu
 
 ## Phase 5 — Distribution
 
-- [ ] Integrate automatic native ABI generation and compilation into Horizon's SDK. Keep the existing Rust modding API and remove manual wrapper steps for authors.
+- [ ] Integrate automatic native ABI generation and compilation into Horizon's SDK. Keep the existing Rust modding API and remove manual wrapper steps for authors. *[`horizon-launcher native-pack`](docs/native-abi-package.md#make-a-package) wraps, compiles and packs a mod in one step, and the launcher jobs of [abi.yml](.github/workflows/abi.yml) make their test mods with it. Left: the bridge in Horizon's published SDK, so that an author needs no checkout of this repository.*
 - [x] Support precompiled `.hmod` packages with per-platform binaries, manifest identity, integrity checks and clear compatibility errors. See the [format and game loader](docs/native-abi-package.md), its [tests](crates/horizon-mod-package/src/abi/tests.rs) and the [run on Windows, Linux and macOS](https://github.com/kwent1/horizon-native-abi/pull/6/checks).
 - [x] Preserve optional viewable source and author license files, including ARR packages. Never compile bundled source on a player's machine. See [licences and source](docs/native-abi-package.md#licences-and-source).
 - [ ] Integrate automatic package selection and loading into the launcher. Test installation, upgrades and rollback on a clean machine without Rust or Cargo. *Install, update, rollback and platform choice are in the [launcher](docs/native-abi-package.md#install-a-package), checked on clean machines by the "no Rust" jobs of [abi.yml](.github/workflows/abi.yml). Left: a whole game started from the launcher with such a mod.*

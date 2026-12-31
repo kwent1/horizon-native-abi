@@ -147,6 +147,26 @@ jobs:
           cargo test --locked -p horizon-mod-package --lib abi
           cargo test --locked -p cargo-horizon-mod --bin cargo-horizon-mod abi
           python tools/native_abi_package.py
+  # The game's own tests, which need none of Minecraft's files. Nothing else here compiles them.
+  game:
+    name: game tests
+    needs: changes
+    if: needs.changes.outputs.build == 'true'
+    concurrency:
+      group: native-abi-${{ github.event_name == 'push' && github.ref || github.run_id }}-game
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - *checkout
+      - *rust
+      - name: Install the game's system libraries
+        run: >-
+          sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev libxkbcommon-dev libwayland-dev
+          libxcursor-dev libxi-dev libxrandr-dev libxss-dev libxtst-dev libxfixes-dev libegl1-mesa-dev
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo test --locked -p horizon-client --lib --bins
   memory:
     name: memory (${{ matrix.check }})
     needs: changes

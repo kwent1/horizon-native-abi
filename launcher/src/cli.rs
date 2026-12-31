@@ -863,21 +863,25 @@ enum Cmd {
         update_lock: bool,
     },
     /// Make ready-made native mods: compile each one for this computer's platform and put the
-    /// result into its .hmod, so that players install it without Rust and without compiling
+    /// result into its .hmod, so that players install it without Rust and without compiling. A mod
+    /// with `[abi]` in its manifest runs on every compatible version of the game, one with
+    /// `[native]` on the version it is made for
     NativePack {
-        /// A mod folder, a folder of them, or a .hmod
+        /// A mod folder, a folder of them, or a .hmod; for a mod with `[abi]`, also its manifest
         folder: PathBuf,
         /// Where the finished .hmod files go
         #[arg(long, value_name = "DIR")]
         output: PathBuf,
-        /// The installed version to make the mods for (default: the newest installed one)
+        /// The installed version to make the mods for (default: the newest installed one). Not for
+        /// mods with `[abi]`, which aren't made for one version
         #[arg(long)]
         version: Option<String>,
         /// Also take the ready-made builds of this .hmod of the same mod, made on another
         /// platform or for another version of the game. Can be given more than once
         #[arg(long, value_name = "FILE")]
         add: Vec<PathBuf>,
-        /// Leave the source out: the mod then plays only on the versions it has builds for
+        /// Leave the source out: a mod with `[native]` then plays only on the versions it has
+        /// builds for
         #[arg(long)]
         without_source: bool,
         /// Approve compiling these mods and the crates they use, this once
@@ -1582,6 +1586,14 @@ fn execute(command: Cmd, as_json: bool) -> Result<i32, String> {
         } => {
             native_permission(trust_native_code)?;
             let _lists = native_mods::Operation::start();
+            let ready = abi_mods::pack::manifests(&folder)?;
+            if !ready.is_empty() {
+                if version.is_some() {
+                    return Err("A mod with [abi] isn't made for one version of the game: leave --version out.".into());
+                }
+                pack_abi(&ready, &output, &add, !without_source)?;
+                return Ok(0);
+            }
             if trust_native_code {
                 native_mods::trust_native_code();
             }
@@ -5248,7 +5260,7 @@ mod catalog_tests;
 #[path = "cli_native_permission.rs"]
 mod native_permission_impl;
 use native_permission_impl::{
-    github_native, native_permission, ready_json, ready_native, registry_consent, said,
+    github_native, native_permission, pack_abi, ready_json, ready_native, registry_consent, said,
 };
 
 mod developer_builds;

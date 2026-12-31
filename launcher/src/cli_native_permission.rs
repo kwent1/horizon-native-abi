@@ -121,3 +121,33 @@ pub(super) fn registry_consent(inventory: &native_mods::RegistryInventory) -> bo
     // A changed graph reaches this callback only with this build's explicit flag.
     true
 }
+
+/// Compiles and packs the mods of `manifests`, each with `[abi]`, for `native-pack`.
+pub(super) fn pack_abi(
+    manifests: &[PathBuf],
+    output: &Path,
+    add: &[PathBuf],
+    source: bool,
+) -> Result<(), String> {
+    let progress = native_progress(std::io::stderr().is_terminal());
+    let pack = abi_mods::pack::Pack {
+        output,
+        source,
+        add,
+    };
+    let packed = abi_mods::pack::pack(manifests, &pack, |done| {
+        if let Some(label) = progress(native_mods::Step::Rust(done)) {
+            eprintln!("{label}");
+        }
+    })?;
+    for package in packed {
+        println!("{}", package.path.display());
+        for target in package.targets {
+            println!("  {target}");
+        }
+        if source {
+            println!("  its source, to read (--without-source leaves it out)");
+        }
+    }
+    Ok(())
+}
