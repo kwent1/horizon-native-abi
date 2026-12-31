@@ -1,11 +1,17 @@
 use super::*;
+mod link;
 #[cfg(all(test, feature = "guest"))]
 mod native_calls_tests;
 #[cfg(test)]
 mod nested_tests;
 #[cfg(test)]
+mod older_tests;
+#[cfg(test)]
+mod several_tests;
+#[cfg(test)]
 mod tests;
 use boundary::{Cx, Frame};
+use link::{Linked, Unanswered};
 use mod_api::{HookId, Listener};
 use std::{
     cell::{Cell, RefCell},
@@ -65,7 +71,11 @@ struct Instance {
     key: usize,
     id: String,
     invoke: Invoke,
+    /// The revision of the wire form the module was compiled with, in which the game speaks to it.
+    revision: u32,
     linked: OnceLock<Linked>,
+    /// What came after the module and was left out of a call, each logged once.
+    left_out: Mutex<HashSet<&'static str>>,
     stopped: AtomicBool,
     clipboard: AtomicBool,
     clipboard_refused: AtomicBool,
@@ -135,14 +145,37 @@ thread_local! {
 /// reads what it was given. Calls nest that way up to here, short of the stack's end.
 const MAX_DEPTH: usize = 16;
 
-fn local(key: usize) -> *mut Local {
-    LOCALS.with_borrow_mut(|locals| {
-        if let Some((_, local)) = locals.iter().find(|(k, _)| *k == key) {
-            return local.0;
+/// `None` while the thread ends: something it still drops can call a module.
+fn local(key: usize) -> Option<*mut Local> {
+    LOCALS
+        .try_with(|locals| {
+            let mut locals = locals.borrow_mut();
+            if let Some((_, local)) = locals.iter().find(|(k, _)| *k == key) {
+                return local.0;
+            }
+            let local = Box::into_raw(Box::default());
+            locals.push((key, Pinned(local)));
+            local
+        })
+        .ok()
+}
+
+/// The module with the most calls in progress on this thread, `caller` when none has more: the one
+/// that nests without end. A module it reaches on the way did nothing wrong.
+fn most_nested(caller: &Module) -> Module {
+    LOCALS.with_borrow(|locals| {
+        let calls = |local: *mut Local| {
+            // SAFETY: only this thread reaches its `Local`s, each alive in the list.
+            unsafe { (*local).cx.frames.len() }
+        };
+        let own = locals.iter().find(|(key, _)| *key == caller.key());
+        let own = own.map_or(0, |(_, local)| calls(local.0));
+        let most = locals.iter().max_by_key(|(_, local)| calls(local.0));
+        match most {
+            // SAFETY: a call in progress keeps its module borrowed.
+            Some((_, local)) if calls(local.0) > own => unsafe { (*(*local.0).cx.module).clone() },
+            _ => caller.clone(),
         }
-        let local = Box::into_raw(Box::default());
-        locals.push((key, Pinned(local)));
-        local
     })
 }
 
@@ -171,67 +204,6 @@ impl Drop for Scope {
     }
 }
 
-// Native guest import ids are local indices in the generated import list.
-// Resolve them once by name + direction + layout, never by game catalog order.
-struct Linked {
-    imports: Vec<u32>,
-    exports: HashSet<String>,
-}
-
-fn link(game: Vec<(&str, u64, bool)>, guest: wire::CallsAnswer) -> Result<Linked, String> {
-    let mut next = 0u32;
-    let mut known = HashMap::new();
-    for (key, hash, export) in game {
-        let ordinal = next;
-        if !export {
-            next += 1;
-        }
-        if known.insert((key, export), (hash, ordinal)).is_some() {
-            return Err(format!("duplicate host call {key}"));
-        }
-    }
-    let mut imports = Vec::new();
-    let mut seen = HashSet::new();
-    for (key, hash, export) in &guest {
-        if !seen.insert((key, *export)) {
-            return Err(format!("duplicate guest call {key}"));
-        }
-        match known.get(&(key.as_str(), *export)) {
-            Some(&(layout, ordinal)) if layout == *hash => {
-                if !export {
-                    imports.push(ordinal);
-                }
-            }
-            Some(_) => return Err(format!("changed native signature: {key}")),
-            None => return Err(format!("missing native call: {key}")),
-        }
-    }
-    let exports: HashSet<String> = guest
-        .into_iter()
-        .filter_map(|(key, _, export)| export.then_some(key))
-        .collect();
-    if !exports.contains("Hooks::subscribed") {
-        return Err("missing subscription export".into());
-    }
-    Ok(Linked { imports, exports })
-}
-
-fn validate(desc: Descriptor, manifest: u64) -> Result<Invoke, String> {
-    let required = Descriptor::new(manifest, None);
-    if desc.size != required.size
-        || desc.version != VERSION
-        || desc.target != required.target
-        || desc.core != required.core
-        || desc.revision != required.revision
-        || desc.reserved != 0
-        || desc.manifest != manifest
-    {
-        return Err("native bridge descriptor mismatch".into());
-    }
-    desc.invoke
-        .ok_or_else(|| "missing native invocation".into())
-}
-
 impl Module {
     /// # Safety
     /// The library must be a trusted, verified, process-lifetime native module
@@ -239,7 +211,7 @@ impl Module {
     pub unsafe fn attach(
         library: &'static libloading::Library,
         manifest: &[u8],
-        package: mod_api::PackageInfo,
+        id: &str,
     ) -> Result<Self, String> {
         type Entry = unsafe extern "C" fn(*mut Descriptor, u32) -> i32;
         // SAFETY: the caller has authenticated this module and its entry contract.
@@ -251,16 +223,12 @@ impl Module {
         if status != 0 {
             return Err(format!("native bridge entry failed ({status})"));
         }
-        Self::connect(d, manifest, package)
+        Self::connect(d, manifest, id)
     }
 
     /// Attaches the module that answered `d`.
-    fn connect(
-        d: Descriptor,
-        manifest: &[u8],
-        package: mod_api::PackageInfo,
-    ) -> Result<Self, String> {
-        let invoke = validate(d, manifest_id(manifest))?;
+    fn connect(d: Descriptor, manifest: &[u8], id: &str) -> Result<Self, String> {
+        let accepted = link::accept(&d, manifest_id(manifest))?;
         static NEXT_MODULE: AtomicUsize = AtomicUsize::new(1);
         let key = NEXT_MODULE
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
@@ -268,9 +236,11 @@ impl Module {
         let mut module = Self {
             inner: Arc::new(Instance {
                 key,
-                id: package.id().into(),
-                invoke,
+                id: id.into(),
+                invoke: accepted.invoke,
+                revision: d.revision,
                 linked: OnceLock::new(),
+                left_out: Mutex::default(),
                 stopped: AtomicBool::new(false),
                 clipboard: AtomicBool::new(false),
                 clipboard_refused: AtomicBool::new(false),
@@ -281,13 +251,13 @@ impl Module {
             listeners: &[],
         };
         let catalog: wire::CallsAnswer = module.load(wire::CALLS, |_| {}, |r| r.take())?;
-        let linked = link(mod_api::native_call_layouts(), catalog)?;
+        let linked = accepted.game.link(catalog, accepted.prepared_apart)?;
+        linked.report(module.mod_id());
         module
             .inner
             .linked
             .set(linked)
             .map_err(|_| "module already linked")?;
-        module.load(wire::INIT, |w| w.put(&vec![package]), |_| Ok(()))?;
         let names: wire::SubscribedAnswer =
             module.load(boundary::SUBSCRIBED, |_| {}, |r| r.take())?;
         let mut listeners = Vec::new();
@@ -302,6 +272,12 @@ impl Module {
         module.subscribed = listeners.iter().map(|l| l.hook).collect::<Vec<_>>().leak();
         module.listeners = listeners.leak();
         Ok(module)
+    }
+
+    /// Gives the module the game's packages in dispatch order, which its `mods()` answers with.
+    /// Once, before its first hook: a module keeps the first list it gets.
+    pub fn initialize(&self, packages: &[mod_api::PackageInfo]) -> Result<(), String> {
+        self.load(wire::INIT, |w| w.put(packages), |_| Ok(()))
     }
 
     fn load<R>(
@@ -341,6 +317,19 @@ impl Module {
         self.inner.key
     }
 
+    pub(crate) fn wire_revision(&self) -> u32 {
+        self.inner.revision
+    }
+    /// Logs once that the module was not given `what`, which came after it.
+    fn left_out(&self, what: &'static str) {
+        if (self.inner.left_out.lock()).is_ok_and(|mut known| known.insert(what)) {
+            log::warn!(
+                "native module {}: `{what}` is newer than the mod, so it is not told of it",
+                self.mod_id()
+            );
+        }
+    }
+
     pub(crate) fn check_prepared_hooks(&self, _hooks: &[Option<HookId>]) -> Result<(), String> {
         if self.is_stopped() {
             Err(wasm_call_refusal())
@@ -359,18 +348,35 @@ impl Module {
         decode: impl FnOnce(&mut Reader<'_>) -> Result<R, WireError>,
     ) -> Option<R> {
         if self.is_stopped() {
+            self.let_go();
             return None;
         }
-        let result = (|| {
-            let depth = DEPTH.get();
-            if depth == MAX_DEPTH {
-                return Err("native calls nested too deep");
+        let local = local(self.key())?;
+        let depth = DEPTH.get();
+        if depth == MAX_DEPTH {
+            most_nested(self).stop("its calls nested too deep");
+            return None;
+        }
+        match (self.inner.linked.get()).and_then(|linked| linked.unanswered(id)) {
+            None => {}
+            // Added after the mod was built: it has none, which is no failure.
+            Some(Unanswered::Missing) => return None,
+            Some(Unanswered::Changed(name)) => {
+                // A mod is asked first which hooks these traits' handlers have, so it has not
+                // this one. Any other callback is one the mod gave.
+                let owner = name.split_once("::").map_or(name, |(owner, _)| owner);
+                if link::is_subscription_query(name) || !boundary::SUBSCRIBING.contains(&owner) {
+                    self.stop(&changed(name));
+                }
+                return None;
             }
+        }
+        let frame = frame.for_revision(self.inner.revision);
+        let result = (|| {
             static NEXT: AtomicU64 = AtomicU64::new(1);
             let token = NEXT
                 .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
                 .map_err(|_| "token exhaustion")?;
-            let local = local(self.key());
             let mut releases = self.inner.releases.take();
             // SAFETY: as below, for the read of one field.
             releases.append(&mut unsafe { (*local).releases.take() });
@@ -379,8 +385,9 @@ impl Module {
             let ((args_buffer, reply), module) = unsafe {
                 let local = &mut *local;
                 local.cx.frames.push(frame);
+                let writer = || Writer::for_revision(self.inner.revision);
                 (
-                    local.spare.pop().unwrap_or_default(),
+                    (local.spare.pop()).unwrap_or_else(|| (writer(), writer())),
                     std::mem::replace(&mut local.cx.module, self),
                 )
             };
@@ -415,26 +422,60 @@ impl Module {
                     (*call).args.put(&h);
                 }
                 args(&mut (*call).args);
+                if let Some(what) = (*call).args.take_left_out() {
+                    self.left_out(what);
+                }
+                if let Some(WireError::Newer(what)) = (*call).args.error() {
+                    self.left_out(what);
+                    return Ok(None);
+                }
                 let output = invoke(self.inner.invoke, token, id, &(*call).args)?;
-                let mut reader = Reader::new(output.read().map_err(|_| "bad reply")?);
+                let bytes = output.read().map_err(|_| "bad reply")?;
+                let mut reader = Reader::for_revision(bytes, self.inner.revision);
                 let result = decode(&mut reader).map_err(|_| "invalid reply")?;
                 if !reader.rest().is_empty() {
                     return Err("trailing reply");
                 }
-                Ok(result)
+                Ok(Some(result))
             }
         })();
         match result {
-            Ok(value) => Some(value),
+            Ok(value) => {
+                // A call nested in this one can have stopped the module.
+                if self.is_stopped() {
+                    self.let_go();
+                }
+                value
+            }
             Err(reason) => {
-                self.inner.stopped.store(true, Ordering::Release);
-                log::error!(
-                    "native module {} stopped at {id:#x}: {reason}",
-                    self.mod_id()
-                );
+                self.stop(&format!("at {id:#x}: {reason}"));
                 None
             }
         }
+    }
+
+    /// Calls the module no more. The others go on.
+    fn stop(&self, why: &str) {
+        if !self.inner.stopped.swap(true, Ordering::AcqRel) {
+            log::error!("native module {} stopped: {why}", self.mod_id());
+        }
+        self.let_go();
+    }
+
+    /// Drops what a stopped module held of the game's on this thread, once none of its calls runs.
+    fn let_go(&self) {
+        let Some(local) = local(self.key()) else {
+            return;
+        };
+        // SAFETY: only this thread reaches `local`, and no call of the module is in progress.
+        // What is taken drops after the borrow: a drop can come back here.
+        let held = unsafe {
+            if !(*local).cx.frames.is_empty() {
+                return;
+            }
+            std::mem::take(&mut (*local).cx.held)
+        };
+        drop(held);
     }
 }
 
@@ -482,18 +523,32 @@ unsafe extern "C" fn serve(token: u64, ordinal: u32, input: Bytes, out: *mut Byt
                 }
                 (*cx).held.remove(id).map_err(|_| BAD_CALL)?;
             } else {
-                let imports = &module.inner.linked.get().ok_or(BAD_CALL)?.imports;
-                let id = *imports.get(ordinal as usize).ok_or(BAD_CALL)?;
+                let linked = module.inner.linked.get().ok_or(BAD_CALL)?;
+                let id = linked.import(ordinal).map_err(|stale| {
+                    if let Some(name) = stale {
+                        module.stop(&changed(name));
+                    }
+                    BAD_CALL
+                })?;
                 let _resources = boundary::resource_scope(cx, false);
                 boundary::serve(id, cx, bytes, reply).map_err(|_| REFUSED)?;
             }
-            if reply.error().is_some() || reply.take_left_out().is_some() {
+            if let Some(what) = reply.take_left_out() {
+                module.left_out(what);
+            }
+            if let Some(error) = reply.error() {
+                log::error!("native module {}: {error}", module.mod_id());
                 return Err(REFUSED);
             }
             out.write_unaligned(Bytes::new(reply.bytes())?);
         }
         Ok(())
     })
+}
+
+/// Why a call the game changed since the mod was built stops the mod.
+fn changed(name: &str) -> String {
+    format!("this game changed or removed `{name}` since the mod was built: rebuild the mod")
 }
 
 fn checked_hook(module: &Module, owner: &str, name: &str) -> Result<HookId, String> {
@@ -508,7 +563,7 @@ fn checked_hook(module: &Module, owner: &str, name: &str) -> Result<HookId, Stri
     if boundary::UNSUPPORTED_EXPORTS.contains(&key.as_str())
         || !known.is_some_and(|n| linked.exports.contains(n))
     {
-        return Err(format!("unsupported native hook {key}"));
+        return Err(changed(&key));
     }
     boundary::hook_id(name).ok_or_else(|| format!("unknown native hook {key}"))
 }
@@ -531,7 +586,9 @@ impl Handler {
     /// A handler only its own thread may call or drop.
     pub(crate) fn new(module: &Module, index: Id) -> Self {
         // SAFETY: only this thread reaches its `Local`, and this reads one field of it.
-        let releases = unsafe { Arc::downgrade(&(*local(module.key())).releases) };
+        let releases = local(module.key()).map_or_else(Weak::new, |local| unsafe {
+            Arc::downgrade(&(*local).releases)
+        });
         Self::bound(module, index, Some((thread::current().id(), releases)))
     }
     /// A handler of a `Send + Sync` trait, for any thread.
@@ -569,13 +626,12 @@ impl Handler {
             .iter()
             .map(|name| checked_hook(&self.module.instance, owner, name).map(Some))
             .collect::<Result<Vec<_>, _>>();
-        let Ok(checked) = checked else {
-            self.module
-                .instance
-                .inner
-                .stopped
-                .store(true, Ordering::Release);
-            return &[];
+        let checked = match checked {
+            Ok(checked) => checked,
+            Err(why) => {
+                self.module.instance.stop(&why);
+                return &[];
+            }
         };
         // The Hooks trait requires a static slice. Intern identical answers across handlers.
         static LISTS: OnceLock<Mutex<HashMap<Vec<usize>, &'static [Option<HookId>]>>> =
@@ -620,6 +676,9 @@ impl Bound {
             .as_ref()
             .is_none_or(|(thread, _)| *thread == thread::current().id())
     }
+    pub(crate) fn wire_revision(&self) -> u32 {
+        self.instance.wire_revision()
+    }
     pub(crate) fn equip_instance(&self) -> usize {
         self.instance.key()
     }
@@ -633,8 +692,8 @@ impl Bound {
         decode: impl FnOnce(&mut Reader<'_>) -> Result<R, WireError>,
     ) -> Option<R> {
         if !self.current() {
-            self.instance.inner.stopped.store(true, Ordering::Release);
-            log::error!("native handler used off its owning thread");
+            self.instance
+                .stop("a handler was used off its owning thread");
             return None;
         }
         self.instance.call(class, frame, id, handler, args, decode)
@@ -673,12 +732,18 @@ impl Bound {
             },
             |r| r.take::<(u32, u32)>(),
         );
-        if answer != Some(token) {
-            self.instance.inner.stopped.store(true, Ordering::Release);
-            self.release(token.0, token.1);
-            return None;
+        if answer == Some(token) {
+            return Some(token);
         }
-        Some(token)
+        if answer.is_some() {
+            self.instance
+                .stop("it prepared another slot than it was given");
+        }
+        // The module has nothing to release: it refused, was stopped or was not reached.
+        let mut slots = self.instance.inner.slots.lock().unwrap();
+        slots.release(token.0, token.1);
+        slots.finish_release(token.0);
+        None
     }
     pub(crate) fn release(&self, slot: u32, generation: u32) {
         if self

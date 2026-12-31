@@ -183,6 +183,12 @@ pub fn main_with(
         eprintln!("Horizon: refusing native-c startup: {error}");
         std::process::exit(1);
     });
+    #[cfg(feature = "experimental-native-c")]
+    let left_out = (experimental.refused.iter())
+        .map(|(id, why)| (id.clone(), horizon_mod_wasm::Refusal::Package(why.clone())))
+        .collect();
+    #[cfg(not(feature = "experimental-native-c"))]
+    let left_out = Vec::new();
     #[cfg(feature = "native-frame-bench")]
     crate::frame_bench::install(&mut native, &mut mods);
     mod_render::render::install();
@@ -403,14 +409,17 @@ pub fn main_with(
                         .filter(|id| !off.iter().any(|m| m.id == *id)),
                 );
                 let dispatched: Vec<String> = dispatched.into_iter().map(str::to_owned).collect();
-                Ok((packages, wasm, dispatched, refused_native))
+                Ok((packages, wasm, dispatched, refused_native, inventory))
             };
-            let (packages, wasm, dispatched, refused_native) = settle(&bundled, load, start)
-                .unwrap_or_else(|(id, why)| {
+            let (packages, wasm, dispatched, refused_native, _inventory) =
+                settle(&bundled, left_out, load, start).unwrap_or_else(|(id, why)| {
                     eprintln!("Horizon: mod load refused: {id}: {why}; leaving it out didn't help");
                     horizon_client::logging::flush();
                     std::process::exit(1);
                 });
+            // Only now is the inventory final, and a native module keeps the first it gets.
+            #[cfg(feature = "experimental-native-c")]
+            crate::native_c::initialize(&_inventory);
             let mut entries: std::collections::BTreeMap<_, _> = mods
                 .into_iter()
                 .chain(wasm.publish())
@@ -427,13 +436,24 @@ pub fn main_with(
             native.refuse(&refused_native);
             mod_api::__private::install(mods.into());
             #[cfg(feature = "experimental-native-c")]
-            if let Some(started) = experimental {
+            if let Some(started) = experimental.started {
                 eprintln!("native-c registry_us={}", started.elapsed().as_micros());
             }
             (packages, ())
         },
         horizon_client::entry::CodeRuntime {
             refusal: |id| {
+                #[cfg(feature = "experimental-native-c")]
+                if crate::native_c::stopped(id) {
+                    return Some(
+                        horizon_client::text::Text::translate_with_fallback(
+                            "horizon.mods.native_stopped",
+                            "it stopped after an error: the game's log says which",
+                            &[],
+                        )
+                        .plain(),
+                    );
+                }
                 horizon_mod_wasm::refusal(id).map(|reason| {
                 use horizon_client::text::Text;
                 match reason {
@@ -507,15 +527,15 @@ pub fn main_with(
 }
 
 /// Loads and starts the mods until one attempt goes through, telling each `load` what failed in the attempts
-/// before it. `load` also returns the ids it refused. Every attempt begins with all `native` mods and leaves
+/// before it, `failed` in the first. `load` also returns the ids it refused. Every attempt begins with all `native` mods and leaves
 /// out only its own refusals, so inventory, content and code all come from the attempt that goes through.
 /// A mod that fails again though it was left out is the error: another attempt would end the same way.
 fn settle<L, W, T>(
     native: &[&'static str],
+    mut failed: Vec<(String, W)>,
     mut load: impl FnMut(&[(String, W)]) -> (L, Vec<String>),
     mut start: impl FnMut(L, &[&'static str]) -> Result<T, Vec<(String, W)>>,
 ) -> Result<T, (String, W)> {
-    let mut failed: Vec<(String, W)> = Vec::new();
     loop {
         let (loaded, refused) = load(&failed);
         let kept: Vec<_> = (native.iter().copied())
@@ -568,6 +588,7 @@ mod tests {
         let mut started = Vec::new();
         let dispatched = super::settle(
             &["addon", "alone"],
+            vec![],
             |failed: &[(String, ())]| {
                 attempts.push(failed.to_vec());
                 if attempts.len() == 1 {
@@ -592,12 +613,25 @@ mod tests {
         assert_eq!(dispatched.unwrap(), ["addon", "alone", "library"]);
     }
 
+    /// `broken` could not be loaded before the first attempt: that attempt leaves it out.
+    #[test]
+    fn a_mod_that_failed_before_the_first_attempt_is_left_out_of_it() {
+        let dispatched = super::settle(
+            &["broken", "alone"],
+            vec![("broken".to_owned(), ())],
+            |failed: &[(String, ())]| ((), failed.iter().map(|(id, ())| id.clone()).collect()),
+            |(), native| Ok(native.to_vec()),
+        );
+        assert_eq!(dispatched.unwrap(), ["alone"]);
+    }
+
     /// `stuck` fails again after it was left out.
     #[test]
     fn a_mod_that_fails_though_left_out_ends_the_attempts() {
         let mut attempts = 0;
         let ended = super::settle(
             &[],
+            vec![],
             |_: &[(String, &str)]| {
                 attempts += 1;
                 assert!(attempts < 10, "the attempts never end");

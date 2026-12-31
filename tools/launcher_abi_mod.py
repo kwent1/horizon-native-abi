@@ -18,6 +18,7 @@ EXE = ".exe" if os.name == "nt" else ""
 # The generator runs for seconds here; optimizing it takes minutes.
 FAST = ["--config", "profile.dev.package.horizon-mod-api-gen.opt-level=0"]
 MOD = "clean_check"
+OTHER = "clean_other"
 TAG = "v0.0.1"
 
 
@@ -69,10 +70,11 @@ mod_api = {{ package = "horizon-mod-api", path = {json.dumps((ROOT / "crates/hor
         (mod / "src/lib.rs").write_text(
             "#[derive(Default)]\nstruct Check;\n\n#[mod_api::horizon_mod]\n"
             "impl mod_api::Hooks for Check {}\n", encoding="utf-8")
-        for version in ("1.0.0", "2.0.0"):
-            manifest = mod / f"{version}.toml"
+        for mod_id, name, version in ((MOD, "1.0.0", "1.0.0"), (MOD, "2.0.0", "2.0.0"),
+                                      (OTHER, "other", "1.0.0")):
+            manifest = mod / f"{name}.toml"
             manifest.write_text(
-                f'id = "{MOD}"\nname = "Clean check"\nversion = "{version}"\napi = "0.2"\n'
+                f'id = "{mod_id}"\nname = "Clean check"\nversion = "{version}"\napi = "0.2"\n'
                 'side = "client"\nlicense = "MIT"\ncapabilities = ["registries"]\n\n'
                 "[abi]\nbridge = 1\n", encoding="utf-8")
             entry = Path(scratch, "entry")
@@ -84,7 +86,7 @@ mod_api = {{ package = "horizon-mod-api", path = {json.dumps((ROOT / "crates/hor
             library = one(made["horizon_native_entry"], ".dll", ".so", ".dylib")
             subprocess.run([pack, "horizon-mod", "pack-abi", "--manifest", manifest.name,
                             f"{host}={library}"], cwd=mod, check=True)
-            shutil.move(mod / f"target/horizon-mod/{MOD}.hmod", out / f"{version}.hmod")
+            shutil.move(mod / f"target/horizon-mod/{mod_id}.hmod", out / f"{name}.hmod")
 
 
 def check(built: Path) -> None:
@@ -117,11 +119,12 @@ def check(built: Path) -> None:
     def mods(*args: object, **options: bool) -> str:
         return run("horizon-launcher", "mods", *args, **options)
 
-    def plays(version: str | None) -> None:
+    def plays(version: str | None, *others: str) -> None:
         said = run("start_instance", game)
         loaded = [line for line in said.splitlines() if line.startswith("loaded ")]
         expected = [f"loaded {MOD} {version}"] if version else []
-        if loaded != expected or "game started" not in said:
+        expected += [f"loaded {other} 1.0.0" for other in others]
+        if sorted(loaded) != sorted(expected) or "game started" not in said:
             raise SystemExit(f"expected {expected}, the game loaded {loaded}")
 
     first, second = built / "1.0.0.hmod", built / "2.0.0.hmod"
@@ -151,10 +154,20 @@ def check(built: Path) -> None:
     plays(None)
     mods("add-file", second, "--trust-native-code")
     plays("2.0.0")
+    # Two mods reach the game together, and a changed one doesn't keep the other out.
+    mods("add-file", built / "other.hmod", fails=True)
+    plays("2.0.0")
+    mods("add-file", built / "other.hmod", "--trust-native-code")
+    plays("2.0.0", OTHER)
+    shutil.copyfile(first, installed)
+    plays(None, OTHER)
+    mods("add-file", second, "--trust-native-code")
+    mods("remove", OTHER)
+    plays("2.0.0")
     mods("remove", MOD)
     plays(None)
     shutil.rmtree(scratch, ignore_errors=True)
-    print("ready-made native mod: installed, updated, rolled back and run without Rust")
+    print("ready-made native mods: installed, updated, rolled back and run without Rust")
 
 
 if __name__ == "__main__":

@@ -31,7 +31,7 @@ pub fn register_platform() {
 }
 
 /// Loads the packages a launcher handed over without starting the game (`examples/abi_game.rs`):
-/// the id and version of each.
+/// the id and version of each that runs.
 #[cfg(feature = "generated-native")]
 #[doc(hidden)]
 pub fn load_ready_made(game_dir: &std::path::Path) -> Result<Vec<(String, String)>, String> {
@@ -39,8 +39,11 @@ pub fn load_ready_made(game_dir: &std::path::Path) -> Result<Vec<(String, String
     let mut native = Default::default();
     let mut mods = Vec::new();
     let side = horizon_mod_package::manifest::Side::Client;
-    native_c::install(side, game_dir, &mut native, &mut mods).map_err(|e| e.to_string())?;
-    let loaded = native.packages().iter().map(|package| {
+    let installed =
+        native_c::install(side, game_dir, &mut native, &mut mods).map_err(|e| e.to_string())?;
+    let runs = |id: &str| !installed.refused.iter().any(|(refused, _)| refused == id);
+    let packages = native.packages().iter();
+    let loaded = packages.filter(|p| runs(&p.manifest.id)).map(|package| {
         let manifest = &package.manifest;
         (manifest.id.clone(), manifest.version.clone())
     });
