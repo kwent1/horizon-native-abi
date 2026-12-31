@@ -1,0 +1,111 @@
+name: native ABI macOS game
+# One real game run on a free Apple Silicon runner. Do not queue Macs for
+# ordinary PRs. Task 2 and the ABI integration batch are the exceptions.
+on:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: native-abi-mac-game-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+jobs:
+  smoke:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.pull_request.head.repo.full_name == github.repository &&
+      (github.head_ref == 'astra/arm64-macos' || startsWith(github.head_ref, 'claude/abi-batch-')))
+    runs-on: macos-26
+    timeout-minutes: 180
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_BUILD_JOBS: "1"
+      # The workspace's eight rustc threads can exhaust this 7-GiB runner.
+      RUSTFLAGS: "-Zthreads=1"
+      HORIZON_PREPARE_JOBS: "1"
+      HORIZON_TELEMETRY_URL: "off"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+          architecture: arm64
+      - name: Read the preparation JDK pin
+        id: java
+        run: |
+          major=$(python3 -c 'import json; print(json.load(open("research-lock.json"))["minecraft"]["java_major"])')
+          [[ "$major" =~ ^[0-9]+$ ]]
+          echo "major=$major" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: ${{ steps.java.outputs.major }}
+      - name: Confirm native Mac graphics and toolchain
+        run: |
+          test "$RUNNER_ARCH" = ARM64
+          test "$(uname -m)" = arm64
+          swift -e 'import Metal; precondition(MTLCreateSystemDefaultDevice() != nil, "No Metal device")'
+          rustup toolchain install stable-aarch64-apple-darwin --profile minimal --no-self-update
+          rustup default stable-aarch64-apple-darwin
+          rustc -vV | grep -Fx 'host: aarch64-apple-darwin'
+          python3 -B tools/test_native_abi_mac_inputs.py
+          python3 -B tools/test_native_abi_game_smoke.py
+      - name: Build, prepare private inputs and verify actual ABI callbacks in a rendered world
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          repo="$GITHUB_WORKSPACE"
+          work=$(mktemp -d "$RUNNER_TEMP/horizon-native-mac.XXXXXX")
+          cleanup() {
+            if [[ -L "$repo/.local" && "$(readlink "$repo/.local")" == "$work/local" ]]; then
+              rm -- "$repo/.local"
+            fi
+            rm -rf -- "$work"
+          }
+          trap cleanup EXIT
+          export CARGO_TARGET_DIR="$work/build"
+          # No build runs beside the imported game data. No cache/action artifact is used at all.
+          # A fast-profile optimized build suffices for a functional smoke, not a speed measurement.
+          cargo build --locked --profile fast -p horizon-game --features generated-native
+          cargo build --locked --profile fast -p horizon-prepare -p cargo-horizon-mod
+          cargo build --locked --profile fast -p horizon-mod-native-bridge --features guest --example package_probe
+          mkdir "$work/bin" "$work/pack" "$work/local"
+          cp "$CARGO_TARGET_DIR/fast/horizon-client" "$CARGO_TARGET_DIR/fast/horizon-prepare" "$work/bin/"
+          lib="$CARGO_TARGET_DIR/fast/examples/libpackage_probe.dylib"
+          # Ad hoc sign before packing so the recorded library digest covers the signed bytes.
+          codesign --force --sign - "$lib"
+          codesign --verify --strict "$lib"
+          (cd "$work/pack" && "$CARGO_TARGET_DIR/fast/cargo-horizon-mod" pack-abi \
+            --manifest "$repo/crates/horizon-mod-native-bridge/examples/shared/package.toml" \
+            "aarch64-apple-darwin=$lib")
+          package="$work/pack/target/horizon-mod/bridge_package.hmod"
+          test -f "$package"
+          rm -rf -- "$CARGO_TARGET_DIR"
+          # The owner authorized official input downloads for this private job (#16). Neither
+          # resources, raw logs, game binary nor screenshots leave the runner; sounds aren't fetched.
+          test ! -e "$repo/.local"
+          test ! -L "$repo/.local"
+          ln -s "$work/local" "$repo/.local"
+          version=$(python3 -c 'import json; print(json.load(open("research-lock.json"))["minecraft"]["version"])')
+          [[ "$version" =~ ^[0-9]+(\.[0-9]+)+$ ]]
+          if ! python3 -B tools/native_abi_mac_inputs.py "$work/mc" > "$work/input.log" 2>&1; then
+            echo "::error::Pinned official Mac smoke inputs could not be staged; private log retained only on runner"
+            exit 1
+          fi
+          if ! "$work/bin/horizon-prepare" --prepare --root "$repo" --minecraft-dir "$work/mc" \
+            --server-jar "$work/mc/server.jar" > "$work/preparation.log" 2>&1; then
+            echo "::error::Mac smoke resource preparation failed; private log retained only on runner"
+            exit 1
+          fi
+          if ! python3 -B tools/native_abi_game_smoke.py "$work/bin/horizon-client" "$package" \
+            "$repo/.local/horizon-client/$version" "$work/game-smoke" > "$work/smoke-output.log" 2>&1; then
+            echo "::error::Mac game or native ABI smoke check failed; private log retained only on runner"
+            exit 1
+          fi
+          # The harness already rejects early exit, short render, stopped/refused module, missing
+          # callbacks and wrong image hash. Its path-free evidence is the only published game result.
+          cat "$work/game-smoke/evidence.json"
+          cat "$work/game-smoke/evidence.json" >> "$GITHUB_STEP_SUMMARY"
