@@ -44,6 +44,8 @@ workspace = true
 
 [features]
 native-frame-bench = ["experimental-native-c", "dep:wat", "horizon-mod-wasm/runtime-fixture"]
+# Diagnostics of the generated bridge, for tools/native_frame_bench/two_builds.py.
+generated-native-trace = ["generated-native", "horizon-mod-native-bridge/trace"]
 generated-native = ["experimental-native-c", "dep:horizon-mod-native-bridge"]
 experimental-native-c = ["dep:horizon-mod-native-c", "dep:object", "dep:toml"]
 default = ["audio", "controllers", "horizon-extras"]

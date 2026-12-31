@@ -10,6 +10,8 @@ description = "Experimental generated native ABI for the Horizon mod API"
 [features]
 guest = ["mod_api/native-guest"]
 host = ["dep:log", "dep:libloading", "dep:horizon-core", "dep:serde_json", "dep:horizon-mod-api-gen"]
+# Prints each distinct callback with the host calls it made. For replay runs only.
+trace = ["host"]
 
 [dependencies]
 horizon-core = { path = "../horizon-core", optional = true }
