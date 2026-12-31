@@ -10,6 +10,7 @@ import sys
 
 from analyze import export, percentile, require
 from analyze_reuse import conditions, metrics
+import build_abi
 from entities import PATH, populate, series_directory, session, verify
 from run import WORLD_SEED, seed, sha
 
@@ -29,7 +30,7 @@ METRICS = (
 )
 PRIMARY = ("fps", "p95_ms", "p99_ms", "mspt")
 END = [136.5, 93, 68.5]
-ARTIFACT_KEYS = {"client", "rust", "c", "abi_manifest", "abi_record", "rust_record",
+ARTIFACT_KEYS = {"client", "rust", "c", "abi_manifest", "abi_record", "abi_build", "rust_record",
                  "rust_build", "rust_manifest", "rust_runtime", "revision"}
 
 
@@ -80,6 +81,7 @@ def artifacts(base, target):
         "c": sha(package / "mod.dll"),
         "abi_manifest": sha(package / "native-c.toml"),
         "abi_record": sha(package / "native-bridge.json"),
+        "abi_build": sha(package / "fixture-build.json"),
         "rust_record": sha(rust_dir / "native-mods.json"),
         "rust_build": sha(rust_dir / "fixture-build.json"),
         "rust_manifest": sha(rust_dir / "horizon-native-mods/fixture/horizon-mod.toml"),
@@ -100,6 +102,12 @@ def artifacts(base, target):
             and build["binary"] == result["rust"] and build["lto"] == "thin"
             and build["source"] == sha(source / "abi_pinned.rs")
             and build["workload"] == sha(source / "abi_workload.rs"), "wrong pinned benchmark fixture")
+    guest = json.loads((package / "fixture-build.json").read_bytes())
+    expected = dict(mode=build_abi.MODE, profile="release", target=build_abi.TARGET,
+                    revision=result["revision"], release=build["release"], binary=result["c"],
+                    **build_abi.sources(build_abi.REPO))
+    require(guest == expected and result["abi_manifest"] == guest["manifest"],
+            "wrong ABI benchmark fixture; rebuild with build_abi.py")
     check_hashes(result)
     return result
 
@@ -127,7 +135,7 @@ def one(root, number, case, command, laps, hashes, reference):
     require(not meta["profile"] and not meta["rows_only"] and meta["repeats"] == 1, path)
     require(all(meta[k] == v for k, v in hashes.items()), path)
     route_log(path, case)
-    current = (meta["inputs"], meta["laps"][1]["graphics"])
+    current = (meta["inputs"], meta["laps"][1]["graphics"], meta["start"])
     require(reference is None or current == reference, f"unequal scene/settings/renderer: {path}")
     require(meta["laps"][1]["end"] == END and not meta["laps"][1]["loading"]
             and meta["laps"][1]["day"] == DAY and meta["laps"][1]["sections"] > 0, path)
@@ -151,7 +159,9 @@ def one(root, number, case, command, laps, hashes, reference):
                 and lap["day"] == DAY, path)
         require(lap["graphics"] == current[1] and lap["ids"] == meta["laps"][1]["ids"], path)
         verify(data, params["width"], lap["ids"], reuse=params["reuse"])
-        require(all(math.isfinite(h[0]) and h[0] >= 0 for h in data["native_frame"]["hooks"]), path)
+        require(all(math.isfinite(v) and v > 0 for v in data["frame_ms"])
+                and all(math.isfinite(v) and v > 0 for v in data["native_frame"]["ticks_ns"])
+                and all(math.isfinite(h[0]) and h[0] >= 0 for h in data["native_frame"]["hooks"]), path)
         row = measured([data])
         require(math.isclose(row["fps"], data["avg_fps"], rel_tol=1e-6)
                 and math.isclose(row["seconds"], data["seconds"], rel_tol=1e-6), path)
@@ -251,6 +261,7 @@ def analyze(root, plan):
     report = dict(verdict=verdict, parity_margin_pct=d["parity_margin_pct"],
                   design=d, artifacts=hashes, preflight="passed", summary=summary, comparisons=comparisons,
                   material_fps_gain_demonstrated=gain, scene_sha256=reference[0], graphics=reference[1],
+                  initial_position=reference[2],
                   caveat="Pointwise 95% CIs across paired processes; host allocator only, not guest heaps.")
     (root / "report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     print(verdict)

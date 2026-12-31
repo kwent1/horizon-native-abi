@@ -163,6 +163,7 @@ def session(
         meta["abi_fixture"] = True
         meta["abi_manifest"] = sha(base / package / "native-c.toml")
         meta["abi_record"] = sha(base / package / "native-bridge.json")
+        meta["abi_build"] = sha(base / package / "fixture-build.json")
         meta["rust_record"] = sha(target / "frame-rust/native-mods.json")
         meta["rust_build"] = sha(target / "frame-rust/fixture-build.json")
         meta["rust_manifest"] = sha(target / "frame-rust/horizon-native-mods/fixture/horizon-mod.toml")

@@ -365,11 +365,9 @@ if (Get-ChildItem Env:CARGO_PROFILE_RELEASE_* -ErrorAction SilentlyContinue) {
 }
 if (!(Test-Path "$work\resources\26.4.1")) { throw 'Prepare your private resources first' }
 
-$env:CARGO_TARGET_DIR = "$work\abi-author"
-cargo build --release --locked -j 1 -p horizon-mod-native-bridge --features guest --example generated_frame_probe
-if ($LASTEXITCODE) { throw 'ABI guest build failed' }
-python -S -B tools/native_bridge.py stage "$work\abi-author\release\examples\generated_frame_probe.dll" crates/horizon-mod-native-bridge/examples/shared/frame-manifest.toml "$work\abi-frame-package"
-if ($LASTEXITCODE) { throw 'ABI staging failed' }
+# Build and stage the same-revision guest, recording source and binary hashes.
+python -S -B tools/native_frame_bench/build_abi.py $work
+if ($LASTEXITCODE) { throw 'ABI guest build or staging failed' }
 
 # Build the game as released, not the reduced-opt-level development fixture.
 $env:CARGO_TARGET_DIR = "$work\full-target"
@@ -401,11 +399,13 @@ are diagnostic, never a parity or speedup conclusion. The full run uses three ra
 squares (12 blocks, 48 measured processes), each with all four routes once, two four-second warmups
 and two eight-second timed flights. All launches restore the same seed-314159 save, fixed noon,
 clear weather, no natural spawning, 32 stationary cows, graphics and exact camera path. Every
-launch's world/options hash, image hashes, route logs, actual renderer, roster and completed
+launch's world/options hash, image and build-record hashes (both native fixtures),
+source/revision identity, initial position, route logs, actual renderer, roster and completed
 query/cancellation/allocator counters are checked. The runner validates one independent four-second
 flight on each route **before** starting the timed study. It rejects missing flights, concurrent
 Rust/compiler processes at sampled boundaries, battery saver, loss of AC power, unequal inputs,
-changed artifacts or invalid output. Failed launches are kept for diagnosis; start a fresh series
+changed artifacts or invalid output. Control commands have a bounded total deadline, including
+authentication, so a hanging game cannot stall the series indefinitely. Failed launches are kept for diagnosis; start a fresh series
 name after resolving a failure, not a selective replacement of unfavorable measurements.
 
 `plan.json` fixes order, durations, artifact hashes and the practical margin before any measured

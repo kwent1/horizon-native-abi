@@ -9,6 +9,7 @@ import sys
 import unittest
 from unittest.mock import patch
 
+import build_abi
 import build_rust
 import full_game as bench
 from run import isolated_env, sha
@@ -65,7 +66,7 @@ class SyntheticSeries:
                              end=bench.END, day=bench.DAY, sections=20, loading=False,
                              graphics={"backend": "fixture", "size": [960, 540]}))
         write(path / "session.json", dict(number=number, profile=False, rows_only=False, repeats=1,
-                                         command=measured_command, laps=laps, inputs="same-scene",
+                                         command=measured_command, laps=laps, inputs="same-scene", start=[1, 2, 3],
                                          **params, **self.hashes))
 
 
@@ -143,6 +144,14 @@ class FullGameTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 bench.analyze(root, plan)
             sample.write_bytes(good_raw)
+            for key, value in (("frame_ms", float("nan")), ("ticks_ns", float("inf"))):
+                altered = json.loads(good_raw)
+                seq = altered["frame_ms"] if key == "frame_ms" else altered["native_frame"][key]
+                seq[-1] = value
+                write(sample, altered)
+                with self.subTest(key=key), self.assertRaises(ValueError):
+                    bench.analyze(root, plan)
+            sample.write_bytes(good_raw)
             log = folder / "client.log"
             good_log = log.read_text()
             log.write_text(good_log + "\nnative module fixture stopped: failed")
@@ -151,7 +160,7 @@ class FullGameTests(unittest.TestCase):
             log.write_text(good_log)
             session = folder / "session.json"
             good_session = session.read_bytes()
-            for change in ("artifact", "load", "duration", "day", "command"):
+            for change in ("artifact", "load", "duration", "day", "command", "start"):
                 meta = json.loads(good_session)
                 lap = meta["laps"][2]
                 if change == "artifact":
@@ -162,8 +171,10 @@ class FullGameTests(unittest.TestCase):
                     lap["load"][1]["mono_ns"] = lap["load"][0]["mono_ns"] + 1
                 elif change == "day":
                     lap["day"] += 1
-                else:
+                elif change == "command":
                     lap["command"] = bench.PATH.replace(" 4 32", " 1 32")
+                else:
+                    meta["start"] = [4, 5, 6]
                 write(session, meta)
                 with self.subTest(change=change), self.assertRaises(ValueError):
                     bench.analyze(root, plan)
@@ -247,17 +258,31 @@ class FullGameTests(unittest.TestCase):
                                                             identity=revision + " fixture 1.0.0 compiler")]})
             src = Path(bench.__file__).resolve().parent
             write(r / "fixture-build.json", dict(mode="abi-full-game", revision=revision, binary=digest,
-                                                  lto="thin", source=sha(src / "abi_pinned.rs"),
+                                                  lto="thin", release="1.test", source=sha(src / "abi_pinned.rs"),
                                                   workload=sha(src / "abi_workload.rs")))
             package = base / bench.PACKAGE
             package.mkdir()
             (package / "mod.dll").write_bytes(b"ABI")
-            (package / "native-c.toml").write_text("test")
-            write(package / "native-bridge.json", dict(version=1, target="x86_64-pc-windows-msvc",
-                                                       sha256=sha(package / "mod.dll")))
+            (package / "native-c.toml").write_bytes((build_abi.REPO / build_abi.MANIFEST).read_bytes())
+            binary = sha(package / "mod.dll")
+            write(package / "native-bridge.json", dict(version=1, target=build_abi.TARGET, sha256=binary))
+            provenance = dict(mode=build_abi.MODE, profile="release", target=build_abi.TARGET,
+                              revision=revision, release="1.test", binary=binary,
+                              **build_abi.sources(build_abi.REPO))
+            record = package / "fixture-build.json"
+            write(record, provenance)
             found = bench.artifacts(base, target)
             self.assertEqual(found["rust"], digest)
             self.assertEqual(found["c"], sha(package / "mod.dll"))
+            self.assertEqual(found["abi_build"], sha(record))
+            for key, value in (("revision", "f" * 40), ("guest", "f" * 64),
+                               ("manifest", "f" * 64), ("workload", "f" * 64),
+                               ("binary", "f" * 64), ("profile", "debug"),
+                               ("target", "aarch64-pc-windows-msvc"), ("release", "1.other")):
+                write(record, {**provenance, key: value})
+                with self.subTest(key=key), self.assertRaisesRegex(ValueError, "wrong ABI benchmark fixture"):
+                    bench.artifacts(base, target)
+            write(record, provenance)
             (r / "fixture.dll").write_bytes(b"changed")
             with self.assertRaises(ValueError):
                 bench.artifacts(base, target)
