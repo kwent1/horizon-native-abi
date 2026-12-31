@@ -133,6 +133,60 @@ fn a_mod_is_used_only_with_the_library_it_was_made_with() {
 }
 
 #[test]
+fn prebuilt_only_names_a_source_bearing_mod_with_a_missing_or_rejected_image() {
+    let source = || Candidate {
+        build: None,
+        ..made("source", &[])
+    };
+    // The same source remains available to an ordinary developer build.
+    assert_eq!(installed(vec![source(), made("good", &[])]), ["good"]);
+    let refused =
+        choose_prebuilt_only(vec![source(), made("good", &[])], &HashMap::new()).unwrap_err();
+    assert_eq!(refused.id, "source");
+    assert!(refused.why.contains("no ready-made build"));
+    assert!(refused.why.contains("--prebuilt-only"));
+
+    // A source-bearing image filtered out on the second SDK pass gets the
+    // actual reason, not the inaccurate "doesn't bring its source" message.
+    let why = "it was made with another compile of this game";
+    let refused = choose_prebuilt_only(
+        vec![source(), made("good", &[])],
+        &HashMap::from([("source".to_owned(), why.to_owned())]),
+    )
+    .unwrap_err();
+    assert_eq!(refused.id, "source");
+    assert!(refused.why.contains(why));
+    assert!(!refused.why.contains("doesn't bring its source"));
+}
+
+#[test]
+fn prebuilt_only_keeps_source_bearing_matching_images_and_refuses_a_body_collision() {
+    let initial = || {
+        vec![
+            made("first", &["game::one"]),
+            made("last", &["game::one"]),
+            made("other", &["game::two"]),
+        ]
+    };
+    // In the legacy path the two bodies compile together.
+    assert_eq!(installed(initial()), ["other"]);
+    let refused = choose_prebuilt_only(initial(), &HashMap::new()).unwrap_err();
+    assert_eq!(refused.id, "last");
+    for part in ["first", "last", "game::one", "--prebuilt-only"] {
+        assert!(refused.why.contains(part), "{}", refused.why);
+    }
+    let survivors = choose_prebuilt_only(
+        vec![made("first", &["game::one"]), made("other", &["game::two"])],
+        &HashMap::new(),
+    )
+    .unwrap();
+    assert_eq!(
+        survivors.into_keys().collect::<Vec<_>>(),
+        ["first", "other"]
+    );
+}
+
+#[test]
 fn a_loop_filled_by_a_compiled_mod_may_be_in_any_changed_function() {
     let filler = Candidate {
         build: None,

@@ -336,7 +336,9 @@ jobs:
             launcher
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Test installing, updating and rolling back
-        run: cargo test --locked --manifest-path launcher/Cargo.toml --lib -- abi_mods github_mods
+        run: cargo test --locked --manifest-path launcher/Cargo.toml --lib -- abi_mods github_mods native_mods::ready::tests native_mods::ready_policy native_mods::ready_runtime native_mods::tests::prebuilt_only
+      - name: Test the explicit ready-only option
+        run: cargo test --locked --manifest-path launcher/Cargo.toml --bin horizon-launcher -- native_build_prebuilt_only
       - name: Build the launcher, two versions of a mod and a loader
         run: python tools/launcher_abi_mod.py build abi-clean
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
