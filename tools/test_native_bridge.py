@@ -33,6 +33,15 @@ class PackageTests(unittest.TestCase):
         with self.assertRaises(FileExistsError):
             native_bridge.wrap(self.mod, self.manifest, self.output)
 
+    def test_clipboard_is_the_one_capability(self):
+        for asked, allowed in [('["clipboard"]', True), ('["files"]', False), ('["clipboard", "files"]', False)]:
+            self.manifest.write_text(f'side="client"\ncapabilities={asked}\n', encoding="utf-8")
+            if allowed:
+                self.assertEqual(native_bridge.manifest_bytes(self.manifest), self.manifest.read_bytes())
+            else:
+                with self.assertRaises(ValueError):
+                    native_bridge.manifest_bytes(self.manifest)
+
     def test_disallow_internal_and_server_mods(self):
         for data in [b'[native]\n', b'internals=["engine"]', b'builtin=true']:
             self.manifest.write_bytes(b'side="client"\ncapabilities=[]\n' + data)

@@ -7,11 +7,21 @@ use std::{collections::BTreeMap, path::PathBuf};
 const MANIFEST: &str =
     include_str!("../../../../horizon-mod-native-bridge/examples/shared/package.toml");
 
-struct SetupHost(HudMode);
+struct SetupHost(HudMode, std::cell::Cell<u32>);
 impl mod_api::Host for SetupHost {}
 mod_api::impl_host_areas!(SetupHost);
 impl ClientHost for SetupHost {}
-mod_api::impl_client_host_areas!(SetupHost, except(client_view));
+mod_api::impl_client_host_areas!(SetupHost, except(client_view, client_input));
+impl mod_api::prelude::ClientInputClientHost for SetupHost {
+    fn clipboard_text(&self) -> Option<String> {
+        self.1.set(self.1.get() + 1);
+        Some("secret".into())
+    }
+    fn set_clipboard_text(&self, _: &str) -> bool {
+        self.1.set(self.1.get() + 1);
+        true
+    }
+}
 impl mod_api::prelude::ClientViewClientHost for SetupHost {
     fn hud_mode(&self) -> HudMode {
         self.0
@@ -65,7 +75,7 @@ fn a_packaged_library_runs_and_other_packages_are_refused() {
     assert_eq!(native.built()[0].id, "bridge_package");
     assert_eq!(native.packages()[0].path, path);
 
-    let mut host = SetupHost(HudMode::NoHud);
+    let mut host = SetupHost(HudMode::NoHud, Default::default());
     {
         use mod_api::__private::game::Fields;
         let _setup = mod_api::__private::PhaseOwner::scope(mod_api::__private::ModPhase::Setup);
@@ -75,6 +85,8 @@ fn a_packaged_library_runs_and_other_packages_are_refused() {
             .client_setup(&mut host, &mut ClientSetupEvent {});
     }
     assert_eq!(host.0, HudMode::AllVisible);
+    // The probe tries both clipboard calls, and its manifest asks for neither.
+    assert_eq!(host.1.get(), 0);
 
     let error = install(&path, &game, &mut native, &mut mods).unwrap_err();
     assert!(error.to_string().contains("installed twice"), "{error}");

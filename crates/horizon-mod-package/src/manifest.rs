@@ -148,6 +148,9 @@ use legacy::{default_true, validate_builtin_fields};
 #[serde(deny_unknown_fields)]
 pub struct Abi {
     pub bridge: u32,
+    /// The mod reads and writes the player's clipboard. Without it the game refuses both.
+    #[serde(default)]
+    pub clipboard: bool,
 }
 
 /// `ported_from = { id, version, license, url }`: the original mod as its own metadata names it.

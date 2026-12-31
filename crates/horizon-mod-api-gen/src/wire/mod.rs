@@ -7,12 +7,14 @@ mod calls;
 mod codecs;
 mod host;
 mod names;
+mod native;
 mod older_events;
 pub use names::no_wider_than;
 mod prepared;
 #[cfg(test)]
 mod prepared_tests;
 pub use host::{generate_coverage, generate_host, generate_native_host};
+pub(crate) use native::generate as generate_native;
 mod trait_roles;
 mod ty;
 mod wrappers;
@@ -197,7 +199,10 @@ pub(super) fn imports() -> &'static [&'static str] {
 /// another mod's provider): the mod calls one through the `held-<interface>` imports, by the
 /// index the game keeps it under.
 pub(super) fn held(owner: &str) -> bool {
-    owner == "PlaceProvider" || (exports().contains(&owner) && !EXPORTS.contains(&owner))
+    owner == "PlaceProvider"
+        || (exports().contains(&owner)
+            && !EXPORTS.contains(&owner)
+            && !native::EXPORTS.contains(&owner))
 }
 
 /// The contexts of the load phase: the catalog's registration and data-load contexts and a
@@ -289,6 +294,17 @@ pub(super) fn mod_receiver(owner: &str) -> Option<&'static str> {
 }
 
 pub(super) use mod_surface::boundary::SUBSCRIBED;
+
+/// The exports that list what a mod or a part subscribes to, on this boundary.
+pub(super) fn subscriptions() -> impl Iterator<Item = (&'static str, &'static str)> {
+    SUBSCRIBED
+        .iter()
+        .copied()
+        .chain(native::active().then_some(native::SUBSCRIBED))
+}
+fn subscribed(owner: &str, name: &str) -> bool {
+    subscriptions().any(|(o, n)| o == owner && n == name)
+}
 
 /// One trait method as it crosses.
 #[derive(Debug)]
@@ -481,11 +497,12 @@ pub(super) fn surface_with_index<'a>(
         }
         for (module, via, function) in &members {
             let name = function.sig.ident.to_string();
-            let subscription = SUBSCRIBED.iter().any(|(o, n)| o == owner && *n == name);
+            let subscription = subscribed(owner, &name);
             // A hidden game call crosses too: the API's own functions make it
             // (`RegistryEntry::as_block_key`).
             let game_call = function.attrs.iter().any(|a| a.path().is_ident("access"));
-            if (hidden(&function.attrs) && !subscription && !game_call)
+            let native_call = native::hidden_call(owner, &name);
+            if (hidden(&function.attrs) && !subscription && !game_call && !native_call)
                 || computed_in_mod(owner, &name)
             {
                 continue;
@@ -523,7 +540,9 @@ pub(super) fn surface_with_index<'a>(
     // Keep LevelHost::tags with the local frame proxies even though wasm can now
     // use it. It has no import and must not shift the IDs of later imports.
     let (dropped, methods): (Vec<Method>, Vec<Method>) = methods.into_iter().partition(|m| {
-        excused.iter().any(|(o, n)| *o == m.owner && *n == m.name)
+        // A native module has it all but the frame accessors, which its guest answers itself.
+        ((!native::active() || frame_accessor(m))
+            && excused.iter().any(|(o, n)| *o == m.owner && *n == m.name))
             || (m.owner == "LevelHost" && m.name == "tags" && frame_accessor(m))
     });
     for (_, name) in &mut hooks {
@@ -538,6 +557,13 @@ pub(super) fn surface_with_index<'a>(
     types
         .index
         .module("mod_api", &["wire".into(), "wire_types".into()])?;
+    if native::active() {
+        for owner in exports().iter().chain([&ERASED]) {
+            if native::shared(&mut types, owner)? {
+                types.shared.insert((*owner).to_owned());
+            }
+        }
+    }
     for owner in exports() {
         let (path, _) = owner_parts(owner)?;
         // Missing only where `missing` let the first pass skip it.
@@ -707,6 +733,7 @@ fn method(
 /// their returned handle's methods cross through the backend imports).
 fn computed_in_mod(owner: &str, name: &str) -> bool {
     matches!((owner, name), ("LevelHost", "block_states"))
+        || native::computed(owner, name).is_some()
 }
 
 fn hidden(attrs: &[syn::Attribute]) -> bool {

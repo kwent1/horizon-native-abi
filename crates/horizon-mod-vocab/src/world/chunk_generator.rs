@@ -82,6 +82,21 @@ pub trait ChunkBiomes {
     /// Each returned string names a biome in the world (`minecraft:desert`, `mymod:crystal`); a
     /// biome the world does not have fails the chunk's biome step, naming it.
     fn fill_biomes_from_noise(&mut self, resolver: &mut dyn FnMut([i32; 3]) -> Cow<'static, str>);
+    // hidden: how a native module answers `fill_biomes_from_noise`: the resolver can't leave its
+    // image, so it is asked for the whole chunk first (`native_calls`).
+    /// Fills from `cells`, indices in `palette`, in vanilla's order from `min_y` up.
+    #[doc(hidden)]
+    fn __native_fill(&mut self, palette: Vec<String>, cells: Vec<u16>) {
+        let (pos, min) = (self.pos(), self.min_y() >> 2);
+        self.fill_biomes_from_noise(&mut |[x, y, z]| {
+            let at = crate::native_calls::biome_cell(pos, min, [x, y, z]);
+            let name = at
+                .and_then(|at| cells.get(at))
+                .and_then(|cell| palette.get(usize::from(*cell)));
+            // No biome has an empty name: the game refuses the chunk's terrain and says so.
+            Cow::Owned(name.cloned().unwrap_or_default())
+        });
+    }
 }
 
 /// The vanilla stages a level runs around a mod's terrain, in vanilla's chunk

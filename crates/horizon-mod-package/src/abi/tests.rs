@@ -124,6 +124,13 @@ fn a_package_keeps_the_manifest_and_gives_each_platform_its_library() {
 }
 
 #[test]
+fn the_clipboard_is_off_until_the_manifest_asks() {
+    let asks = |text: &str| parse_manifest(text).unwrap().abi.unwrap().clipboard;
+    assert!(!asks(MANIFEST_TEXT));
+    assert!(asks(&format!("{MANIFEST_TEXT}clipboard = true\n")));
+}
+
+#[test]
 fn the_licence_always_travels_and_the_source_only_when_asked() {
     let project = Project::new();
     let base = [

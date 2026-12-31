@@ -69,8 +69,7 @@ impl<'a> BakedModelView<'a> {
 }
 
 /// A bake-time edit of one quad, keeping its material, tint and lighting metadata on replacement.
-// no wire: edit returned to the native bake callback, not a Wasm operation.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, horizon_mod_api_macros::Wire)]
 #[non_exhaustive]
 pub enum BakedQuadChange {
     /// Keep this quad exactly as baked.
@@ -89,8 +88,7 @@ pub enum BakedQuadChange {
 }
 
 /// Why a requested bake-time edit could not be applied.
-// no wire: error from the native catalog editor, which has no Wasm entry point.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, horizon_mod_api_macros::Wire)]
 #[non_exhaustive]
 pub enum BakedModelEditError {
     /// The named model is not in this bake.

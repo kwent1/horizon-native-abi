@@ -15,58 +15,10 @@
 
 [[declaration]]
 class = "missing"
-why = "The worldgen registrations hand these to the game, and the game calls them on its worldgen workers."
+why = "`add_biome_mapper_type` is hidden and has no `#[access]`: a separate library runs the default body, which panics."
 ids = [
     "trait:BiomeMapper",
     "trait:BiomeMapperType",
-    "trait:BiomeSource",
-    "trait:ChunkGenerator",
-    "trait:DensityFunction",
-    "trait:DensityFunctionType",
-    "trait:FeatureType",
-    "trait:PlacementModifierType",
-    "trait:PresetSpawnCenter",
-    "trait:StructureCandidateSelector",
-    "trait:StructurePlacementType",
-]
-
-[[declaration]]
-class = "missing"
-why = "The game lends these to a worldgen callback of the mod, which calls back into the game through them."
-ids = [
-    "trait:ChunkAccess",
-    "trait:ChunkBiomes",
-    "trait:FeatureContext",
-    "trait:PlacementModifierContext",
-    "trait:StructurePlacementBiomes",
-    "trait:feature::RandomSource",
-]
-
-[[declaration]]
-class = "missing"
-why = "Entity parts: the game calls the part, its goals and its behaviors in the mob's own tick."
-ids = [
-    "trait:EntityPart",
-    "trait:EntityPartState",
-    "trait:Goal",
-    "trait:Behavior",
-]
-
-[[declaration]]
-class = "missing"
-why = "Callbacks taken by an excluded registration or hook, and what the game lends them."
-ids = [
-    "trait:FaceSpritePicker",
-    "trait:FaceSpritePickers",
-    "trait:HolderSetKind",
-    "trait:HolderSetLookup",
-    "trait:InventorySlot",
-]
-
-[[declaration]]
-class = "missing"
-why = "`add_biome_mapper_type` is hidden and has no `#[access]`: a separate library runs the default body, which panics."
-ids = [
     "skipped:DimensionsRegistrar::add_biome_mapper_type",
 ]
 
@@ -92,13 +44,6 @@ ids = [
     "handle:LivingView::no_ai",
     "handle:LivingView::potion_affected",
     "handle:LivingView::with_hand_item",
-]
-
-[[declaration]]
-class = "missing"
-why = "The entity part's own tick; the catalog has no `EntityPart`."
-ids = [
-    "hook:general_entity_tick",
 ]
 
 [[declaration]]
@@ -139,6 +84,13 @@ ids = [
 
 [[declaration]]
 class = "local"
+why = "The resolver stays in the mod's library, which asks it for the whole chunk and sends the answers through the hidden `__native_fill`."
+ids = [
+    "method:ChunkBiomes::fill_biomes_from_noise",
+]
+
+[[declaration]]
+class = "local"
 why = "Forwards to the registrar's `add_` method of the same name, which has its own entry."
 ids = [
     "handle:Registrar::register_biome_mapper_type",
@@ -153,9 +105,19 @@ ids = [
     "trait:BlockEntityPartState",
     "trait:CraftingRecipeKind",
     "trait:CraftingRecipeKindV2",
+    "trait:EntityPartState",
     "trait:Extension",
+    "trait:HolderSetKind",
     "trait:PartImplementation",
     "trait:RecipeSerializer",
+]
+
+[[declaration]]
+class = "local"
+why = "The mod's library keeps the object, and the game calls it through the answer cells written by hand in `mod_vocab::native_calls::brain`, which the generated catalog does not list."
+ids = [
+    "trait:Behavior",
+    "trait:Goal",
 ]
 
 [[declaration]]

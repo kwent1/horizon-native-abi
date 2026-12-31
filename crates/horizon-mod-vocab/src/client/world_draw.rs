@@ -360,6 +360,9 @@ pub struct DebugRendererControl {
 }
 
 impl DebugRendererControl {
+    pub(crate) fn built_in(&self) -> bool {
+        self.built_in
+    }
     // hidden: only the game can start a view's draw decision.
     #[doc(hidden)]
     pub fn new(built_in: bool) -> Self {
@@ -385,9 +388,8 @@ impl DebugRendererControl {
 /// The geometry of a client entity as sampled by the hitbox renderer for this view.
 /// World coordinates use blocks, before subtracting the camera. Use `entity` for live
 /// reads such as blocking, equipment and vehicle; those reads are not interpolated.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, horizon_mod_api_macros::Wire)]
 #[non_exhaustive]
-// no wire: the native renderer lends a view-local slice of these records.
 pub struct DebugEntityHitbox {
     /// The client entity handle, if it is tracked. A transient client effect can lack one.
     pub entity: Option<crate::EntityRef>,

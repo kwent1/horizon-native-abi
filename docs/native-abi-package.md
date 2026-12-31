@@ -48,6 +48,9 @@ bridge = 1
 `bridge` is the revision of the native bridge, which is 1 today. A mod with `[abi]` uses the mod API only, so it has no
 `[native]`, `[wasm]`, `[[internals]]`, `[[jar]]` or `builtin`.
 
+A mod that reads or writes the player's clipboard adds `clipboard = true` under `[abi]`. Without it a read answers
+`None` and a write `false`. With it the game's own rule stays: only while a key, mouse or typed-text event is handled.
+
 Each library is compiled with the identity of these exact bytes, comments and line endings included. Finish the
 manifest first. Changing it afterwards means compiling every library again.
 

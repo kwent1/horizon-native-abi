@@ -1348,8 +1348,7 @@ pub enum PanelEvent {
 pub use super::recipe_view::{RecipeLayout, RecipeResult, RecipeView, RecipeWell, WellIcon};
 
 /// A native mod's `controller_move` answer for one local player tick.
-// no wire: native-only controller input hook.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, horizon_mod_api_macros::Wire)]
 #[non_exhaustive]
 pub struct ControllerMoveOverride {
     /// `[left, forward]`, in gameplay coordinates. Non-finite answers are discarded; the
@@ -1372,8 +1371,7 @@ impl ControllerMoveOverride {
 }
 
 /// Right-stick axes and game options before the native `controller_look` hook.
-// no wire: native-only controller input hook.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, horizon_mod_api_macros::Wire)]
 #[non_exhaustive]
 pub struct ControllerLookInput {
     /// `[right, up]` in `[-1, 1]`, before the dead zone or inversion.

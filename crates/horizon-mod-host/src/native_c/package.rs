@@ -34,7 +34,13 @@ pub(super) fn install(
     let folder = fs::canonicalize(package.extract(bridge::TARGET, &game_dir.join(CACHE))?)?;
     let file = library_name(bridge::TARGET).ok_or("unsupported platform")?;
     let library = load_library(&folder.join(file), &digest)?;
-    let listener = attach(library, package.manifest_text(), &package.manifest)?;
+    let clipboard = package.manifest.abi.is_some_and(|abi| abi.clipboard);
+    let listener = attach(
+        library,
+        package.manifest_text(),
+        &package.manifest,
+        clipboard,
+    )?;
 
     let manifest = package.manifest.clone();
     let built = BuiltMod {

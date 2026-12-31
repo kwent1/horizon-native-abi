@@ -36,8 +36,6 @@ pub trait FeatureType: Send + Sync + 'static {
 }
 
 /// Why a mod feature's placement failed: wraps whatever error the mod's own code produced.
-// no wire: feature types are native-only (a wasm mod's registration is refused), so the error never
-// crosses the wasm boundary
 // exhaustive: its one field is private, so it is only ever built through [`FeatureError::new`]
 pub struct FeatureError(Box<dyn std::error::Error + Send + Sync + 'static>);
 

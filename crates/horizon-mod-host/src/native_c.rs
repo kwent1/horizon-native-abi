@@ -306,14 +306,25 @@ impl Hooks for Listener {
     }
 }
 
-fn inventory(text: &str) -> Result<Manifest> {
-    let mut fields: toml::Table = toml::from_str(text)?;
-    if !fields
+/// The capability a mod asks for to read and write the clipboard.
+const CLIPBOARD: &str = "clipboard";
+
+/// Whether the manifest `text`, which [`manifest`] accepted, asks for the clipboard.
+fn asks_clipboard(text: &str) -> Result<bool> {
+    Ok(toml::from_str::<toml::Table>(text)?
         .get("capabilities")
         .and_then(toml::Value::as_array)
-        .is_some_and(Vec::is_empty)
-    {
-        return Err("native-c v1 supports no extra capabilities".into());
+        .is_some_and(|asked| asked.iter().any(|one| one.as_str() == Some(CLIPBOARD))))
+}
+
+fn inventory(text: &str) -> Result<Manifest> {
+    let mut fields: toml::Table = toml::from_str(text)?;
+    let asked = fields.get("capabilities").and_then(toml::Value::as_array);
+    // The generated bridge carries the clipboard; the hand-written C table has no such call.
+    if !asked.is_some_and(|asked| {
+        asked.is_empty() || matches!(asked.as_slice(), [one] if one.as_str() == Some(CLIPBOARD))
+    }) {
+        return Err("a native mod's capabilities are [] or [\"clipboard\"]".into());
     }
     // API 0.2 requires this marker on every inventory entry. No content
     // directory, registry service or registration hook is exposed to this DLL.
@@ -409,7 +420,7 @@ fn generated(folder: &Path, text: &str, manifest: &Manifest) -> Result<Box<dyn H
         return Err("generated native version or target mismatch".into());
     }
     let library = verified_library(folder, &record.sha256)?;
-    attach(library, text, manifest)
+    attach(library, text, manifest, asks_clipboard(text)?)
 }
 
 /// The generated bridge's listener for a loaded library, made with exactly this manifest `text`.
@@ -418,6 +429,7 @@ fn attach(
     library: &'static libloading::Library,
     text: &str,
     manifest: &Manifest,
+    clipboard: bool,
 ) -> Result<Box<dyn Hooks>> {
     use horizon_mod_native_bridge as bridge;
 
@@ -431,6 +443,9 @@ fn attach(
     );
     // SAFETY: explicit trusted native directory, verified and pinned DLL.
     let module = unsafe { bridge::Module::attach(library, text.as_bytes(), package) }?;
+    if clipboard {
+        module.allow_clipboard();
+    }
     Ok(Box::new(module))
 }
 
@@ -496,6 +511,9 @@ pub(super) fn install(
             started.elapsed().as_micros()
         );
         return Ok(Some(started));
+    }
+    if asks_clipboard(&text)? {
+        return Err("native-c v1 has no clipboard: use a generated native package".into());
     }
     let (hook, call, callback) = open(&folder, abi::manifest_id(text.as_bytes()))?;
     let loaded = started.elapsed();
