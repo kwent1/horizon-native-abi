@@ -61,7 +61,7 @@ fn native_pack_adds_the_libraries_of_other_platforms() {
         own.clone(),
     )];
     let arm = package(here, "arm.hmod", &own, ARM, 1);
-    let mut added = others(&mods, &[arm.clone()])
+    let mut added = others(&mods, std::slice::from_ref(&arm))
         .unwrap()
         .remove("one")
         .unwrap();
