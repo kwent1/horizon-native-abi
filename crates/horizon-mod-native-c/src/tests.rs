@@ -217,3 +217,94 @@ fn entity_contract_rejects_wrong_hook_signature_and_missing_table_suffix() {
         );
     }
 }
+
+#[test]
+fn id_suffix_checks_signature_and_falls_back_only_when_absent() {
+    unsafe extern "C" fn rows(_: u64, _: *const Bounds, out: *mut EntityRow, _: u32) -> i32 {
+        // SAFETY: dispatch supplies the writable guest array.
+        unsafe {
+            out.write(EntityRow {
+                epoch: 7,
+                id: 11,
+                reserved: 0,
+            })
+        };
+        1
+    }
+    unsafe extern "C" fn ids(handle: u64, _: *const Bounds, out: *mut u32, capacity: u32) -> i32 {
+        if handle != 1 {
+            return handle as i32;
+        }
+        if capacity != 64 {
+            return TOO_MANY;
+        }
+        // SAFETY: the test SDK provides room for the two IDs.
+        unsafe {
+            out.write(12);
+            out.add(1).write(u32::MAX);
+        }
+        2
+    }
+    struct ReadIds(&'static [u32]);
+    impl Hooks for ReadIds {
+        fn render_frame(&self, host: &dyn ClientHost, _: &mut RenderFrameEvent) -> Flow {
+            let batch = host.overworld_entity_ids([0.; 3], [1.; 3]).unwrap();
+            assert_eq!(batch.ids(), self.0);
+            Flow::Continue
+        }
+    }
+    let mut host = IdHost {
+        rows: EntityHost {
+            base: Host {
+                header: Header::for_type::<IdHost>(),
+                call: ENTITY_CALL,
+                read: None,
+            },
+            query: Some(rows),
+        },
+        call: ENTITY_IDS_CALL,
+        query_ids: Some(ids),
+    };
+    let invoke = |host: &IdHost, bytes, expected| {
+        // SAFETY: the test provides both prefixes in a live table.
+        unsafe {
+            dispatch(
+                std::ptr::from_ref(host).cast(),
+                bytes,
+                1,
+                &ReadIds(expected),
+                FRAME_HOOK,
+            )
+        }
+    };
+    let full = size_of::<IdHost>() as u32;
+    let prefix = size_of::<EntityHost>() as u32;
+    assert_eq!(invoke(&host, full, &[12, u32::MAX]), 0);
+    assert_eq!(invoke(&host, prefix, &[]), BAD_ABI);
+    host.call.signature ^= 1;
+    assert_eq!(invoke(&host, full, &[]), BAD_ABI);
+    host.call = ENTITY_IDS_CALL;
+    host.query_ids = None;
+    assert_eq!(invoke(&host, full, &[]), BAD_ABI);
+    host.call = CALL;
+    assert_eq!(invoke(&host, full, &[11]), 0);
+    host.rows.base.header.size = prefix;
+    assert_eq!(invoke(&host, prefix, &[11]), 0);
+    for n in [0, 64, 65, TOO_MANY] {
+        let client = Client {
+            read: None,
+            entities: Some(rows),
+            ids: Some(ids),
+            handle: n as u64,
+        };
+        let result = client.overworld_entity_ids([0.; 3], [1.; 3]);
+        assert_eq!(
+            result.as_ref().map(|b| b.ids().len()),
+            match n {
+                0 => Some(0),
+                64 => Some(64),
+                _ => None,
+            }
+        );
+    }
+}

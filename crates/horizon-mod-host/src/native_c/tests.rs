@@ -89,3 +89,45 @@ fn entity_writer_checks_scope_and_capacity_before_reading_the_world() {
     assert_eq!(request(stale, 64), abi::INVALID_HANDLE);
     assert!(rows.iter().all(|r| r.id == 0));
 }
+
+#[test]
+fn packed_output_honours_capacity_and_preserves_canaries() {
+    let ids: [u32; 64] = std::array::from_fn(|i| 101 + i as u32);
+    let mut bytes = [0x5au8; 258];
+    let mut rows = [abi::EntityRow::default(); 64];
+    let ptr = bytes[1..].as_mut_ptr().cast::<u32>();
+    // SAFETY: there are 256 writable bytes after the first guard, with no
+    // alignment requirement on the byte copy. Rows are a disjoint array.
+    unsafe {
+        assert_eq!(
+            write_batch(Output::Ids(ptr), 31, 9, 32, &ids),
+            abi::TOO_MANY
+        );
+        assert_eq!(
+            write_batch(Output::Ids(ptr), 64, 9, 65, &ids),
+            abi::TOO_MANY
+        );
+        assert_eq!(write_batch(Output::Ids(ptr), 0, 9, 0, &ids), 0);
+        assert_eq!(bytes, [0x5a; 258]);
+        assert_eq!(write_batch(Output::Ids(ptr), 64, 9, 32, &ids), 32);
+        assert_eq!(
+            write_batch(Output::Rows(rows.as_mut_ptr()), 64, 9, 32, &ids),
+            32
+        );
+    }
+    assert_eq!(bytes[0], 0x5a);
+    assert!(bytes[129..].iter().all(|&b| b == 0x5a));
+    for (i, b) in bytes[1..129].chunks_exact(4).enumerate() {
+        let id = u32::from_ne_bytes(b.try_into().unwrap());
+        assert_eq!(id, 101 + i as u32);
+        assert_eq!(
+            rows[i],
+            abi::EntityRow {
+                epoch: 9,
+                id,
+                reserved: 0
+            }
+        );
+    }
+    assert_eq!(rows[32], abi::EntityRow::default());
+}

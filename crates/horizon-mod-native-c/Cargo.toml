@@ -31,5 +31,9 @@ crate-type = ["cdylib"]
 name = "entity_probe"
 crate-type = ["cdylib"]
 
+[[example]]
+name = "entity_pair"
+crate-type = ["cdylib"]
+
 [lints]
 workspace = true

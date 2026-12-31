@@ -192,3 +192,93 @@ outer hook. Legacy cases never enter the bounded method, so their inner counters
 whole-hook counts across modes and inspect `frames_with_hook_allocs` for rare requests. The no-mod control
 uses the same instrumented client without any test listener. No client-wide allocation claim follows
 from a zero in a nested scope.
+
+## Release profile and compact C results
+
+For proximity queries that retain only IDs, `overworld_entity_ids` can use a packed ID result. The
+required row table stays 56 bytes. A host with the optional 80-byte table also advertises an ID
+call fingerprint and a checked function pointer. A matching ID with a bad signature or null pointer
+is refused. Older row hosts and unrelated extensions use the original query. Older guests ignore
+the suffix. Use `overworld_entities_in` for epoch-tagged rows across world transitions. The ID-only
+reply has no epoch. Its count and ownership rules are the same, with at most 64 IDs in guest storage.
+The compact write copies the initialized prefix only.
+
+Use a fresh work directory with the same resources, isolated game homes and herd from the preceding
+study. This series uses the workspace `release` profile, including ThinLTO and its package overrides.
+Start in a fresh PowerShell session with no `CARGO_PROFILE_RELEASE_*` overrides. Run the game and
+author build steps at both source revisions. The pre-extension revision is `d78afe7a92d680af5d61c1d19025bd83f202b476`.
+Build its `entity_probe` and stage it as `../full-rows`. Its optional compatibility client goes in
+`../full-prep`. Use the current benchmark scripts for both Rust comparison builds. The updated
+revision uses `../full-ids` and `../full-game`. The evidence bundle retains the build commits.
+Keep `../entity-package` from the earlier experiment for the original-binary check.
+
+```powershell
+$work = (Resolve-Path ..).Path
+$env:RUSTFLAGS = '-Zthreads=2'
+$env:RUSTC_BOOTSTRAP = '1'
+$env:CARGO_TARGET_DIR = "$work\full-author"
+cargo build --release -j 1 --locked --offline -p horizon-mod-native-c --example entity_probe --example stage
+if ($LASTEXITCODE) { throw 'author build failed' }
+$examples = "$work\full-author\release\examples"
+& "$examples\stage.exe" "$examples\entity_probe.dll" "$work\full-ids" --entities
+if ($LASTEXITCODE) { throw 'staging failed' }
+$env:CARGO_TARGET_DIR = "$work\full-target"
+$out = "$work\full-game"
+New-Item -ItemType Directory "$out\logs","$out\frame-exe" | Out-Null
+git rev-parse HEAD > "$out\frame-exe\revision.txt"
+cargo build --release -j 2 --locked --offline -p horizon-game --no-default-features --features native-frame-bench --bin horizon-client --timings -v --message-format=json-render-diagnostics > "$out\logs\frame-events.jsonl" 2> "$out\logs\frame-game.log"
+if ($LASTEXITCODE) { throw 'client build failed' }
+Copy-Item "$env:CARGO_TARGET_DIR\release\horizon-client.exe" "$out\frame-exe"
+python -S -B tools/native_frame_bench/build_rust.py $out --release
+if ($LASTEXITCODE) { throw 'Rust fixture failed' }
+rustc --edition=2024 -C opt-level=3 -C lto=thin -C codegen-units=1 tools/native_frame_bench/transfer.rs -o ..\full-transfer.exe
+if ($LASTEXITCODE) { throw 'transfer build failed' }
+..\full-transfer.exe > ..\full-transfer.csv
+python -S -B tools/native_frame_bench/test_release.py
+python -S -B -u tools/native_frame_bench/release.py .. --pilot
+if ($LASTEXITCODE) { throw 'pilot failed' }
+python -S -B tools/native_frame_bench/analyze_release.py ..\full-pilot --pilot
+if ($LASTEXITCODE) { throw 'diagnostics failed' }
+python -S -B -u tools/native_frame_bench/release.py ..
+if ($LASTEXITCODE) { throw 'release series failed' }
+python -S -B tools/native_frame_bench/analyze_release.py ..\full-series
+```
+
+The full-release Rust fixture requests `-Zdylib-lto` with ThinLTO and a statically linked standard
+library. Keep the same instrumented client in all timed launches. The fixture must pass Horizon's
+normal identity checks. `transfer.rs` isolates reply handling over 32 IDs, without traversing the
+world or loading DLLs. Diagnostic launches turn on `HORIZON_C_PROFILE` only for C and report
+2,048 successful 32-ID callbacks in nanoseconds. The four recorded intervals cover listener entry
+through level lookup, the live client query, output transfer, and the return through the guest and
+listener. The first and last intervals include guest work, validation and timers. Clock granularity
+can dominate sub-microsecond values. The profile window can include startup and warmup frames.
+
+The primary series disables those timers and rotates Rust, original C rows, compact C and WASM
+through all four positions in four balanced blocks. `HORIZON_ENTITY_ROWS` forces the old table in the
+benchmark build. The original C control also uses its own pre-change release DLL. Baseline launches
+bracket each half. All sessions replay the same single-box query scenario. Use `--series` with
+a fresh name to repeat a study and pass that path to the analyzer.
+
+
+### Paired C query diagnostic
+
+Run after the primary benchmark. This optional DLL performs a reference read to resolve the level,
+then two timed reads on the same frame in alternating order. It requires exact ordered agreement
+between both sets of IDs and the reference. Each read copies the result into an owned 32-ID array.
+It records the first 4,096 valid pairs per process. The clock excludes the duplicate check and logging.
+This comparison deliberately uses warm level lookup and three actual queries per frame. Keep it out
+of the FPS series. A positive saved time means that the ID result took less time than the row result.
+
+```powershell
+$env:CARGO_TARGET_DIR = "$work\full-author"
+cargo build --release --locked --offline -j 1 -p horizon-mod-native-c --example entity_pair --example stage
+if ($LASTEXITCODE) { throw 'diagnostic build failed' }
+& "$examples\stage.exe" "$examples\entity_pair.dll" "$work\full-pair" --entities
+if ($LASTEXITCODE) { throw 'diagnostic staging failed' }
+python -S -B -u tools/native_frame_bench/pairs.py .. --run
+```
+
+`release.py` checks the explicit camera command, world hash, graphics, power and post-warmup endpoint.
+The position sampled at login is logged for context. It can change during the first tick before the
+controller resets the camera. A timed launch must still finish warmup and all three measured flights at
+the fixed endpoint.

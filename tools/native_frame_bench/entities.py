@@ -47,7 +47,7 @@ def populate(base, exe):
     play(base, exe, folder, {}, commands)
 
 
-def verify(data, width, ids, *, reuse=False):
+def verify(data, width, ids, *, reuse=False, repeats=1):
     b = data["native_frame"]
     frames = data["frames"]
     if not (b["counting"] and b["client_alloc"][0] > 0 and b["client_alloc"][1] > 0):
@@ -65,6 +65,7 @@ def verify(data, width, ids, *, reuse=False):
     if len(ids) != 32 or len(set(ids)) != 32 or min(ids) <= 0:
         raise ValueError("invalid server roster")
     expected = [8 // width, 32, sum(ids), sum(i * i for i in ids)] if width else [0] * 4
+    expected = [n * repeats for n in expected]
     for hook, row in zip(b["hooks"], b["queries"]):
         if hook[1:] != [0, 0, 0] or row[:4] != expected:
             raise ValueError(f"unexpected hook {hook}, query {row}, expected {expected}")
@@ -83,7 +84,22 @@ def verify(data, width, ids, *, reuse=False):
                 raise ValueError("inconsistent allocation counters")
 
 
-def session(base, target, root, number, route, width, pilot, *, reuse=False, monitor=False):
+def session(
+    base,
+    target,
+    root,
+    number,
+    route,
+    width,
+    pilot,
+    *,
+    reuse=False,
+    monitor=False,
+    package="entity-package",
+    rows_only=False,
+    profile=False,
+    repeats=1,
+):
     folder = root / f"{number:02}-{route}-{width}"
     original = target / "frame-exe/horizon-client.exe"
     exe = original
@@ -99,7 +115,11 @@ def session(base, target, root, number, route, width, pilot, *, reuse=False, mon
         if sha(exe) != sha(original):
             raise ValueError("unequal clients")
     elif route == "c":
-        env["HORIZON_EXPERIMENTAL_NATIVE_C"] = str(base / "entity-package")
+        env["HORIZON_EXPERIMENTAL_NATIVE_C"] = str(base / package)
+        if rows_only:
+            env["HORIZON_ENTITY_ROWS"] = "1"
+        if profile:
+            env["HORIZON_C_PROFILE"] = "1"
     elif route == "wasm":
         env["HORIZON_FRAME_WASM"] = "1"
     inputs = scene(base, folder / "game", source=base / "herd/game")
@@ -107,11 +127,15 @@ def session(base, target, root, number, route, width, pilot, *, reuse=False, mon
     local = folder / "game/.horizon-cache"
     if cache.exists():
         cache.rename(local)
-    c = base / "entity-package/mod.dll"
+    c = base / package / "mod.dll"
     rust = target / "frame-rust/fixture.dll"
     meta = dict(
         number=number,
         reuse=reuse,
+        package=package,
+        rows_only=rows_only,
+        profile=profile,
+        repeats=repeats,
         route=route,
         width=width,
         inputs=inputs,
@@ -185,7 +209,7 @@ def session(base, target, root, number, route, width, pilot, *, reuse=False, mon
             )
             (folder / "progress.json").write_text(json.dumps(meta))
             if lap >= 2:
-                verify(data, width, ids, reuse=reuse)
+                verify(data, width, ids, reuse=reuse, repeats=repeats)
                 if (
                     s["terrain_loading"]
                     or not render["drawn_sections"]

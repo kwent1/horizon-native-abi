@@ -25,8 +25,13 @@ def main():
     out.mkdir(exist_ok=True)
     dll = out / "fixture.dll"
     src = Path(__file__).resolve().with_name("dylib.rs")
-    args = ["--edition=2024", "--crate-type=dylib", "-C", "prefer-dynamic",
-            "-C", "opt-level=3", "-C", "lto=off", "-C", "codegen-units=1", "--extern", "mod_api=" + api]
+    lto = "thin" if "--release" in sys.argv[2:] else "off"
+    args = ["--edition=2024", "--crate-type=dylib",
+            "-C", "opt-level=3", "-C", f"lto={lto}", "-C", "codegen-units=1", "--extern", "mod_api=" + api]
+    if lto == "thin":
+        args.append("-Zdylib-lto")
+    else:
+        args.extend(["-C", "prefer-dynamic"])
     args.extend("-Ldependency=" + d for d in dirs)
     args.extend([str(src), "-o", str(dll)])
     response = root / "frame-rust.rsp"
@@ -35,8 +40,11 @@ def main():
     subprocess.run(["rustc", "@" + str(response)], env=dict(os.environ, FRAME_IDENTITY=identity), check=True)
     lib = Path(subprocess.check_output(["rustc", "--print", "target-libdir"], text=True).strip())
     image = dll.read_bytes()
-    std, = [p for p in lib.glob("std-*.dll") if p.name.encode() in image]
-    shutil.copyfile(std, out / std.name)
+    std = [p for p in lib.glob("std-*.dll") if p.name.encode() in image]
+    if lto == "off" and len(std) != 1:
+        raise RuntimeError("expected one pinned Rust standard library")
+    for runtime in std:
+        shutil.copyfile(runtime, out / runtime.name)
     record = dict(file=dll.name, mod="fixture", sha256=hashlib.sha256(image).hexdigest(), identity=identity)
     print(record)
     (out / "native-mods.json").write_text(json.dumps(dict(libraries=[record])), encoding="utf-8")
