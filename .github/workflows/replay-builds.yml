@@ -1,6 +1,7 @@
 name: replay builds
 # Builds what tools/native_frame_bench/two_builds.py replays on a Windows PC: two games whose mod API differs by one
-# unrelated method, and two mods that both games must refuse. It holds no secrets and publishes only run artifacts.
+# unrelated method, the mods they must run (a probe and kwent1/rustmotes), and two mods that both must refuse.
+# It holds no secrets and publishes only run artifacts.
 on:
   push:
     branches: [claude/two-game-replay]
@@ -28,13 +29,20 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: A, ref: 1064e2f12a3b351c291eec96bcde5a1c4f5caf8c }
-          - { name: B, ref: 3109ddebdf91e3f338244b480ed9b559b13578a5 }
+          - { name: A, change: '' }
+          - { name: B, change: addition }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ matrix.ref }}
           persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Add the unrelated method
+        if: matrix.change
+        run: |
+          python tools/native_frame_bench/replay_change.py . ${{ matrix.change }}
+          git -c user.name=replay -c user.email=replay@localhost commit -qam "Two-build replay: ${{ matrix.change }}"
       - run: rustup toolchain install "$RUST_VERSION" --profile minimal --no-self-update && rustup default "$RUST_VERSION" && rustc -vV
       - name: Build the game
         run: >-
@@ -52,13 +60,13 @@ jobs:
           if-no-files-found: error
           retention-days: 14
   guest:
-    name: refused mod (${{ matrix.kind }})
+    name: probe mod (${{ matrix.kind }})
     runs-on: windows-2025
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        kind: [signature, missing]
+        kind: [same, signature, missing]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -69,7 +77,9 @@ jobs:
       - run: rustup toolchain install "$RUST_VERSION" --profile minimal --no-self-update && rustup default "$RUST_VERSION" && rustc -vV
       - name: Build and stage the mod
         run: |
-          python tools/native_frame_bench/replay_change.py . ${{ matrix.kind }}
+          if [ "${{ matrix.kind }}" != same ]; then
+            python tools/native_frame_bench/replay_change.py . ${{ matrix.kind }}
+          fi
           cargo build --release --locked -p horizon-mod-native-bridge --features host,guest --example generated_probe
           python tools/native_bridge.py stage target/release/examples/generated_probe.dll \
             crates/horizon-mod-native-bridge/examples/shared/manifest.toml out
@@ -78,5 +88,51 @@ jobs:
         with:
           name: guest-${{ matrix.kind }}
           path: out
+          if-no-files-found: error
+          retention-days: 14
+  rustmotes:
+    name: Rustmotes .hmod
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: horizon
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: kwent1/rustmotes
+          ref: 76de8260a2f476e531d1848b0da39170096c25a2
+          path: rustmotes
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - run: rustup toolchain install "$RUST_VERSION" --profile minimal --no-self-update && rustup default "$RUST_VERSION" && rustc -vV
+      - name: Compile the mod once and pack it
+        run: |
+          python - <<'EOF'
+          from pathlib import Path
+          mod = Path("rustmotes")
+          cargo = (mod / "Cargo.toml").read_text(encoding="utf-8")
+          sdk = ".horizon/sdk/api/crates/horizon-mod-api"
+          assert cargo.count(sdk) == 1
+          api = (Path("horizon") / "crates/horizon-mod-api").resolve().as_posix()
+          (mod / "Cargo.toml").write_text(cargo.replace(sdk, api), encoding="utf-8", newline="\n")
+          manifest = (mod / "horizon-mod.toml").read_text(encoding="utf-8")
+          manifest = manifest[: manifest.index("[wasm]")] + "[abi]\nbridge = 1\n"
+          (mod / "abi.toml").write_text(manifest, encoding="utf-8", newline="\n")
+          EOF
+          python horizon/tools/native_bridge.py wrap rustmotes rustmotes/abi.toml entry
+          cargo build --release --manifest-path entry/Cargo.toml --target-dir entry-target
+          library="$(pwd -W)/entry-target/release/horizon_native_entry.dll"
+          cd rustmotes
+          cargo run --locked --manifest-path ../horizon/Cargo.toml -p cargo-horizon-mod -- pack-abi \
+            --manifest abi.toml "x86_64-pc-windows-msvc=$library"
+          sha256sum target/horizon-mod/rustmotes.hmod "$library"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rustmotes-hmod
+          path: rustmotes/target/horizon-mod/rustmotes.hmod
           if-no-files-found: error
           retention-days: 14

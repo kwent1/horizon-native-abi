@@ -16,7 +16,7 @@ UNKNOWN = "no such emote"
 
 
 def said(call):
-    return [e for e in call("events")["events"] if "chat" in json.dumps(e)]
+    return [e["text"] for e in call("events")["events"] if e["event"] == "chat"]
 
 
 def exercise(folder, result):
@@ -24,7 +24,7 @@ def exercise(folder, result):
         call(f"screenshot {(folder / name).as_posix()}")
 
     def commands(call, _status):
-        result["mods"] = [m for m in call("status").get("mods", []) if "rustmotes" in json.dumps(m)]
+        call("wait-for loaded")
         shot(call, "before.png")
         call(f"chat /emotes-client play {UNKNOWN}")
         time.sleep(EMOTE_SECONDS)
@@ -66,6 +66,7 @@ def session(base, series, name, game, package):
     result["hooks"] = sorted({hook for hook, _, _ in found})
     result["hmod_sha256_after"] = sha(package)
     require(result["hmod_sha256_after"] == result["hmod_sha256_before"], "the package changed")
+    require(any("Waving" in line for line in result["answer"]), "the mod did not list its emotes")
     require(result["wheel"] != result["closed"], "the wheel did not open and close")
     return result
 
@@ -87,7 +88,7 @@ def main():
     shared = a["host_indices"].keys() & b["host_indices"].keys()
     shifted = [name for name in shared if a["host_indices"][name] != b["host_indices"][name]]
     require(shifted, "the import order did not shift")
-    for key in ("wheel", "closed", "mod_lines", "hmod_sha256_before"):
+    for key in ("answer", "wheel", "closed", "mod_lines", "hmod_sha256_before"):
         require(a[key] == b[key], f"{key} differs: {a[key]!r}, {b[key]!r}")
     report = dict(runs=[a, b], shifted_imports=len(shifted))
     (series / "report.json").write_text(json.dumps(report, indent=2) + "\n")
