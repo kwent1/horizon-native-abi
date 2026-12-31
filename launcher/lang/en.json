@@ -2000,6 +2000,7 @@
   "{mod}'s package doesn't say what it uses, so it works on {made_for} only.": "{mod}'s package doesn't say what it uses, so it works on {made_for} only.",
   "{mod}'s package was made by an older tool and doesn't say what it uses, so it works on {made_for} only. Its author can rebuild it with the current mod tools.": "{mod}'s package was made by an older tool and doesn't say what it uses, so it works on {made_for} only. Its author can rebuild it with the current mod tools.",
   "{mod}: Cargo.toml has no horizon-mod-api dependency.": "{mod}: Cargo.toml has no horizon-mod-api dependency.",
+  "{mod}: Cargo.toml has no [package.metadata.horizon] sdk, the Horizon build whose SDK the mod uses.": "{mod}: Cargo.toml has no [package.metadata.horizon] sdk, the Horizon build whose SDK the mod uses.",
   "{mod}: Cargo.toml has no package name.": "{mod}: Cargo.toml has no package name.",
   "{mod}: its crate root forbids unsafe code, which the launcher's generated library entry needs; use #![deny(unsafe_code)] instead": "{mod}: its crate root forbids unsafe code, which the launcher's generated library entry needs; use #![deny(unsafe_code)] instead",
   "{mod}: layout mismatch in library {library} for type {type}": "{mod}: layout mismatch in library {library} for type {type}",
