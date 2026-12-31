@@ -173,7 +173,7 @@ HORIZON_EXPERIMENTAL_NATIVE_C=/mods/first.hmod:/mods/second.hmod target/release/
 - **A mod that fails later**, by a panic or a wrong answer, is stopped until the game restarts, and the Mods page says so.
   The event it failed in goes on as if it hadn't heard it. What it did before stays, such as a changed setting, and what
   it registered answers with the default. The other mods go on.
-- **Switching a mod off and on** on the Mods page works as for any native mod. Its library stays loaded: replacing a
+- **Switching a mod off and on** works as for any mod: in the launcher, or with a line in `horizon-mods.txt`. The library of a mod that was running stays loaded: replacing a
   library takes a restart.
 - **Mods don't call each other.** Each library has its own copy of the SDK and its own memory. They meet in the game's
   events, registries and capabilities.

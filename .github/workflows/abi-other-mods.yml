@@ -57,6 +57,13 @@ jobs:
           printf '[profile.dev.package.horizon-mod-api-gen]\nopt-level = 0\n' >> "${CARGO_HOME:-$HOME/.cargo}/config.toml"
       - name: Every kind of mod in one dispatch list
         run: python tools/native_abi_package.py --wasm
+      # The game with mods compiled on the player's computer is a GNU build, and the ready-made mods are MSVC ones:
+      # calls and callbacks both ways, and a panic on one side, have to work between them.
+      - name: The same in a game of the other Windows toolchain
+        if: runner.os == 'Windows'
+        run: |
+          rustup target add x86_64-pc-windows-gnu
+          python tools/native_abi_package.py --wasm --game-target x86_64-pc-windows-gnu
       - name: The WebAssembly runtime's own tests
         run: cargo test --locked -p horizon-mod-wasm -p horizon-mod-package -p cargo-horizon-mod
       - name: A WebAssembly mod and one linked with the game call each other
@@ -76,7 +83,7 @@ jobs:
         with:
           python-version: '3.12'
       - run: rustup toolchain install stable --profile minimal --no-self-update && rustup default stable
-      - run: python tools/check_mod_api_unchanged.py --base "$BEFORE_ABI" --allow-added
+      - run: python tools/ci/mod_api_before_abi.py "$BEFORE_ABI"
   exact-build:
     name: compiled for one game build (${{ matrix.target }})
     runs-on: ${{ matrix.os }}

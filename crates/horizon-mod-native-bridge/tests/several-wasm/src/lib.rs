@@ -1,7 +1,7 @@
 //! A WebAssembly mod that runs in one game with compiled ones: it shares their source
-//! (`examples/shared/several.rs`). `crates/horizon-mod-host/src/native_c/package/mixed_tests.rs`
+//! (`examples/shared/several.rs`), which `tools/native_abi_package.py` copies here because a mod is
+//! compiled from its own folder. `crates/horizon-mod-host/src/native_c/package/mixed_tests.rs`
 //! runs it.
-#[path = "../../../examples/shared/several.rs"]
 mod several;
 use mod_api::*;
 

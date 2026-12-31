@@ -5,3 +5,7 @@ description = "The wasm half of the native/wasm #[mod_api::extension] pair."
 api = "0.2"
 side = "both"
 capabilities = ["registries"]
+
+[wasm]
+sha512 = "bca5fcbd1acdfbce74478aa4709574ab725e4b39b0ce75ea612caeca878a6e715944e5e62a3b49690c7f2ec8e92d618c38559ec628d0b5f5d56a527ba1349c3f"
+toolchain = "1.99.1 58cf8f9c35b355199727627d07ae34a4e2846d67"

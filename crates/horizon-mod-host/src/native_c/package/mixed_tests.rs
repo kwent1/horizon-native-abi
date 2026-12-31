@@ -6,15 +6,20 @@ use super::{
     *,
 };
 use mod_api::__private as api;
+use mod_api::__private::game::*;
 use mod_api::*;
 
-/// A mod linked with the game, as a built-in one and one the launcher compiled are. Each has its
-/// own copy of what the compiled ones share.
+// Two copies, so that each of the two linked mods counts its own reloads.
+#[path = "../../../../horizon-mod-native-bridge/examples/shared/several.rs"]
+mod several_built_in;
+#[path = "../../../../horizon-mod-native-bridge/examples/shared/several.rs"]
+mod several_pinned;
+
+/// A mod linked with the game, as a built-in one and one the launcher compiled are.
 macro_rules! linked {
-    ($name:ident, $sign:literal) => {
+    ($name:ident, $shared:ident, $sign:literal) => {
         mod $name {
-            #[path = "../../../../../horizon-mod-native-bridge/examples/shared/several.rs"]
-            mod several;
+            use super::$shared as several;
             use mod_api::*;
 
             pub struct Mod;
@@ -51,8 +56,8 @@ macro_rules! linked {
         }
     };
 }
-linked!(built_in, "i");
-linked!(pinned, "p");
+linked!(built_in, several_built_in, "i");
+linked!(pinned, several_pinned, "p");
 
 #[test]
 #[ignore = "needs the compiled mods in HORIZON_ABI_SEVERAL, HORIZON_ABI_WASM and HORIZON_WASM_STD"]
@@ -118,6 +123,7 @@ fn every_kind() {
         )
     });
     loaded.initialize(&inventory).unwrap();
+    api::install_packages(&inventory, &[]);
     initialize(&inventory);
     mods.extend(loaded.publish());
     api::install(mods.into());

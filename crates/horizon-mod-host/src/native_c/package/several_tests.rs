@@ -67,7 +67,9 @@ pub(super) fn reload() -> Vec<&'static str> {
                 .map(prepare)
                 .collect::<std::result::Result<Vec<_>, _>>()
         };
-        threads.spawn(prepare).join().unwrap().unwrap()
+        // With the stack the game gives every worker that runs mods.
+        let worker = horizon_guest_stack::builder().spawn_scoped(threads, prepare);
+        worker.unwrap().join().unwrap().unwrap()
     });
     applies.iter().for_each(|apply| apply.apply());
     listeners.iter().filter_map(|l| l.owner).collect()

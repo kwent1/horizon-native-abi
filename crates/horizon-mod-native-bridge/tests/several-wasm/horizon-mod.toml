@@ -6,3 +6,7 @@ api = "0.2"
 side = "client"
 license = "LGPL-3.0-or-later"
 capabilities = ["registries"]
+
+[wasm]
+sha512 = "40a7fe1f7e72410920e37b8f4d2744b5ad1516797379a940dcfcd669282d7c2fea08598bdb3e09eb2008b3702c5f9ef883b95c47ffa206ef8230379183f38563"
+toolchain = "1.99.1 58cf8f9c35b355199727627d07ae34a4e2846d67"
