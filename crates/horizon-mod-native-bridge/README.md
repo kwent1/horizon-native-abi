@@ -1,6 +1,7 @@
 # Experimental generated native mod ABI
 
-This is an opt-in loader for trusted Windows x64 MSVC client DLLs. A mod keeps
+This is an opt-in bridge for trusted native code. The older unpacked test folder is a Windows x64 MSVC client DLL;
+ready-made packages also support other platforms and server or two-sided mods. A mod keeps
 its ordinary `mod_api` traits, `#[mod_api::horizon_mod]` and public `hooks()`
 factory. The author builds the native library. A compatible host can load it
 without Cargo on the player's machine. The loader is separate from the
@@ -82,7 +83,7 @@ and integrity checks stay in their original path.
   `capabilities = ["clipboard"]`, or `clipboard = true` under `[abi]` in a `.hmod`. Without it a read answers `None`, a write
   `false`, and the first attempt is logged. The game's own rule stays: the
   clipboard is there only while a key, mouse or typed-text event is handled.
-* Several client packages run in one game
+* Several packages run in one game (a dedicated server excludes client-only packages)
   ([how](../../docs/native-abi-package.md#several-mods)). Each module has its
   own tables of handlers and of the game's objects, and a call from one can
   reach another in the middle of it. Handler
@@ -102,7 +103,7 @@ and integrity checks stay in their original path.
   and applies on the game's thread. A mod that fails while it prepares is
   stopped, that reload changes nothing and the next one goes on without it.
   What a stopped mod had prepared is not applied.
-* Server operation, large mod packs and long runs of the full game need
+* Full-game server operation, large mod packs and long runs of the full game need
   more testing before treating this path as a replacement for the existing
   loader. A generated signature alone makes no runtime guarantee.
 
@@ -143,6 +144,59 @@ $control="$bin\exact.dll"
 & "$bin\compare.exe" $guest (Get-FileHash $guest).Hash $control (Get-FileHash $control).Hash > bridge.csv
 python tools/native_frame_bench/analyze_bridge.py bridge.csv
 ```
+
+### Untimed differential API shape fixtures
+
+The comparator's explicit `shape-fixtures` feature opts into the SDK's
+thread-local registration snapshots for independent fixture runs. Ordinary
+bridge library tests, sanitizer runs, guest builds and the benchmark leave
+that feature off and use the production registration lifetime.
+
+The additional `shape_probe` compiles the *same* Rust source as a native C-ABI
+library and as a trusted, exact-SDK Rust control. The control uses a
+`cdylib` container with a single explicitly named Rust-ABI factory: the
+MSVC import library would overflow its member limit if the unused SDK
+symbols were also exported by a Rust `dylib`. The factory still returns a
+Rust `Box<dyn Hooks>` from the comparison executable's exact SDK artifact.
+`compare --shape-fixtures` uses the actual hooks, registration, callbacks
+and host traits in a deterministic in-memory host. Independently specified
+expected values verify return values, errors (including denied clipboard
+access), call order, mutable writeback,
+cancellation and owned resource cleanup. Event-specific fixture state and
+nested/reentrant calls are observed; no game data, device or network is used.
+This is complementary to the original probe, rather than replacing its old
+binary replay or timing comparison.
+
+The [shared test fixtures](examples/shared/tests) use one source for both routes.
+The generator emits a coverage inventory from the current supported directional
+method catalog. Its labels distinguish argument/return and import/export
+lowering forms, including primitive widths, nested borrowed forms, held
+handlers, prepared hooks and framed references, special published-codec and
+writeback branches, and the fixed-buffer/borrowed-argument fast paths. Owned values that use the same
+`Wire` lowering are grouped by form, not counted as every individual API
+method. Host-only resources retain their reachable held-import inventory;
+reverse export stubs that have no API path passing such an implementation from
+mod to host do not count as public export shapes. A fixture records an explicit
+`(method, shape)` claim only after checking observable behavior. Unknown or
+stale claims and any currently unexercised shape cause the comparison to fail.
+Merely adding a method with a shape already exercised is not a new shape claim;
+a new lowering form requires a real assertion and a new explicit claim.
+
+On Linux, with an isolated Cargo target directory if desired:
+
+```sh
+cargo build --locked -p horizon-mod-native-bridge --features guest --example shape_probe
+cargo rustc --locked -p horizon-mod-native-bridge --features host,shape-fixtures --example compare --message-format=json-render-diagnostics > shape-cargo-events.jsonl
+out="${CARGO_TARGET_DIR:-target}/debug/examples"
+python tools/native_frame_bench/build_bridge_control.py shape-cargo-events.jsonl "$out/libpinned_shape_probe.so" --shape-fixtures
+python tools/native_frame_bench/replay_shape_fixtures.py --host "$out/compare" --abi "$out/libshape_probe.so" --rust "$out/libpinned_shape_probe.so"
+```
+
+Use `.dylib` instead of `.so` on macOS, and `shape_probe.dll`,
+`pinned_shape_probe.dll` and `compare.exe` on Windows. On Windows add
+`-- -Clink-arg=/STACK:16777216` to `cargo rustc`; the unoptimized generated
+frames require the same stack allowance as the original comparison. The
+`native ABI` workflow executes the untimed test in its bridge matrix.
 
 For a separate build of the same probe, pass just its DLL and SHA-256 to
 `compare.exe` to verify setup, tick, missing world, duplicate IDs and a valid

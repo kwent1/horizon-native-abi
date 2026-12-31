@@ -16,6 +16,9 @@ use host::{
 #[cfg(feature = "host")]
 pub use host::{Module, inventory};
 #[cfg(feature = "host")]
+#[doc(hidden)]
+pub mod conformance;
+#[cfg(feature = "host")]
 #[allow(dead_code, unused, unsafe_op_in_unsafe_fn, clippy::all)]
 mod boundary {
     include!(concat!(env!("OUT_DIR"), "/native.rs"));

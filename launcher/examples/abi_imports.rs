@@ -1,7 +1,7 @@
 //! Inspect the actual digest-checked DLL from an author-built test .hmod without loading it.
 //! The no-Rust launcher fixture records what its Windows GNU library needs.
 use horizon_platform::mod_package::abi::AbiPackage;
-use object::{LittleEndian, read::pe::PeFile64};
+use object::{read::pe::PeFile64, LittleEndian};
 use std::{collections::BTreeSet, path::PathBuf};
 
 fn main() -> Result<(), String> {

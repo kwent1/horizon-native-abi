@@ -8,6 +8,7 @@ from pathlib import Path
 import platform
 import shutil
 import subprocess
+import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -15,38 +16,134 @@ FAST = ["--config", "profile.dev.package.horizon-mod-api-gen.opt-level=0"]
 
 
 def cargo(*args: str, **options) -> subprocess.CompletedProcess:
+    options.setdefault("check", True)
     return subprocess.run([os.environ.get("CARGO", "cargo"), *FAST, *args],
-                          cwd=ROOT, check=True, **options)
+                          cwd=ROOT, **options)
 
 
-PROBES = ["package_probe", "several_a", "several_b", "several_c"]
+def events(*args: str) -> list[dict]:
+    """Cargo's exact artifact names and build-script identity, including on Windows."""
+    built = cargo(*args, "--message-format=json-render-diagnostics",
+                  stdout=subprocess.PIPE, encoding="utf-8", check=False)
+    rows = [json.loads(line) for line in built.stdout.splitlines()]
+    for row in rows:
+        if row["reason"] == "compiler-message" and row["message"].get("rendered"):
+            print(row["message"]["rendered"], end="", file=sys.stderr)
+    built.check_returncode()
+    return rows
 
 
-def probes(profile: list[str]) -> list[Path]:
-    built = cargo("build", "--locked", "-p", "horizon-mod-native-bridge", "--features", "guest",
-                  *(arg for name in PROBES for arg in ("--example", name)), "--message-format=json-render-diagnostics",
-                  *profile, stdout=subprocess.PIPE, text=True)
+SEVERAL = ["several_a", "several_b", "several_c"]
+SIDED = ["sided_server", "sided_both"]
+PROBES = ["package_probe", *SEVERAL, *SIDED]
+SIDED_TEST = "native_c::package::sided_tests::server_and_both_packages_behave_as_expected"
+HOST_TEST = ("test", "--locked", "-p", "horizon-mod-host", "--no-default-features", "--lib")
+DEFAULT_HOST = (*HOST_TEST, "--features", "generated-native")
+PINNED_HOST = (*HOST_TEST, "--features", "generated-native,system-allocator")
+
+
+def probes(profile: list[str]) -> dict[str, Path]:
+    rows = events("build", "--locked", "-p", "horizon-mod-native-bridge", "--features", "guest",
+                  *(arg for name in PROBES for arg in ("--example", name)), *profile)
     libraries = {}
-    for line in built.stdout.splitlines():
-        message = json.loads(line)
+    for message in rows:
         if message["reason"] == "compiler-artifact" and message["target"]["name"] in PROBES:
             libraries[message["target"]["name"]] = Path(next(
                 name for name in message["filenames"] if name.endswith((".dll", ".so", ".dylib"))))
     if missing := set(PROBES) - libraries.keys():
         raise SystemExit(f"cargo named no library for {', '.join(sorted(missing))}")
-    return [libraries[name] for name in PROBES]
+    return libraries
+
+
+def pinned_sdk(rows: list[dict]) -> tuple[list[dict], str, Path]:
+    """Only the matching host graph may provide an exact-Rust test control."""
+    artifacts = [row for row in rows if row["reason"] == "compiler-artifact"]
+    host, = [row for row in artifacts if row["target"]["name"] == "horizon_mod_host"
+             and row["profile"]["test"] and row.get("executable")]
+    clients = [row for row in artifacts if row["target"]["name"] == "horizon_client"]
+    if ("system-allocator" not in host["features"] or not clients
+            or any("system-allocator" not in row["features"] for row in clients)):
+        raise ValueError("the exact Rust control requires a system-allocator host and client")
+    api, = [name for row in artifacts if row["target"]["name"] == "mod_api"
+            for name in row["filenames"] if name.endswith(".rlib")]
+    return artifacts, api, Path(host["executable"])
+
+
+def pinned(rows: list[dict], output: Path) -> Path:
+    """Build the exact-SDK Rust control against the matching host test graph.
+
+    It exports the real pinned native loader descriptor, not a C guest or a mocked SDK.
+    It must be rebuilt with the host, not shipped between incompatible Rust builds.
+    """
+    artifacts, api, executable = pinned_sdk(rows)
+    identity_env = dict(pair for row in rows if row["reason"] == "build-script-executed"
+                        for pair in row.get("env", []))
+    identity = (f"{identity_env['HORIZON_GAME_BUILD_ID']} sided_fixture 1.0.0 "
+                f"{identity_env['HORIZON_RUSTC_VERSION']}")
+    dirs = sorted({str(Path(name).parent) for row in artifacts
+                   for name in row["filenames"] if name.endswith((".rlib", ".dll", ".so", ".dylib"))})
+    # The handle is loaded by explicit descriptor symbols; it is never linked
+    # as a Rust crate. Keep that Rust entry point and exact SDK but avoid exporting
+    # all its unrelated symbols (especially the Windows PE export limit).
+    args = ["--edition=2024", "--crate-type=cdylib", "-Cprefer-dynamic=no",
+            "--extern", f"mod_api={api}",
+            *(f"-Ldependency={directory}" for directory in dirs),
+            str(ROOT / "tools/native_abi_package/sided_pinned.rs"), "-o", str(output)]
+    # The real game's graph has enough artifact directories to exceed the Windows
+    # command-line length limit. rustc accepts one argument per response-file line.
+    response = output.with_suffix(".rsp")
+    response.write_text("\n".join(args) + "\n", encoding="utf-8")
+    rustc = os.environ.get("RUSTC", "rustc")
+    version = subprocess.check_output([rustc, "-vV"], cwd=ROOT, text=True)
+    release = next(s.removeprefix("release: ") for s in version.splitlines() if s.startswith("release: "))
+    if release != identity_env["HORIZON_RUSTC_VERSION"]:
+        raise ValueError("the Rust compiler does not match the host test SDK")
+    subprocess.run([rustc, "@" + str(response)], cwd=ROOT, check=True,
+                   env={**os.environ, "HORIZON_SIDED_IDENTITY": identity})
+    if output.suffix == ".dll":
+        # The pinned loader's restricted DLL search is not Cargo's ordinary PATH.
+        # Match the frame benchmark's exact SDK runtime handling if rustc imports std.
+        libdir = Path(subprocess.check_output([rustc, "--print", "target-libdir"], text=True).strip())
+        image = output.read_bytes()
+        for runtime in libdir.glob("std-*.dll"):
+            if runtime.name.encode() in image:
+                shutil.copyfile(runtime, output.parent / runtime.name)
+    return executable
+
+
+def in_game(game: list[str]) -> list[str]:
+    """The tests of the default host, compiled with the options `game` as well."""
+    return [DEFAULT_HOST[0], *game, *DEFAULT_HOST[1:]]
+
+
+def run_package_tests(libraries: dict[str, Path], game: list[str] | None = None) -> None:
+    env = {**os.environ, "HORIZON_ABI_PROBE": str(libraries["package_probe"]),
+           "HORIZON_ABI_SEVERAL": os.pathsep.join(str(libraries[n]) for n in SEVERAL),
+           "HORIZON_ABI_SIDED": os.pathsep.join(str(libraries[n]) for n in SIDED)}
+    # Never inherit an old pinned path or child-process selector. The default
+    # allocator independently exercises every packaged behavior assertion.
+    for key in ("HORIZON_ABI_SIDED_PINNED", "HORIZON_ABI_SIDED_CHILD", "HORIZON_ABI_SIDED_TRACE"):
+        env.pop(key, None)
+    cargo(*in_game(game or []), "native_c::package", "--", "--ignored", "--skip", MIXED, env=env)
+    if game:
+        return  # the Rust control below has to come from the same toolchain as the game
+
+    # The untimed Rust control is an ordinary Rust library, not the stable ABI.
+    # Build it from the exact artifact graph of a matching system-allocator host.
+    rows = events(*PINNED_HOST, "--no-run")
+    with tempfile.TemporaryDirectory(prefix="horizon-pinned-sided-") as directory:
+        control = Path(directory) / ("sided_pinned" + libraries[SIDED[0]].suffix)
+        pinned(rows, control)
+        # Run only the sided differential in this second configuration. Cargo
+        # preserves the platform-specific test library search environment.
+        cargo(*PINNED_HOST, SIDED_TEST, "--", "--ignored", "--exact",
+              env={**env, "HORIZON_ABI_SIDED_PINNED": str(control)})
 
 
 MIXED = "native_c::package::mixed_tests::"
 BRIDGE = ROOT / "crates/horizon-mod-native-bridge"
 SHARED = BRIDGE / "examples/shared"
 WASM = BRIDGE / "tests/several-wasm"
-
-
-def load(tests: list[str], game: list[str], **variables: str) -> None:
-    cargo("test", *game, "--locked", "-p", "horizon-mod-host", "--no-default-features",
-          "--features", "generated-native", "--lib", "--", "--ignored", *tests,
-          env={**os.environ, **variables})
 
 
 def tool(*args: str | Path, cwd: Path = ROOT) -> None:
@@ -89,15 +186,16 @@ if __name__ == "__main__":
     parser.add_argument("--keep", type=Path, metavar="FOLDER",
                         help="only make mods for tools/native_abi_routes.py in FOLDER")
     options = parser.parse_args()
-    single, *several = probes(["--release"] if options.release else [])
-    print("libraries:", single, *several, flush=True)
+    libraries = probes(["--release"] if options.release else [])
+    print("libraries:", *libraries.values(), flush=True)
     if options.keep:
-        keep(options.keep.resolve(), several[1])
+        keep(options.keep.resolve(), libraries["several_b"])
         raise SystemExit
-    libraries = {"HORIZON_ABI_PROBE": str(single), "HORIZON_ABI_SEVERAL": os.pathsep.join(map(str, several))}
     game = ["--target", options.game_target] if options.game_target else []
-    load(["native_c::package::", "--skip", MIXED], game, **libraries)
+    run_package_tests(libraries, game)
     if options.wasm:
         with tempfile.TemporaryDirectory() as folder:
             # The game's list of mods is the process's, so this test has one of its own.
-            load([MIXED], game, **libraries, **keep(Path(folder), several[1]))
+            cargo(*in_game(game), MIXED, "--", "--ignored", env={
+                **os.environ, "HORIZON_ABI_SEVERAL": os.pathsep.join(str(libraries[n]) for n in SEVERAL),
+                **keep(Path(folder), libraries["several_b"])})
