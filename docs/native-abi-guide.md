@@ -167,7 +167,7 @@ generated-native id=hello_chat package=... sha256=... entry_us=...
 
 Before you publish, check these as well:
 
-- switch the mod off and on again on the Mods page, press F3+T, and quit from a world;
+- switch the mod off and on again in the launcher or in `horizon-mods.txt`, press F3+T, and quit from a world;
 - start it together with other mods, some that listen to the same events;
 - start the file on every platform it has a library for.
 
