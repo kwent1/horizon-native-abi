@@ -18,7 +18,8 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 import check_mod_api_unchanged as api
 
-IMPORT = re.compile(r'host_import!\("([^"]+#[0-9a-f]+)"')
+# The macros that import a call (crates/horizon-mod-api/src/wire/wire_guest.rs) take its name and hash first.
+IMPORT = re.compile(r'\bhost_\w+!\("([^"]+#[0-9a-f]+)"')
 
 
 def calls(folder: Path) -> set[str]:
