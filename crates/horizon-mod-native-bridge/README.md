@@ -196,7 +196,9 @@ Use `.dylib` instead of `.so` on macOS, and `shape_probe.dll`,
 `pinned_shape_probe.dll` and `compare.exe` on Windows. On Windows add
 `-- -Clink-arg=/STACK:16777216` to `cargo rustc`; the unoptimized generated
 frames require the same stack allowance as the original comparison. The
-`native ABI` workflow executes the untimed test in its bridge matrix.
+`native ABI` workflow executes the untimed test in its bridge matrix. Its
+`memory (address)` job repeats it with both libraries and the host built for
+AddressSanitizer.
 
 For a separate build of the same probe, pass just its DLL and SHA-256 to
 `compare.exe` to verify setup, tick, missing world, duplicate IDs and a valid
