@@ -147,7 +147,7 @@ fn every_kind() {
     assert_eq!(nested, ("nest a i p b w c".into(), false));
     assert_eq!(host.0.take(), ["inner a i p b w c"]);
 
-    assert_eq!(reload(), ids);
+    assert_eq!(reload().unwrap(), ids);
     assert_eq!(chat("reloads").0, "reloads a1 i1 p1 b1 w1 c1");
 
     for (id, rest) in [

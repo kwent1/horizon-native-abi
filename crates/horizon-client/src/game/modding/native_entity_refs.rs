@@ -6257,7 +6257,7 @@ pub(super) mod tests {
                     .entities_in(host, min, max)
                     .map(|found| found.into_iter().map(|e| e.id()).collect::<Vec<_>>())
             };
-            let batch_ids = |game: &Game<'_>, level, min, max| {
+            let batch_ids = |game: &crate::game::Game<'_>, level, min, max| {
                 game.native_client_entity_batch(level, min, max)
                     .map(|(n, ids)| ids[..n as usize].to_vec())
             };

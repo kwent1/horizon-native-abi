@@ -379,6 +379,19 @@ fn fallback(
             None => "Err(mod_api::PayloadHandleError::Failed(String::from(\"wasm call refused or trapped\")))".into(),
         };
     }
+    // Zero is an answer here: it draws black, or no armour at all.
+    match (m.owner, m.name.as_str()) {
+        ("ClientItemExtensions", "armor_layer_tint_color") => {
+            return "{ struct Stock; impl mod_api::ClientItemExtensions for Stock {} mod_api::ClientItemExtensions::armor_layer_tint_color(&Stock, p0, p1, p2, p3, p4) }".into();
+        }
+        ("BlockTintSource", "color" | "color_in_world" | "color_as_terrain_particle") => {
+            return "0xFFFF_FFFF".into();
+        }
+        // The value a hit had before the effect: zero would leave the weapon harmless.
+        ("EnchantmentDamageEffect", "apply") => return "p2".into(),
+        ("BiomeColorResolver", "color") => return "0xFF_FFFF".into(),
+        _ => {}
+    }
     match &m.ret {
         // String-error operations can report a refused VM call directly. In particular,
         // callbacks must not turn a trap after staged effects into a successful commit.
