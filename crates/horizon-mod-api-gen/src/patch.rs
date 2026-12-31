@@ -16,7 +16,7 @@ use syn::{ImplItem, Item};
 
 mod line_up;
 mod reach;
-pub use line_up::{LinkRow, links};
+pub use line_up::{LinkRow, links, with_macros};
 
 /// One target function, copied.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2558,6 +2558,17 @@ mod tests {
         let only = targets.iter().map(|t| crate::functions::key(t)).collect();
         let index = crate::functions::index_of(&root(), &generic, Some(&only)).unwrap();
         generate(&root(), "horizon_patch", targets, extras, &index)
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn functions_with_macros_in_their_body_are_told_apart() {
+        let formats = "horizon_client::game::loading_screen::missing_resources";
+        let plain = "horizon_client::game::startup_progress::ModProgress::new";
+        let only = [formats, plain].map(crate::functions::key).into();
+        let index = crate::functions::index_of(&root(), &BTreeSet::new(), Some(&only)).unwrap();
+        let targets = [plain, formats, "horizon_client::gone"].into_iter();
+        assert_eq!(with_macros(&root(), &index, targets), [formats]);
     }
 
     #[test]

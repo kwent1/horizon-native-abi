@@ -230,6 +230,10 @@ fn library_file(tag: &str) -> Vec<u8> {
             &(if arm { 0x0100_000cu32 } else { 0x0100_0007 }).to_le_bytes(),
         );
         put(12, &6u32.to_le_bytes());
+        // One load command: LC_CODE_SIGNATURE, which a Mac's own linker writes too.
+        for (at, value) in [(16, 1u32), (20, 16), (32, 0x1d), (36, 16)] {
+            put(at, &value.to_le_bytes());
+        }
     } else {
         put(0, b"\x7fELF\x02\x01");
         put(16, &3u16.to_le_bytes());

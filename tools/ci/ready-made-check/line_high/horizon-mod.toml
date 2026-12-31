@@ -27,3 +27,10 @@ kind = "HEAD"
 priority = 200
 helper = "src/mixins/head.rs"
 bindings = [{ name = "dedicated", ty = "bool", value = "dedicated" }]
+
+[[native.mixin]]
+id = "made"
+target = "horizon_client::game::startup_progress::ModProgress::new"
+kind = "HEAD"
+helper = "src/mixins/made.rs"
+bindings = [{ name = "dedicated", ty = "bool", value = "dedicated" }]

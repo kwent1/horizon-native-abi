@@ -7,7 +7,8 @@ factory. The author builds the native library. A compatible host can load it
 without Cargo on the player's machine. The loader is separate from the
 exact-build native loader, the first C prototype and the WASM runtime.
 
-To ship a mod to players, put its libraries in a `.hmod`: see
+To ship a mod to players, follow [the guide for authors](../../docs/native-abi-guide.md).
+It puts the libraries in a `.hmod`: see
 [Ready-made native mods](../../docs/native-abi-package.md). The next section
 makes the older local test folder.
 
@@ -195,7 +196,9 @@ Use `.dylib` instead of `.so` on macOS, and `shape_probe.dll`,
 `pinned_shape_probe.dll` and `compare.exe` on Windows. On Windows add
 `-- -Clink-arg=/STACK:16777216` to `cargo rustc`; the unoptimized generated
 frames require the same stack allowance as the original comparison. The
-`native ABI` workflow executes the untimed test in its bridge matrix.
+`native ABI` workflow executes the untimed test in its bridge matrix. Its
+`memory (address)` job repeats it with both libraries and the host built for
+AddressSanitizer.
 
 For a separate build of the same probe, pass just its DLL and SHA-256 to
 `compare.exe` to verify setup, tick, missing world, duplicate IDs and a valid
@@ -220,8 +223,8 @@ python tools/test_native_bridge.py
 ### Cost by stage and argument shape
 
 `shapes` times an empty hook, a resource scope, the phase check, the codec, a
-copy and nine kinds of call. Every check stays on. Give it a shape's number
-(9 for the empty hook) to repeat that one under a sampling profiler.
+copy and twelve kinds of call. Every check stays on. Give it a shape's number
+(12 for the empty hook) to repeat that one under a sampling profiler.
 
 ```powershell
 cargo build --release --locked -p horizon-mod-native-bridge --features host,guest --example shapes_probe --example shapes
@@ -248,6 +251,25 @@ Core i7-13620H at pull request 13; the second pair isn't measured there yet.
 | `(&str) -> Option<LevelRef>` | 104 | 59 | 78 | 76 | 45 |
 | `(&str) -> Option<String>` | 112 | 75 | 95 | 93 | 96 |
 | `(LevelRef, box) -> 64 ids` | 156 | 137 | 140 | 138 | 79 |
+
+Short texts are written on the module's stack since then. In a third session,
+which ran faster, that took the call answered with a `LevelRef` from 61 to 55 ns
+and the one answered with a `String` from 74 to 68 ns. The other calls stayed
+as they were.
+
+Items and NBT are written and read without two costs of their published codecs:
+clearing 40 KB for the deepest possible tree before each tag, and copying an
+item's components twice. The bytes are the same. In a fourth session, six runs
+of each build in turn gave these medians:
+
+| Call | Codec | Now | Rust |
+| --- | ---: | ---: | ---: |
+| `(&ItemStack, f32) -> Option<f32>` | 74 | 71 | 2 |
+| The same, with a name and enchantment | 1,085 | 440 | 2 |
+| `(&ItemStack) -> Option<ItemStack>` | 140 | 131 | 12 |
+
+What is left for an item with components is mostly allocation: the game builds
+its own tree of them from the bytes. A Rust build passes a pointer.
 
 The empty hook now also takes the profiler's mark, which came with the missing
 calls. The same calls take 1 to 34 ns in a Rust build of the probe, and 1 to
@@ -282,6 +304,18 @@ and 257 KiB: the game held each mod's call names, and the mod held its longest
 reply.
 
 [13]: https://github.com/kwent1/horizon-native-abi/pull/13
+
+### The check on GitHub
+
+`python tools/native_call_cost.py` builds `shapes` before and after a change and
+measures both on the same machine. The native ABI workflow runs it on every pull
+request. It fails when an empty hook or one of the nine calls takes 10% more
+instructions, or 1.5 times as long. It needs Linux and Valgrind. When a call has
+to cost more, say why in a line of a commit message, and the check only reports:
+
+```text
+Slower-calls: the reply is checked twice
+```
 
 ## Fast edit and test loop
 

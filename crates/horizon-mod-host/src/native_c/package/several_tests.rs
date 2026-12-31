@@ -7,7 +7,7 @@ use std::{cell::RefCell, path::PathBuf};
 
 /// Shows chat lines, and one more while it answers `is_paused`.
 #[derive(Default)]
-struct Game(RefCell<Vec<String>>);
+pub(super) struct Game(pub(super) RefCell<Vec<String>>);
 impl Host for Game {}
 mod_api::impl_host_areas!(Game);
 impl ClientHost for Game {}
@@ -26,7 +26,7 @@ impl prelude::ClientViewClientHost for Game {
 }
 
 /// The chat line `line` after every mod heard it, and whether it was cancelled.
-fn chat_in(game: &mut Game, line: &str) -> (String, bool) {
+pub(super) fn chat_in(game: &mut Game, line: &str) -> (String, bool) {
     let _world = api::PhaseOwner::scope(api::ModPhase::World);
     let mut message = Text::literal(line);
     let mut cancel = false;
@@ -44,13 +44,13 @@ fn chat_in(game: &mut Game, line: &str) -> (String, bool) {
     );
     (message.plain(), cancel)
 }
-fn chat(line: &str) -> (String, bool) {
+pub(super) fn chat(line: &str) -> (String, bool) {
     chat_in(&mut Game::default(), line)
 }
 
 /// A resource reload: registered here, prepared on a worker, applied here once all have prepared.
 /// The mods it reached, or why it was refused.
-fn reload() -> std::result::Result<Vec<&'static str>, String> {
+pub(super) fn reload() -> std::result::Result<Vec<&'static str>, String> {
     use api::reload::*;
     let phase = api::PhaseOwner::scope(api::ModPhase::World);
     let _reload = phase.reloading().unwrap();
@@ -70,7 +70,9 @@ fn reload() -> std::result::Result<Vec<&'static str>, String> {
                 .map(prepare)
                 .collect::<std::result::Result<Vec<_>, _>>()
         };
-        threads.spawn(prepare).join().unwrap()
+        // With the stack the game gives every worker that runs mods.
+        let worker = horizon_guest_stack::builder().spawn_scoped(threads, prepare);
+        worker.unwrap().join().unwrap()
     });
     let applies = applies?;
     applies.iter().for_each(|apply| apply.apply());

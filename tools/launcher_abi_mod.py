@@ -1,8 +1,13 @@
 """Install, update, roll back and run a ready-made native mod with the real launcher.
 
 `build DIR` needs Rust. It compiles the launcher, a stand-in for the game with the game's own mod
-loader, and two versions of a small mod as real packages. `check DIR` needs none of that: run it on
-a computer without Rust. It works in a new folder and leaves the player's own alone."""
+loader, and two versions of a small mod as real packages. With `--sdk FILE`, the archive of
+`sdk_api_source.py`, that mod knows nothing of this checkout: it names a build of Horizon, and the
+launcher gets that build's SDK, signed here for the test, as it would a published one. The other
+mod always takes the API from this checkout, by path.
+
+`check DIR` needs none of that: run it on a computer without Rust. It works in a new folder and
+leaves the player's own alone."""
 import argparse
 import json
 import os
@@ -20,6 +25,7 @@ FAST = ["--config", "profile.dev.package.horizon-mod-api-gen.opt-level=0"]
 MOD = "clean_check"
 OTHER = "clean_other"
 TAG = "v0.0.1"
+BUILD = "0123456789abcdef0123456789abcdef01234567"
 
 
 def cargo(*args: str) -> dict[str, list[str]]:
@@ -49,11 +55,37 @@ def isolated(scratch: Path) -> dict[str, str]:
                         **{name: scratch / folder for name, folder in names.items()})
 
 
-def build(out: Path) -> None:
+def publish(out: Path, signer: str, archive: Path) -> dict[str, str]:
+    """An API source as a signed SDK in `out`, and what makes a launcher use it."""
+    key = subprocess.run([signer, str(out), str(archive), BUILD],
+                         check=True, stdout=subprocess.PIPE, text=True).stdout.strip()
+    return {"HORIZON_SDK_BASE": str(out), "HORIZON_SDK_TRUSTED_KEY": key}
+
+
+def author(mod: Path, api: str, pin: str = "") -> None:
+    """A mod's crate, which takes `horizon-mod-api` from the folder `api`."""
+    (mod / "src").mkdir(parents=True)
+    (mod / "Cargo.toml").write_text(f"""[package]
+name = "clean-check"
+version = "0.0.0"
+edition = "2024"
+{pin}
+[workspace]
+
+[dependencies]
+mod_api = {{ package = "horizon-mod-api", path = {json.dumps(api)} }}
+""", encoding="utf-8")
+    (mod / "src/lib.rs").write_text(
+        "#[derive(Default)]\nstruct Check;\n\n#[mod_api::horizon_mod]\n"
+        "impl mod_api::Hooks for Check {}\n", encoding="utf-8")
+
+
+def build(out: Path, sdk: Path | None) -> None:
     out.mkdir(parents=True, exist_ok=True)
     audit = ("--example", "abi_imports") if EXE else ()
     launcher = cargo("--locked", "--manifest-path", "launcher/Cargo.toml",
-                     "--bin", "horizon-launcher", "--example", "start_instance", *audit)
+                     "--bin", "horizon-launcher", "--example", "start_instance",
+                     "--example", "local_sdk", *audit)
     game = cargo("--locked", "-p", "horizon-mod-host", "--no-default-features",
                  "--features", "generated-native", "--example", "abi_game")
     for made, name in ((launcher, "horizon-launcher"), (launcher, "start_instance"),
@@ -61,34 +93,26 @@ def build(out: Path) -> None:
         shutil.copy2(one(made[name], name + EXE), out / (name + EXE))
     with tempfile.TemporaryDirectory() as scratch:
         env = isolated(Path(scratch))
-        mod = Path(scratch, "mod")
-        (mod / "src").mkdir(parents=True)
-        (mod / "Cargo.toml").write_text(f"""[package]
-name = "clean-check"
-version = "0.0.0"
-edition = "2024"
-
-[workspace]
-
-[dependencies]
-mod_api = {{ package = "horizon-mod-api", path = {json.dumps((ROOT / "crates/horizon-mod-api").as_posix())} }}
-""", encoding="utf-8")
-        (mod / "src/lib.rs").write_text(
-            "#[derive(Default)]\nstruct Check;\n\n#[mod_api::horizon_mod]\n"
-            "impl mod_api::Hooks for Check {}\n", encoding="utf-8")
-        for mod_id, name, version in ((MOD, "1.0.0", "1.0.0"), (MOD, "2.0.0", "2.0.0"),
-                                      (OTHER, "other", "1.0.0")):
-            manifest = mod / f"{name}.toml"
+        mod = other = Path(scratch, "mod")
+        author(mod, (ROOT / "crates/horizon-mod-api").as_posix())
+        if sdk:
+            env.update(publish(Path(scratch, "sdk"), one(launcher["local_sdk"], "local_sdk" + EXE), sdk))
+            mod = Path(scratch, "sdk-mod")
+            author(mod, ".horizon/sdk/api/crates/horizon-mod-api",
+                   f'\n[package.metadata.horizon]\nsdk = "{BUILD}"\n')
+        for folder, mod_id, name, version in ((mod, MOD, "1.0.0", "1.0.0"), (mod, MOD, "2.0.0", "2.0.0"),
+                                              (other, OTHER, "other", "1.0.0")):
+            manifest = folder / f"{name}.toml"
             manifest.write_text(
                 f'id = "{mod_id}"\nname = "Clean check"\nversion = "{version}"\napi = "0.2"\n'
                 'side = "client"\nlicense = "MIT"\ncapabilities = ["registries"]\n\n'
                 "[abi]\nbridge = 1\n", encoding="utf-8")
             # As its author makes it: one command, with the launcher's own Rust.
             subprocess.run([str(out / ("horizon-launcher" + EXE)), "native-pack", str(manifest),
-                            "--output", str(mod), "--without-source", "--trust-native-code"],
+                            "--output", str(folder), "--without-source", "--trust-native-code"],
                            env=env, check=True)
             packaged = out / f"{name}.hmod"
-            shutil.move(mod / f"{mod_id}.hmod", packaged)
+            shutil.move(folder / f"{mod_id}.hmod", packaged)
             if EXE:
                 # Inspect the actual author-built DLL, including ordinal-only
                 # imports, before the package goes to the compiler-free job.
@@ -177,5 +201,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=["build", "check"])
     parser.add_argument("folder", type=Path, help="where the built files are")
+    parser.add_argument("--sdk", type=Path, metavar="FILE", help="build: an API source to make an SDK of")
     args = parser.parse_args()
-    (build if args.action == "build" else check)(args.folder.resolve())
+    if args.action == "build":
+        build(args.folder.resolve(), args.sdk and args.sdk.resolve())
+    else:
+        check(args.folder.resolve())

@@ -42,6 +42,33 @@ pub fn links(
         .collect()
 }
 
+/// Which of `targets` have a macro in their body. horizon-mixins refuses a `RETURN` there when it
+/// can't tell which macro it is; a link doesn't read the body.
+pub fn with_macros<'a>(
+    root: &Path,
+    index: &FunctionIndex,
+    targets: impl Iterator<Item = &'a str>,
+) -> Vec<&'a str> {
+    struct Macros(bool);
+    impl<'ast> syn::visit::Visit<'ast> for Macros {
+        fn visit_macro(&mut self, _: &'ast syn::Macro) {
+            self.0 = true;
+        }
+    }
+    let Ok(mut source) = Source::indexed(root, index) else {
+        return Vec::new();
+    };
+    targets
+        .filter(|target| {
+            index.found(&mut source, target).is_ok_and(|found| {
+                let mut macros = Macros(false);
+                syn::visit::Visit::visit_block(&mut macros, &found.function.block);
+                macros.0
+            })
+        })
+        .collect()
+}
+
 fn can_link(sig: &syn::Signature, row: &LinkRow) -> bool {
     let mut parameters = Vec::new();
     for input in &sig.inputs {
@@ -177,6 +204,11 @@ pub(super) fn items(
         (true, Some(_)) => quote!(self.#forward(#(#arguments),*)),
         (true, None) => quote!(Self::#forward(#(#arguments),*)),
         (false, _) => quote!(#forward(#(#arguments),*)),
+    };
+    // The call is over before a `RETURN` row's helper borrows what it was given.
+    let call = quote! {
+        let __fnr_value = #call;
+        __fnr_value
     };
     let forwarded = quote! {
         let next = #cell_name.load(::core::sync::atomic::Ordering::Acquire);

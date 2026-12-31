@@ -77,6 +77,19 @@ class ClosureTests(unittest.TestCase):
         self.assertEqual(refused.exception.code, "E_BUILD_SCRIPT")
 
 
+    def test_the_native_bridge_comes_with_the_api_and_its_own_build_script(self):
+        data = metadata()
+        data["packages"].append(package(
+            "horizon-mod-native-bridge", kinds=("lib", "custom-build"),
+            dependencies=[("horizon-mod-api", None, "/w/crates/horizon-mod-api"),
+                          ("horizon-mod-api-gen", "build", "/w/crates/horizon-mod-api-gen")]))
+        data["resolve"]["nodes"].append(node("horizon-mod-native-bridge", ("horizon-mod-api", None)))
+        crates = api_source.closure(data, api_source.ROOTS)
+        self.assertEqual([crate.name for crate in crates],
+                         ["horizon-mod-api", "horizon-mod-native-bridge", "macros", "shape", "vocab"])
+        self.assertEqual(crates[1], Crate("horizon-mod-native-bridge", "crates/horizon-mod-native-bridge", False, True))
+
+
 class ManifestTests(unittest.TestCase):
     WORKSPACE = {"workspace": {
         "package": {"edition": "2024", "license": "MIT", "rust-version": "1.95"},
@@ -115,6 +128,23 @@ class ManifestTests(unittest.TestCase):
                     "features": {"fast-math": ["libm"]}}
         self.assertEqual(api_source.kept_features({"core": manifest}), {"core": {"fast-math": ["libm"]}})
 
+    def test_the_games_half_of_the_bridge_goes_with_its_dependencies(self):
+        crate = Crate("bridge", "crates/bridge", False, True)
+        manifest = {"package": {"name": "bridge", "version": "0.1.0"},
+                    "dependencies": {"log": "0.4", "libloading": {"version": "0.8", "optional": True},
+                                     "libm": {"version": "0.2", "optional": True}},
+                    "build-dependencies": {"horizon-mod-api-gen": {"path": "../gen", "optional": True}},
+                    "features": {"guest": ["libm"], "host": ["dep:libloading", "dep:horizon-mod-api-gen"]}}
+        kept = api_source.kept_features({"bridge": manifest})["bridge"]
+        written = tomllib.loads(api_source.normalise_manifest(
+            api_source.reachable(manifest, kept), self.WORKSPACE, crate, {"bridge": crate}, kept, {}))
+        self.assertEqual(written["features"], {"guest": ["libm"]})
+        self.assertEqual(sorted(written["dependencies"]), ["libm", "log"])
+        self.assertEqual(written["package"]["build"], "build.rs")
+        # Its source still asks for the feature that is gone, which is no mistake of the mod's author.
+        self.assertEqual(written["lints"]["rust"]["unexpected_cfgs"],
+                         {"level": "warn", "check-cfg": ['cfg(feature, values("host"))']})
+
     def test_manifest_keeps_the_library_and_its_normal_dependencies(self):
         crate = Crate("horizon-mod-api", "crates/horizon-mod-api", True)
         crates = {"horizon-mod-api": crate, "vocab": Crate("vocab", "crates/nested/vocab", False)}
@@ -135,7 +165,9 @@ class ManifestTests(unittest.TestCase):
                              "libm": {"version": "0.2", "default-features": False, "features": ["arch"]}},
             "target": {"cfg(unix)": {"dependencies": {"libc": "0.2"}}},
             "features": {"testing": ["vocab/testing"]},
-            "lints": {"clippy": {"type_complexity": "allow"}},
+            "lints": {"clippy": {"type_complexity": "allow"},
+                      "rust": {"unexpected_cfgs": {"level": "warn",
+                                                   "check-cfg": ['cfg(feature, values("chained", "fixture"))']}}},
         })
 
     def test_a_path_dependency_outside_the_api_source_is_refused(self):
@@ -242,6 +274,23 @@ class CollectTests(unittest.TestCase):
         self.assertEqual(files, {"crates/api/generated/gen.rs": b"pub struct Hook;\n",
                                  "crates/api/src/lib.rs": (self.root / "crates/api/src/lib.rs").read_bytes()})
 
+    def test_a_file_that_only_a_feature_generates_comes_with_the_crate(self):
+        # wire_native_generated.rs is written with `native-bridge` on, and included only then.
+        def native(build):
+            messages = self.messages(build, "pub struct Hook;\n")
+            (self.root / f"target/out-{build}/native.rs").write_text("pub struct Native;\n")
+            return messages
+
+        plain = [self.messages(build, "pub struct Hook;\n") for build in "ab"]
+        self.assertEqual(self.collect(*plain, native("c"))["crates/api/generated/native.rs"],
+                         b"pub struct Native;\n")
+        # Between the host and wasm32 no feature explains a file that only one of them has.
+        host, wasm = self.messages("d", "pub struct Hook;\n"), native("e")
+        self.assertEqual(self.refusal(host, wasm, native("f")), "E_TARGET_DEPENDENT")
+        # And a feature takes no file away.
+        self.assertEqual(self.refusal(native("g"), native("h"), self.messages("i", "pub struct Hook;\n")),
+                         "E_TARGET_DEPENDENT")
+
     def test_generated_output_that_differs_between_builds_is_refused(self):
         self.assertEqual(self.refusal(self.messages("a", "pub struct Hook;\n"),
                                       self.messages("b", "pub struct Hook(u32);\n"),
@@ -309,6 +358,15 @@ class PackingTests(unittest.TestCase):
         for named in (b'"/home/dev/horizon"', b"/home/dev/horizon/crates/x.rs", b"/home/dev/horizon\n"):
             with self.subTest(named):
                 self.assertEqual(self.refusal({**files, "crates/core/src/lib.rs": named}), "E_ABSOLUTE_PATH")
+
+    def test_a_file_a_kept_build_script_reads_comes_along(self):
+        (extra,) = api_source.SCRIPTS["horizon-mod-native-bridge"]
+        files = {**self.files(), extra: b""}
+        self.assertEqual(self.refusal(files), "E_STRAY_FILE")
+        crates = [*self.CRATES, Crate("horizon-mod-native-bridge", "crates/horizon-mod-native-bridge", False, True)]
+        self.assertIn(extra, api_source.check_files(files, crates, self.TRACKED | {extra}, []))
+        with self.assertRaises(Refusal):
+            api_source.check_files(files, crates, self.TRACKED, [])
 
     def test_stray_files_are_refused(self):
         for stray in (".local/minecraft/client.jar", "crates/core/src/untracked.rs", "crates/core/build.rs",
