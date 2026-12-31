@@ -34,8 +34,8 @@ PATCH = Patch(
 )
 GROUP = Group(BUILD, MEMBERS, "first", PATCH, GROUP_KEY)
 OFFERS = (
-    Offer(FIRST, BUILD, GROUP_KEY, (PATCH,)),
-    Offer(SECOND, BUILD, GROUP_KEY),
+    Offer(FIRST, BUILD, GROUP_KEY, (), False, (PATCH,)),
+    Offer(SECOND, BUILD, GROUP_KEY, ("first",), False),
 )
 
 
@@ -148,6 +148,33 @@ class CombinedMixinContract(unittest.TestCase):
             with self.subTest(message=message), self.assertRaisesRegex(Refused, message):
                 seal(BUILD, members, artifact(BUILD, members))
 
+    def test_current_resolution_must_still_include_each_committed_code_dependency(self):
+        # The measured artifact and recorded dependency key have not changed,
+        # but the present manifest/resolver no longer selects it.
+        for source in (False, True):
+            with self.subTest(source=source), self.assertRaisesRegex(
+                    Refused, "second: committed code dependencies no longer selected: first"):
+                admit(GROUP, BUILD, (OFFERS[0], replace(OFFERS[1], present_links=(), source=source)))
+
+    def test_newly_present_optional_code_dependency_obeys_actual_source_availability(self):
+        # The same exact compiled image still links only first.  Like
+        # ready::choose, a source-less member may retain that ready image; a
+        # source-bearing member would rebuild with the newly selected library,
+        # so the entire group must be refused in a strict prebuilt-only route.
+        optional = Outsider("addon", ())
+        second = replace(OFFERS[1], present_links=("addon", "first"))
+        self.assertEqual(admit(GROUP, BUILD, (OFFERS[0], second), (optional,)).patch, PATCH.library)
+        with self.assertRaisesRegex(Refused, "second: source build would link newly present dependencies: addon"):
+            admit(GROUP, BUILD, (OFFERS[0], replace(second, source=True)), (optional,))
+        unchanged = replace(OFFERS[1], source=True)
+        self.assertEqual(admit(GROUP, BUILD, (OFFERS[0], unchanged)).patch, PATCH.library)
+
+    def test_resolved_dependency_facts_must_describe_the_actual_selected_set(self):
+        for present in (("first", "first"), ("first", "unselected"), ("first", "second")):
+            with self.subTest(present=present), self.assertRaisesRegex(
+                    Refused, "second: inconsistent current resolved dependency set"):
+                admit(GROUP, BUILD, (OFFERS[0], replace(OFFERS[1], present_links=present)))
+
     def test_library_collisions_and_bad_build_identity_cannot_be_sealed(self):
         for second, message in (
             (replace(SECOND, library=replace(SECOND.library, file="LIBFIRST.so")), "group library"),
@@ -168,6 +195,10 @@ class CombinedMixinContract(unittest.TestCase):
             Outsider("other", ("game::hud",), ()),
         )
         self.assertEqual(admit(GROUP, BUILD, OFFERS, allowed).patch, PATCH.library)
+        # Don't let reading an iterable of selected IDs consume the subsequent
+        # body-compatibility check.
+        with self.assertRaisesRegex(Refused, "body: changes combined group bodies game::both"):
+            admit(GROUP, BUILD, OFFERS, iter((Outsider("body", ("game::both",)),)))
         for outsider, message in (
             (Outsider("body", ("game::both",)), "body: changes combined group bodies game::both"),
             (Outsider("body", ("game::only_b",)), "body: changes combined group bodies game::only_b"),

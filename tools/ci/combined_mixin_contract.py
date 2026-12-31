@@ -80,11 +80,15 @@ class Offer:
     A source-less mod still supplies its author's committed source digest, but
     the binary digest is measured. Every member must refer to the same complete
     group commitment. 'patches' comes from its actual checked library records,
-    not from the group's promise about what its members contain.
+    not from the group's promise about what its members contain. 'present_links'
+    is the current, independently resolved set of present code dependencies,
+    not the keys in the recorded build. 'source' is actual source availability.
     """
     member: Member
     build: ExactBuild
     commitment: str
+    present_links: tuple[str, ...]
+    source: bool
     patches: tuple[Patch, ...] = ()
     enabled: bool = True
 
@@ -268,6 +272,8 @@ def admit(group, current, offers, outsiders=()):
     by_id = {offer.member.id: offer for offer in offers}
     require(len(by_id) == len(offers), "duplicate selected group member")
     expected = tuple(member.id for member in group.members)
+    outsiders = tuple(outsiders)
+    selected = set(expected) | {outsider.id for outsider in outsiders}
     extra = sorted(set(by_id) - set(expected))
     require(not extra, f"unexpected group members: {', '.join(extra)}")
     for member in group.members:
@@ -278,6 +284,19 @@ def admit(group, current, offers, outsiders=()):
         changed = [field.name for field in fields(Member)
                    if getattr(member, field.name) != getattr(offer.member, field.name)]
         require(not changed, f"{member.id}: stale/mismatched {', '.join(changed)}")
+        # Keep the committed artifact keys separate from the current resolver
+        # facts, just as ready::choose does for ordinary ready-made builds.
+        present = set(offer.present_links)
+        require(offer.present_links == tuple(sorted(present)) and present <= selected
+                and member.id not in present,
+                f"{member.id}: inconsistent current resolved dependency set")
+        linked = {dependency for dependency, _ in member.links}
+        missing = sorted(linked - present)
+        require(not missing,
+                f"{member.id}: committed code dependencies no longer selected: {', '.join(missing)}")
+        added = sorted(present - linked)
+        require(not offer.source or not added,
+                f"{member.id}: source build would link newly present dependencies: {', '.join(added)}")
         patches = (group.patch,) if group.owner == member.id else ()
         require(offer.patches == patches,
                 f"{member.id}: combined patch missing, changed or owned by multiple members")

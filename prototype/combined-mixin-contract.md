@@ -71,7 +71,14 @@ A player must have **every** member enabled, in their recorded relative order,
 with the exact record commitment and actual library identities, and exactly
 one owner carrying exactly the recorded patch. Missing, disabled, stale,
 wrong-platform, wrong-SDK, duplicate, or partial group installs refuse as a
-whole. A verified unrelated ready-made mod may line up around the group's body;
+whole. The recorded linked library keys must not stand in for the player's
+current resolution: every committed dependency is still declared and selected,
+and the independent source fact follows today's `ready::choose`. For a
+source-bearing member, a newly present optional code dependency that was not
+linked at author build would require a rebuild, so strict admission refuses the
+whole group. A source-less member can retain its exact recorded links as it
+does today. Both are checked against the actual resolved selected set.
+A verified unrelated ready-made mod may line up around the group's body;
 it must not bring its own body replacement of that function. Unknown body
 classification cannot be treated as proof of compatibility. The existing
 global loader/library collision checks still apply to all groups and outsiders.
@@ -114,8 +121,12 @@ not part of this contract.
    record against the commitment, not merely the metadata's own assertion.
 4. In `ready::choose`, treat the group as an indivisible candidate and expose
    its union of changed bodies and line targets to normal clash/line-up logic.
+   Compare each committed dependency key with both the selected group's actual
+   build keys and the independent present code dependencies from the current
+   manifests/resolver (`Candidate.links`), not the group's own record alone.
    On dependency, SDK or selection mismatch evict the whole group and propagate
-   to consumers in the existing dependency fixed point. Preserve actual
+   to consumers in the existing dependency fixed point, including compiled
+   outsiders that need one of the group's libraries. Preserve actual
    `Candidate.source`; the separate prebuilt-only player policy can refuse
    the whole group without a compile, whereas a legacy explicit source build
    may compile the complete affected group together only if every needed
@@ -161,6 +172,7 @@ isolated CI; never publish game resources.
 
 The current tests deliberately exercise only the pure contract, including a
 known deterministic record vector, ordered exact-member admission, body/line
-unions, stale/disabled/wrong build refusal, library collisions and coordinated
+unions, stale/disabled/wrong build refusal, current dependency resolution and
+source-bearing optional dependency changes, library collisions and coordinated
 per-platform variants. Actual author compilation, .hmod parsing and clean
 machine launch remain **unimplemented/unverified** here.
