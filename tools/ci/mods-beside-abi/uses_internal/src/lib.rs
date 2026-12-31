@@ -1,5 +1,5 @@
 //! Calls a function of the game that is not in the mod API.
-use horizon_internals::horizon_core::random::hash::seed_from_hash;
+use internals::horizon_core::random::hash::seed_from_hash;
 
 struct Mod;
 

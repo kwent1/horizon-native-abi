@@ -33,7 +33,7 @@ BESIDE = lab.ROOT / "tools/ci/mods-beside-abi"
 
 def start(folder: Path, mods: Path, package: Path | None) -> str:
     """What the game in `folder` prints until it stops, started with the ready-made mod `package`."""
-    with tempfile.TemporaryDirectory(dir=folder.parent) as scratch:
+    with tempfile.TemporaryDirectory() as scratch:
         env = lab.game_env(RUST_BACKTRACE="1", RUST_LOG="info", **({ABI: package} if package else {}))
         if sys.platform == "win32":
             # As on a player's computer (prebuilt_game.py `start`).
@@ -59,11 +59,7 @@ def require(output: str, *lines: str, without: tuple[str, ...] = ()) -> None:
 def beside_mixins(launcher: Path, prebuilt: Path, mods: Path, scratch: Path) -> None:
     """Mods with mixins and one with internals, compiled by the launcher, in one game with the others."""
     player = patched.Computer(launcher, prebuilt, scratch, rust=True)
-    projects = patched.sources(scratch / "mods", player.revision)
-    shutil.copytree(BESIDE / "uses_internal", projects / "uses_internal")
-    manifest = projects / "uses_internal/horizon-mod.toml"
-    manifest.write_text(manifest.read_text(encoding="utf-8").replace('"GAME"', f'"{lab.VERSION}"')
-                        .replace('"HEAD"', f'"{player.revision}"'), encoding="utf-8")
+    projects = patched.sources(scratch / "mods", player.revision, [BESIDE])
     player.run("native-build", projects, "--version", patched.VERSION, "--trust-native-code")
     game, record = player.played()
     if record.get("left_out"):

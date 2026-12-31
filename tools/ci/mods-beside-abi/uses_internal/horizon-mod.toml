@@ -10,6 +10,7 @@ capabilities = ["registries"]
 [native]
 game = "GAME"
 horizon = "HEAD"
+mixins = "MIXINS"
 
 [[internals]]
 path = "horizon_core::random::hash::seed_from_hash"
