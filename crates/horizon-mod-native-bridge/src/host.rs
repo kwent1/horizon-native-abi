@@ -202,7 +202,10 @@ impl Drop for Scope {
             let local = &mut *call.local;
             local.cx.frames.pop();
             local.cx.module = self.module;
-            local.spare.push(buffers);
+            // A panic can leave a writer inside a value, at a depth `clear` doesn't reset.
+            if !thread::panicking() {
+                local.spare.push(buffers);
+            }
         }
     }
 }

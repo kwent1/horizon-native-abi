@@ -606,6 +606,9 @@ unsafe fn host_via(
 
 #[inline(always)]
 fn exchange(args: Writer, call: impl FnOnce(&[u8], &mut Vec<u8>)) -> Reply {
+    if let Some(error) = args.error() {
+        unwritten(error);
+    }
     let mut out = RUNTIME
         .with(|rt| rt.borrow_mut().spare.pop())
         .unwrap_or_default();
@@ -614,6 +617,12 @@ fn exchange(args: Writer, call: impl FnOnce(&[u8], &mut Vec<u8>)) -> Reply {
     call(args.bytes(), &mut out);
     RUNTIME.with(|rt| rt.borrow_mut().recycle(args.into_bytes()));
     Reply(out)
+}
+
+/// What was written of the arguments ends where the error came: the game would misread it.
+#[cold]
+fn unwritten(error: WireError) -> ! {
+    panic!("a call's arguments can't be sent to the game: {error}")
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -1074,15 +1083,15 @@ pub fn run(id: u32) -> (*const u8, u32) {
             crate::wire::REFUSED
         }
     };
+    // The borrows of this call end with it, newest first, outside the runtime's borrow. A drop can
+    // call the game, and the game this mod again at this depth: the reply is put there after it.
+    let keep = RUNTIME.with(|rt| rt.borrow_mut().keeps.pop());
+    drop(keep);
     let pointer = reply.bytes().as_ptr();
     RUNTIME.with(|rt| {
         let mut rt = rt.borrow_mut();
-        // The borrows of this call end with it, newest first, outside the runtime's borrow.
-        let keep = rt.keeps.pop();
         rt.replies[depth] = reply;
         rt.recycle(input);
-        drop(rt);
-        drop(keep);
     });
     (pointer, outcome)
 }
@@ -1365,6 +1374,56 @@ mod tests {
         drop(reply);
         RUNTIME.with(|rt| assert_eq!(rt.borrow().spare.len(), 4));
         set_transport(None);
+    }
+
+    #[test]
+    fn a_kept_value_that_calls_back_as_it_drops_leaves_the_reply_alone() {
+        const OUTER: u32 = 0x7000_0001;
+        const INNER: u32 = 0x7000_0002;
+        /// Dropping it makes the game call the mod again, as releasing one of its objects can.
+        struct CallsBack;
+        impl Drop for CallsBack {
+            fn drop(&mut self) {
+                input(0);
+                run(INNER);
+            }
+        }
+        extend(0x7000_0000, 0x7000_0000, |id, _, out| {
+            if id == OUTER {
+                // SAFETY: nothing uses the borrow.
+                unsafe { kept(CallsBack) };
+            }
+            out.put(&id);
+            Ok(())
+        });
+        input(0);
+        let (reply, len) = run(OUTER);
+        assert_eq!(len, 4);
+        // SAFETY: a reply is readable until the next call.
+        let reply = unsafe { std::slice::from_raw_parts(reply, len as usize) };
+        assert_eq!(Reader::decode::<u32>(reply), Ok(OUTER));
+    }
+
+    #[test]
+    fn arguments_that_could_not_be_written_never_reach_the_game() {
+        let sent = std::rc::Rc::new(std::cell::Cell::new(false));
+        let game = sent.clone();
+        set_transport(Some(std::rc::Rc::new(move |id, _| {
+            // Another test's panic hook logs the panic below through the game.
+            game.set(game.get() || id != crate::wire::HOST_LOG);
+            Vec::new()
+        })));
+        let mut arguments = begin();
+        arguments.put(&5u32);
+        arguments.fail(WireError::Depth);
+        let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            host(0, arguments);
+        }))
+        .unwrap_err();
+        set_transport(None);
+        assert!(!sent.get());
+        let why = refused.downcast::<String>().unwrap();
+        assert!(why.contains(&WireError::Depth.to_string()), "{why}");
     }
 
     #[test]
