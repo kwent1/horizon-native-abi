@@ -1,6 +1,7 @@
 //! Validate release assets in GitHub order after the player consents.
 
-use super::{checked, sha256, Packed, Resolved, MAX_ARCHIVE};
+use super::{checked, sha256, Fetched, Packed, Ready, Resolved, Want, MAX_ARCHIVE};
+use horizon_platform::mod_package::abi::{self, AbiPackage};
 use std::io::{Cursor, Read, Write};
 use std::path::Path;
 
@@ -24,13 +25,22 @@ fn check_skipped(zip: &mut zip::ZipArchive<Cursor<&[u8]>>) -> Result<(), String>
     Ok(())
 }
 
-/// Select the first native release package matching the requested ID, if any.
+/// The ready-made package in `bytes`, checked but not run, when it is mod `only` or any will do.
+fn ready(bytes: &[u8], only: Option<&str>) -> Result<bool, String> {
+    let mut file = tempfile::NamedTempFile::new().map_err(|e| e.to_string())?;
+    file.write_all(bytes).map_err(|e| e.to_string())?;
+    let package = AbiPackage::open(file.path()).map_err(|e| e.to_string())?;
+    Ok(only.is_none_or(|id| package.manifest.id == id))
+}
+
+/// Select the first native release package matching the requested ID and kind, if any.
 pub(super) fn fetch_release(
     found: &Resolved,
     dir: &Path,
     only: Option<&str>,
+    want: Want,
     mut download: impl FnMut(&str) -> Result<Vec<u8>, String>,
-) -> Result<Packed, String> {
+) -> Result<Fetched, String> {
     for asset in &found.assets {
         let named = |error: String| {
             crate::i18n::trf(
@@ -51,6 +61,15 @@ pub(super) fn fetch_release(
         // checksum or package is an error, not permission to try a different asset or source.
         let mut archive = zip::ZipArchive::new(Cursor::new(bytes.as_slice()))
             .map_err(|e| named(e.to_string()))?;
+        if archive.index_for_name(abi::RECORD).is_some() {
+            if ready(&bytes, only).map_err(named)? && want != Want::Built {
+                return Ok(Fetched::Ready(Ready {
+                    bytes,
+                    asset: asset.name.clone(),
+                }));
+            }
+            continue;
+        }
         let package =
             horizon_platform::mod_package::Package::read_zip(&mut archive).map_err(named)?;
         if !package.is_native() {
@@ -64,12 +83,12 @@ pub(super) fn fetch_release(
             .map_err(named)?;
             continue;
         }
-        let mut packed = checked(&bytes, dir).map_err(named)?;
-        if only.is_some_and(|id| packed.id != id) {
+        let mut packed: Packed = checked(&bytes, dir).map_err(named)?;
+        if only.is_some_and(|id| packed.id != id) || want == Want::Ready {
             continue;
         }
         packed.asset = Some(asset.name.clone());
-        return Ok(packed);
+        return Ok(Fetched::Mods(vec![packed]));
     }
     if let Some(id) = only {
         return Err(crate::i18n::trf(

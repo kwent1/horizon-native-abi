@@ -2426,6 +2426,7 @@ pub fn play_time(played: Duration) -> String {
 /// launcher has them, and options.txt and the offline name when it has none yet.
 pub fn apply(cmd: &mut Command, instance: &Instance) -> Result<(), String> {
     instance.horizon()?;
+    crate::abi_mods::apply(cmd, &instance.home);
     match instance.kind {
         Kind::Default => return Ok(()),
         Kind::Own => {

@@ -494,13 +494,16 @@ layout_fields!("slot" => $width);
             fn put(&self, out: &mut Writer) { out.put(&self.0); }
             fn take(input: &mut Reader<'_>) -> Result<Self, WireError> {
                 let slot=input.take::<$width>()?;
-                // Slots belong to the host's registry. A wasm guest carries the opaque
+                // Slots belong to the host's registry. A mod's own library carries the opaque
                 // token back; its separate registry tables cannot validate a host slot.
                 // Host decoding remains the authoritative validation boundary.
                 #[cfg(target_arch="wasm32")]
                 { Ok(Self(slot)) }
                 #[cfg(not(target_arch="wasm32"))]
-                { Self::from_slot(slot).map_err(WireError::Invalid) }
+                {
+                    if crate::native_calls::separate() { return Ok(Self(slot)); }
+                    Self::from_slot(slot).map_err(WireError::Invalid)
+                }
             }
         }
     )+};
@@ -743,7 +746,7 @@ impl Wire for crate::TicketController {
     fn take(input: &mut Reader<'_>) -> Result<Self, WireError> {
         let slot = input.take::<u32>()?;
         let registered_id = input.take::<&str>()?;
-        // The slot belongs to the host's controller table. A wasm guest carries the
+        // The slot belongs to the host's controller table. A mod's own library carries the
         // opaque token and its registered id back; its separate table cannot
         // validate a host slot or resolve the id, so the handle carries both.
         // Host decoding remains the authoritative validation boundary and reads
@@ -757,6 +760,12 @@ impl Wire for crate::TicketController {
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
+            if crate::native_calls::separate() {
+                return Ok(Self {
+                    slot,
+                    registered_id,
+                });
+            }
             let _ = registered_id;
             Self::from_slot(slot).ok_or(WireError::Invalid("unknown ticket controller"))
         }

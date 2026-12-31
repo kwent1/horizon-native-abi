@@ -147,6 +147,146 @@ jobs:
           cargo test --locked -p horizon-mod-package --lib abi
           cargo test --locked -p cargo-horizon-mod --bin cargo-horizon-mod abi
           python tools/native_abi_package.py
+  memory:
+    name: memory (${{ matrix.check }})
+    needs: changes
+    if: needs.changes.outputs.build == 'true'
+    concurrency:
+      group: native-abi-${{ github.event_name == 'push' && github.ref || github.run_id }}-memory-${{ matrix.check }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [address, thread, miri]
+    env:
+      # The checkers come with nightly only. Fixed, so a new nightly can't fail a pull request.
+      NIGHTLY: nightly-2026-12-31
+      TARGET: x86_64-unknown-linux-gnu
+      # The checkers make each frame of the unoptimized dispatch larger: nested calls outgrow a test thread's 2 MB.
+      RUST_MIN_STACK: 67108864
+    steps:
+      - *checkout
+      - *rust
+      - name: Install the checker
+        run: rustup toolchain install "$NIGHTLY" --profile minimal --component miri,rust-src --no-self-update
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ${{ matrix.check }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # Without it the reports have addresses for names, and the leaks kept on purpose can't be told apart.
+      - name: Put the runner's symbolizer on the path
+        if: matrix.check == 'address'
+        run: sudo ln -s "$(ls /usr/lib/llvm-*/bin/llvm-symbolizer | tail -1)" /usr/local/bin/llvm-symbolizer
+      # Freed or foreign memory, and leaks, in both halves of the bridge.
+      - name: Test the bridge with AddressSanitizer
+        if: matrix.check == 'address'
+        run: >-
+          RUSTFLAGS=-Zsanitizer=address ASAN_OPTIONS=detect_stack_use_after_return=1
+          LSAN_OPTIONS="suppressions=$PWD/tools/ci/lsan-native-bridge.txt"
+          cargo "+$NIGHTLY" test --locked --target "$TARGET" --lib --features host,guest
+          -p horizon-mod-native-bridge
+      # Without the leak check: each test here installs mods on its own thread, and a game thread keeps its mods
+      # until the program ends.
+      - name: Test the mod API with AddressSanitizer
+        if: matrix.check == 'address'
+        run: >-
+          RUSTFLAGS=-Zsanitizer=address ASAN_OPTIONS=detect_stack_use_after_return=1:detect_leaks=0
+          cargo "+$NIGHTLY" test --locked --target "$TARGET" --lib --features wasm-guest,testing
+          -p horizon-mod-api
+      - name: Test calls on several threads with ThreadSanitizer
+        if: matrix.check == 'thread'
+        run: >-
+          RUSTFLAGS=-Zsanitizer=thread
+          cargo "+$NIGHTLY" test -Zbuild-std --locked --target "$TARGET" --lib --features host,guest
+          -p horizon-mod-native-bridge
+      # Aliasing and pointer lifetimes, which the sanitizers can't see. It interprets the code, so it runs the
+      # tests that cross the bridge and not the ones that walk the whole catalog. The bridge forgets a mod's panic
+      # payload on purpose, which counts as a leak.
+      - name: Test the calls with Miri
+        if: matrix.check == 'miri'
+        run: >-
+          RUSTFLAGS= MIRIFLAGS="-Zmiri-disable-isolation -Zmiri-ignore-leaks"
+          cargo "+$NIGHTLY" miri test --locked --lib --features host,guest -p horizon-mod-native-bridge
+          -- nested_calls a_native_module refuses_bad a_panic_while
+
+  # A ready-made mod in the real launcher: built here, then used on a computer without Rust.
+  launcher:
+    name: launcher build (${{ matrix.name }})
+    needs: changes
+    if: needs.changes.outputs.build == 'true'
+    concurrency:
+      group: native-abi-${{ github.event_name == 'push' && github.ref || github.run_id }}-launcher-${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix: *systems
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - *checkout
+      - *python
+      - *rust
+      - name: Install the launcher's system libraries
+        if: runner.os == 'Linux'
+        run: >-
+          sudo apt-get update && sudo apt-get install -y libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev
+          libfontconfig-dev libvulkan-dev libasound2-dev libudev-dev
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: |
+            .
+            launcher
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Test installing, updating and rolling back
+        run: cargo test --locked --manifest-path launcher/Cargo.toml --lib -- abi_mods github_mods
+      - name: Build the launcher, two versions of a mod and a loader
+        run: python tools/launcher_abi_mod.py build abi-clean
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: abi-clean-${{ matrix.name }}
+          path: abi-clean
+          retention-days: 1
+  clean:
+    name: no Rust (${{ matrix.name }})
+    needs: launcher
+    if: ${{ !cancelled() && needs.launcher.result != 'skipped' }}
+    runs-on: ${{ matrix.os }}
+    # A bare system on Linux. The others are GitHub's images with Rust taken off.
+    container: ${{ matrix.name == 'linux' && 'ubuntu:24.04' || '' }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix: *systems
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - *checkout
+      - name: Install what every desktop Linux has
+        if: runner.os == 'Linux'
+        run: >-
+          apt-get update && apt-get install -y python3 libxkbcommon-x11-0 libwayland-client0 libx11-xcb1
+          libfontconfig1 libvulkan1 libasound2t64 libudev1
+      - name: Remove Rust
+        if: runner.os != 'Linux'
+        run: |
+          rustup self uninstall -y || true
+          rm -rf "$HOME/.cargo" "$HOME/.rustup"
+          # The Macs also have it from Homebrew, linked into a folder that stays on the PATH.
+          for tool in cargo rustc rustup; do
+            while found=$(type -P "$tool"); do rm -f "$found"; hash -r; done
+          done
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: abi-clean-${{ matrix.name }}
+          path: abi-clean
+      - name: Install, update, roll back and run a mod
+        run: |
+          chmod +x abi-clean/*
+          "$(command -v python3 || command -v python)" tools/launcher_abi_mod.py check abi-clean
   rules:
     name: repository rules
     runs-on: ubuntu-24.04

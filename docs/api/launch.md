@@ -8,7 +8,7 @@ reference implementation. Proposed in horizon-rust/horizon#3545.
 
 | | |
 | --- | --- |
-| Version | 0.1.3, printed by `horizon-client --launch-api` and `horizon-prepare --launch-api` |
+| Version | 0.1.4, printed by `horizon-client --launch-api` and `horizon-prepare --launch-api` |
 | Level | experimental ([stability.md](stability.md)): preview once preparing and the guide are covered too |
 | Covers | starting `horizon-client`: its options, the session JSON, the exit codes, the crash report's path; preparing with `horizon-prepare`: `--launch-api`, `--output`, `--check`, `--complete`, `--progress json` |
 | Not yet | finding a build (see Not there yet) |
@@ -120,6 +120,9 @@ test keeps the contract and the code together.
 
 ## Changelog
 
+- 0.1.4 adds `content.native_abi` to the reply of a game that opens
+  [mods with ready-made native libraries](../native-abi-package.md): `bridge`, the native bridge revisions it takes,
+  and `target`, the platform whose library it loads. A game that opens none has no such key.
 - 0.1.3 adds the managed windowless client options for [agent sessions](../agent-sessions.md).
   The controller supplies a matching private home, endpoint and owner pipe.
 - 0.1.2 adds `server_mod_http` to the game's reply. A value of 1 means the dedicated engine

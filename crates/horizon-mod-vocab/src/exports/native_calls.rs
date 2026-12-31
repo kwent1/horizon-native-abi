@@ -4,5 +4,5 @@ pub mod native_calls;
 #[doc(hidden)]
 pub use native_calls::{
     BakedModelCalls, BehaviorCalls, BehaviorCxCalls, GoalCalls, GoalCxCalls, OwnedBakedModel,
-    OwnedBakedModelKey,
+    OwnedBakedModelKey, ProfilerCalls,
 };

@@ -73,6 +73,11 @@ impl Launcher {
                         }));
                     self.game_packs.stale();
                 }
+                Ok(Dropped::ReadyMod) => {
+                    self.clear_build_import_notice();
+                    self.importing.note = None;
+                    self.ready_files(vec![file], cx);
+                }
                 Ok(Dropped::DataPack) => {
                     self.clear_build_import_notice();
                     self.importing.note = Some(Err(trf(

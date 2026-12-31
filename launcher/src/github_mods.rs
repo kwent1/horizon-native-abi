@@ -322,6 +322,11 @@ fn at_commit(commit: String, link: &Link) -> Resolved {
     }
 }
 
+/// Where mod `id` in `home` came from, whichever kind it is.
+pub fn any_origin(home: &Path, id: &str) -> Option<Origin> {
+    origin(home, id).or_else(|| crate::abi_mods::installed(home, id).ok()?.current.origin)
+}
+
 /// Resolves `link` to exact release candidates or a commit, through `api`.
 pub fn resolve(link: &Link, api: Api) -> Result<Resolved, String> {
     match &link.target {
@@ -524,14 +529,51 @@ fn download(url: &str) -> Result<Vec<u8>, String> {
     Ok(body)
 }
 
+/// Which kind of native package an install may take. An update keeps the installed mod's kind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Want {
+    Any,
+    /// One that is built here.
+    Built,
+    /// One with ready-made libraries ([`crate::abi_mods`]).
+    Ready,
+}
+
+impl Want {
+    /// What an install of `only` into `home` may take.
+    pub fn of(home: &Path, only: Option<&str>) -> Self {
+        match only {
+            Some(id) if crate::abi_mods::installed(home, id).is_ok() => Self::Ready,
+            Some(id) if origin(home, id).is_some() => Self::Built,
+            _ => Self::Any,
+        }
+    }
+}
+
+/// A release's ready-made package, checked against GitHub's digest. The player still has to
+/// trust it ([`crate::abi_mods::offer_github`]).
+#[derive(Clone, Debug)]
+pub struct Ready {
+    pub bytes: Vec<u8>,
+    /// The release asset's name.
+    pub asset: String,
+}
+
+/// What a link gave.
+#[derive(Clone, Debug)]
+pub enum Fetched {
+    Mods(Vec<Packed>),
+    Ready(Ready),
+}
+
 /// Downloads what `found` names and checks it: the release's first matching native `.hmod` (each examined
 /// file's SHA-256 compared with GitHub's when it reports one), else the mods of the commit's
 /// archive, each packed. A repository of several source mods gives several `Packed`.
 /// Nothing is installed.
-pub fn fetch(found: &Resolved, only: Option<&str>) -> Result<Vec<Packed>, String> {
+pub fn fetch(found: &Resolved, only: Option<&str>, want: Want) -> Result<Fetched, String> {
     let dir = scratch("imports");
     if !found.assets.is_empty() {
-        return Ok(vec![fetch_release(found, &dir, only, download)?]);
+        return fetch_release(found, &dir, only, want, download);
     }
     let url = format!(
         "https://codeload.github.com/{}/{}/tar.gz/{}",
@@ -548,7 +590,8 @@ pub fn fetch(found: &Resolved, only: Option<&str>) -> Result<Vec<Packed>, String
     }
     mods.iter()
         .map(|m| checked(&pack(m)?, &dir).map_err(|e| format!("{}: {e}", m.manifest.id)))
-        .collect()
+        .collect::<Result<_, _>>()
+        .map(Fetched::Mods)
 }
 
 /// Which of `found` to install: the one named, all of them, or the only one. Several with no
@@ -616,7 +659,7 @@ impl Requirement {
         })
     }
 
-    fn matches(&self, version: &str, sha256: Option<&str>) -> bool {
+    pub(crate) fn matches(&self, version: &str, sha256: Option<&str>) -> bool {
         let Ok(version) = horizon_platform::mod_package::dependencies::parse_version(version)
         else {
             return false;
