@@ -5,7 +5,7 @@ name: ready-made mods
 on:
   push:
     branches: [claude/project-thread-ep0v72]
-    paths: [.github/workflows/ready-made-mods.yml]
+    paths: [.github/workflows/ready-made-mods.yml, 'tools/ci/ready*', 'launcher/src/native_mods/**', 'crates/horizon-mod-api-gen/**']
   workflow_dispatch:
     inputs:
       sdk_run:
