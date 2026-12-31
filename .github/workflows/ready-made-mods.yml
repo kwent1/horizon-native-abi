@@ -130,6 +130,9 @@ jobs:
             sudo apt-get install -y --no-install-recommends libxkbcommon-x11-0 libwayland-client0 libx11-xcb1 \
               libfontconfig1 libvulkan1 libasound2t64 libudev1
           fi
+      - name: What an author's Linux needs
+        if: runner.os == 'Linux'
+        run: sudo apt-get install -y --no-install-recommends build-essential pkg-config libasound2-dev libudev-dev
       - run: python tools/ci/ready_made_check.py pack bin/horizon-launcher* prebuilt packages
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
