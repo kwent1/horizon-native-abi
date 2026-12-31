@@ -1,7 +1,7 @@
 //! Publishes an API source as a signed SDK in a folder, for `tools/launcher_abi_mod.py`: a test's
 //! stand-in for a release. `local_sdk FOLDER API_SOURCE BUILD` prints the throwaway key that
 //! signed it, which a debug launcher trusts through `HORIZON_SDK_TRUSTED_KEY`.
-use horizon_platform::mod_package::sdk::{Asset, Build, Index, Kind, Side, GAME, INDEX};
+use horizon_platform::mod_package::sdk::{Build, Index, GAME, INDEX};
 use horizon_release_sign::{sha256_hex, sums_file, SigningKey, SIGNATURE, SUMS};
 use std::{error::Error, fs, path::PathBuf};
 
@@ -13,13 +13,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let folder = folder.join(&tag);
     fs::create_dir_all(&folder)?;
     fs::copy(source, folder.join("api-source.tar.xz"))?;
-    // An index is made of a surface and a compiled slice too. Nothing here reads either.
-    let slice = folder.join(Asset::name(
-        Kind::Runtime,
-        "x86_64-unknown-linux-gnu",
-        Side::Client,
-    ));
-    fs::write(&slice, "compiled")?;
+    // An index is made of a surface too. Nothing here reads it.
     fs::write(
         folder.join("surface.json"),
         r#"{"schema":1,"hash":"00000000000000000000000000000000"}"#,
@@ -32,7 +26,6 @@ fn main() -> Result<(), Box<dyn Error>> {
     };
     let rust = horizon_launcher::rust_toolchain::VERSION.to_owned();
     let index = Index::of_folder(&folder, build, rust)?.to_json();
-    fs::remove_file(slice)?;
     fs::write(folder.join(INDEX), &index)?;
     let sums = sums_file(&[(INDEX.into(), sha256_hex(index.as_bytes()))]);
     fs::write(folder.join(SUMS), &sums)?;
