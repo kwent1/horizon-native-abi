@@ -1,0 +1,82 @@
+name: replay builds
+# Builds what tools/native_frame_bench/two_builds.py replays on a Windows PC: two games whose mod API differs by one
+# unrelated method, and two mods that both games must refuse. It holds no secrets and publishes only run artifacts.
+on:
+  push:
+    branches: [claude/two-game-replay]
+    paths: [.github/workflows/replay-builds.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_NET_RETRY: "5"
+  HORIZON_TELEMETRY_URL: "off"
+  PYTHONUTF8: "1"
+  RUSTC_BOOTSTRAP: "1"
+  RUSTFLAGS: "-Zthreads=4"
+  RUST_VERSION: "1.101.0"
+defaults:
+  run:
+    shell: bash
+jobs:
+  game:
+    name: game ${{ matrix.name }}
+    runs-on: windows-2025
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: A, ref: 1064e2f12a3b351c291eec96bcde5a1c4f5caf8c }
+          - { name: B, ref: 3109ddebdf91e3f338244b480ed9b559b13578a5 }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ matrix.ref }}
+          persist-credentials: false
+      - run: rustup toolchain install "$RUST_VERSION" --profile minimal --no-self-update && rustup default "$RUST_VERSION" && rustc -vV
+      - name: Build the game
+        run: >-
+          cargo build --profile fast --locked -j 3 -p horizon-game --no-default-features
+          --features generated-native-trace,native-frame-bench --bin horizon-client
+      - name: Collect the game
+        run: |
+          test -z "$(git status --porcelain)"
+          mkdir out && cp target/fast/horizon-client.exe out/ && git rev-parse HEAD > out/revision.txt
+          sha256sum out/horizon-client.exe
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: game-${{ matrix.name }}
+          path: out
+          if-no-files-found: error
+          retention-days: 14
+  guest:
+    name: refused mod (${{ matrix.kind }})
+    runs-on: windows-2025
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        kind: [signature, missing]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - run: rustup toolchain install "$RUST_VERSION" --profile minimal --no-self-update && rustup default "$RUST_VERSION" && rustc -vV
+      - name: Build and stage the mod
+        run: |
+          python tools/native_frame_bench/replay_change.py . ${{ matrix.kind }}
+          cargo build --release --locked -p horizon-mod-native-bridge --features host,guest --example generated_probe
+          python tools/native_bridge.py stage target/release/examples/generated_probe.dll \
+            crates/horizon-mod-native-bridge/examples/shared/manifest.toml out
+          sha256sum out/mod.dll
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: guest-${{ matrix.kind }}
+          path: out
+          if-no-files-found: error
+          retention-days: 14
