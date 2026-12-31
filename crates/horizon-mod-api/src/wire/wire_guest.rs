@@ -35,6 +35,41 @@ macro_rules! host_import {
     }};
 }
 
+/// Calls the game as `host_import!` does and reads the answer with `$read`, a method of `Answer`.
+/// A native module reads it in the game's buffer.
+macro_rules! host_read {
+    ($name:literal, $id:expr, $args:expr, $read:ident) => {{
+        #[cfg(all(not(target_arch = "wasm32"), feature = "native-guest"))]
+        let answer = $crate::wire::guest::ask_native($id, $args, |answer| answer.$read());
+        #[cfg(any(target_arch = "wasm32", not(feature = "native-guest")))]
+        let answer = host_import!($name, $id, $args).answer().$read();
+        answer
+    }};
+}
+
+/// `host_read!` for arguments of a fixed `$size`: numbers, and arrays of them. A native module
+/// writes the published bytes on its stack.
+macro_rules! host_fixed {
+    ($name:literal, $id:expr, $size:literal, [$($arg:expr),*], $read:ident) => {{
+        #[cfg(all(not(target_arch = "wasm32"), feature = "native-guest"))]
+        let answer = {
+            let mut args = [0u8; $size];
+            let rest = &mut args[..];
+            $(let rest = $crate::wire::guest::Fixed::write($arg, rest);)*
+            assert!(rest.is_empty());
+            $crate::wire::guest::ask_native_bytes($id, &args, |answer| answer.$read())
+        };
+        #[cfg(any(target_arch = "wasm32", not(feature = "native-guest")))]
+        let answer = {
+            #[allow(unused_mut)]
+            let mut args = $crate::wire::guest::begin();
+            $(args.put_owned($arg);)*
+            host_read!($name, $id, args, $read)
+        };
+        answer
+    }};
+}
+
 mod generated {
     #![allow(clippy::all, unused, dead_code, non_snake_case)]
     use crate::__private::game::{BackendMutRefOf, BackendRefOf, ClientBackendMutRefOf};
@@ -75,33 +110,91 @@ pub fn set_test_hooks(hooks: &'static dyn crate::Hooks) {
 /// Connect a native module to its own copy of the SDK once, at registration.
 #[doc(hidden)]
 #[cfg(all(not(target_arch = "wasm32"), feature = "native-guest"))]
-pub fn install_native(
-    hooks: &'static dyn crate::Hooks,
-    exchange: fn(u32, &[u8], &mut Vec<u8>),
-    scalar: fn(u32, &mut [u8]) -> usize,
-    in_call: fn() -> bool,
-) {
+pub fn install_native(hooks: &'static dyn crate::Hooks, call: NativeCall, in_call: fn() -> bool) {
     assert!(
-        NATIVE.set((hooks, exchange, scalar, in_call)).is_ok(),
+        NATIVE.set((hooks, call, in_call)).is_ok(),
         "native guest already installed"
     );
     crate::native_calls::set_separate();
 }
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "native-guest"))]
-type NativeGuest = (
-    &'static dyn crate::Hooks,
-    fn(u32, &[u8], &mut Vec<u8>),
-    fn(u32, &mut [u8]) -> usize,
-    fn() -> bool,
-);
-
+type NativeGuest = (&'static dyn crate::Hooks, NativeCall, fn() -> bool);
+/// Calls the game's import with these arguments, and lends its answer once.
 #[cfg(all(not(target_arch = "wasm32"), feature = "native-guest"))]
-fn native_scalar<T: Wire>(id: u32) -> Option<T> {
-    let (_, _, read, _) = NATIVE.get()?;
-    let mut buf = [0u8; 16];
-    let count = read(id, &mut buf);
-    Some(Reader::decode(&buf[..count]).expect("invalid native scalar"))
+type NativeCall = fn(u32, &[u8], &mut dyn FnMut(&[u8]));
+
+/// Calls the game's import `id` and reads its answer.
+#[cfg(all(not(target_arch = "wasm32"), feature = "native-guest"))]
+fn ask_native<R>(id: u32, args: Writer, read: impl FnOnce(Answer<'_>) -> R) -> R {
+    if let Some(error) = args.error() {
+        unwritten(error);
+    }
+    let answer = ask_native_bytes(id, args.bytes(), read);
+    RUNTIME.with(|rt| rt.borrow_mut().recycle(args.into_bytes()));
+    answer
+}
+
+/// `ask_native`, for arguments already written.
+#[cfg(all(not(target_arch = "wasm32"), feature = "native-guest"))]
+fn ask_native_bytes<R>(id: u32, args: &[u8], read: impl FnOnce(Answer<'_>) -> R) -> R {
+    let Some((_, call, _)) = NATIVE.get() else {
+        let mut writer = begin();
+        writer.put_bytes(args);
+        return read(host(id, writer).answer());
+    };
+    let mut read = Some(read);
+    let mut answer = None;
+    call(id, args, &mut |bytes| {
+        answer = read.take().map(|read| read(Answer(bytes)));
+    });
+    answer.expect("the game answered once")
+}
+
+/// A value whose published bytes have one length: a number, or an array of them.
+#[cfg(all(not(target_arch = "wasm32"), feature = "native-guest"))]
+trait Fixed {
+    /// Writes it at the start of `out`, and returns what is left.
+    fn write(self, out: &mut [u8]) -> &mut [u8];
+}
+#[cfg(all(not(target_arch = "wasm32"), feature = "native-guest"))]
+macro_rules! fixed {
+    ($($ty:ty),*) => {$(
+        impl Fixed for $ty {
+            #[inline(always)]
+            fn write(self, out: &mut [u8]) -> &mut [u8] {
+                let (head, rest) = out.split_first_chunk_mut().expect("sized by the generator");
+                *head = self.to_le_bytes();
+                rest
+            }
+        }
+    )*};
+}
+#[cfg(all(not(target_arch = "wasm32"), feature = "native-guest"))]
+fixed!(u8, i8, u16, i16, u32, i32, u64, i64, u128, i128, f32, f64);
+#[cfg(all(not(target_arch = "wasm32"), feature = "native-guest"))]
+impl Fixed for bool {
+    #[inline(always)]
+    fn write(self, out: &mut [u8]) -> &mut [u8] {
+        u8::from(self).write(out)
+    }
+}
+#[cfg(all(not(target_arch = "wasm32"), feature = "native-guest"))]
+impl Fixed for usize {
+    #[inline(always)]
+    fn write(self, out: &mut [u8]) -> &mut [u8] {
+        (self as u64).write(out)
+    }
+}
+#[cfg(all(not(target_arch = "wasm32"), feature = "native-guest"))]
+impl<T: Fixed, const N: usize> Fixed for [T; N] {
+    #[inline(always)]
+    fn write(self, mut out: &mut [u8]) -> &mut [u8] {
+        for item in self {
+            out = item.write(out);
+        }
+        out
+    }
 }
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "native-guest"))]
@@ -248,7 +341,9 @@ struct Runtime {
     /// The input the game is writing for the next call.
     pending: Vec<u8>,
     /// One reply per call depth: the game reads it once the call returns.
-    replies: Vec<Writer>,
+    replies: Vec<Option<Box<Writer>>>,
+    /// The calls in progress, each with its own `Keep`. One past the last stays for the next.
+    depth: usize,
     keeps: Vec<Keep>,
     /// Buffers for arguments and answers, reused so a steady state allocates nothing.
     spare: Vec<Vec<u8>>,
@@ -506,9 +601,32 @@ pub fn begin() -> Writer {
 pub struct Reply(Vec<u8>);
 
 impl Reply {
-    #[cfg(all(not(target_arch = "wasm32"), feature = "native-guest"))]
-    fn take_ids<const N: usize>(&self) -> Result<Option<(u32, [u32; N])>, WireError> {
-        let mut r = Reader::new(&self.0);
+    /// Its bytes, to read.
+    pub fn answer(&self) -> Answer<'_> {
+        Answer(&self.0)
+    }
+    /// The value of type `T` the game answered with.
+    pub fn take<T: Wire>(&self) -> Result<T, WireError> {
+        self.answer().take()
+    }
+    /// Decode a static string table reply and its scalar writebacks atomically.
+    pub fn take_static<T: Wire>(&self) -> Result<(&'static str, T), WireError> {
+        self.answer().take_static()
+    }
+}
+
+// exhaustive: wasm boundary plumbing that generated code builds field by field
+/// The bytes of the game's answer to a call.
+// no wire: borrows a transport's reply buffer.
+#[derive(Clone, Copy)]
+pub struct Answer<'a>(&'a [u8]);
+
+impl Answer<'_> {
+    /// For a method that answers nothing.
+    fn ignore(self) {}
+
+    fn take_ids<const N: usize>(self) -> Result<Option<(u32, [u32; N])>, WireError> {
+        let mut r = Reader::new(self.0);
         let answer = if let Some(n) = r.take::<Option<u32>>()? {
             let mut ids = [0u32; N];
             let bytes = r.take_bytes(std::mem::size_of_val(&ids))?;
@@ -529,7 +647,7 @@ impl Reply {
     }
 
     /// Decode a static string table reply and its scalar writebacks atomically.
-    pub fn take_static<T: Wire>(&self) -> Result<(&'static str, T), WireError> {
+    pub fn take_static<T: Wire>(self) -> Result<(&'static str, T), WireError> {
         enum Value<'a> {
             Known(u32),
             Definition(u32, &'a str),
@@ -539,7 +657,7 @@ impl Reply {
             let len = reader.take_len(1)?;
             std::str::from_utf8(reader.take_bytes(len)?).map_err(|_| WireError::Utf8)
         }
-        let mut reader = Reader::new(&self.0);
+        let mut reader = Reader::new(self.0);
         let tag: u8 = reader.take()?;
         let id: u32 = reader.take()?;
         let value = match tag {
@@ -567,8 +685,8 @@ impl Reply {
     }
 
     /// The value of type `T` the game answered with.
-    pub fn take<T: Wire>(&self) -> Result<T, WireError> {
-        let mut reader = Reader::new(&self.0);
+    pub fn take<T: Wire>(self) -> Result<T, WireError> {
+        let mut reader = Reader::new(self.0);
         let value = reader.take()?;
         match reader.rest().is_empty() {
             true => Ok(value),
@@ -717,8 +835,8 @@ mod transport {
 
     pub(super) fn try_call(id: u32, input: &[u8], out: &mut Vec<u8>) -> bool {
         #[cfg(feature = "native-guest")]
-        if let Some((_, exchange, ..)) = super::NATIVE.get() {
-            exchange(id, input, out);
+        if let Some((_, call, _)) = super::NATIVE.get() {
+            call(id, input, &mut |answer| out.extend_from_slice(answer));
             return true;
         }
         let transport = TRANSPORT
@@ -755,13 +873,12 @@ pub use transport::{Transport, set as set_transport};
 pub unsafe fn kept<'a, T>(value: T) -> &'a T {
     RUNTIME.with(|rt| {
         let mut rt = rt.borrow_mut();
-        let keep = match rt.keeps.last_mut() {
-            Some(keep) => keep,
-            None => {
-                rt.keeps.push(Keep::default());
-                rt.keeps.last_mut().expect("just pushed")
-            }
-        };
+        // Outside a call, as in a native test, it is the first call's.
+        let depth = rt.depth.saturating_sub(1);
+        if rt.keeps.is_empty() {
+            rt.keeps.push(Keep::default());
+        }
+        let keep = &mut rt.keeps[depth];
         // SAFETY: the box stays allocated and unmoved until the call's `Keep` drops.
         unsafe { &*keep.hold(value) }
     })
@@ -998,6 +1115,46 @@ static GUEST_LOG: GuestLog = GuestLog;
 /// the high half, the length in the low. A refused call answers `REFUSED` as the length and
 /// its reason, as a string, at the pointer.
 pub fn run(id: u32) -> (*const u8, u32) {
+    let input = RUNTIME.with(|rt| std::mem::take(&mut rt.borrow_mut().pending));
+    let answer = run_on(id, &input);
+    RUNTIME.with(|rt| rt.borrow_mut().recycle(input));
+    answer
+}
+
+/// The calls that are not the mod's, apart from `run_on` so that a hook does not carry them.
+#[cold]
+#[inline(never)]
+fn run_reserved(id: u32, reader: &mut Reader<'_>, reply: &mut Writer) -> Result<(), WireError> {
+    match id {
+        crate::wire::INIT => reader
+            .take::<crate::wire::InitInput>()
+            .map(crate::install_guest_packages),
+        crate::wire::RELEASE => reader.take::<crate::wire::ReleaseInput>().map(release),
+        crate::wire::CALLS => {
+            #[cfg(any(target_arch = "wasm32", not(feature = "native-guest")))]
+            let calls = crate::call_layouts();
+            #[cfg(all(not(target_arch = "wasm32"), feature = "native-guest"))]
+            let calls = crate::native_call_layouts();
+            #[allow(unused_mut, reason = "only a native module adds to it")]
+            let mut calls: crate::wire::CallsAnswer = calls
+                .into_iter()
+                .map(|(name, layout, export)| (name.to_owned(), layout, export))
+                .collect();
+            #[cfg(all(not(target_arch = "wasm32"), feature = "native-guest"))]
+            calls.extend(
+                crate::native_prepared_layouts()
+                    .into_iter()
+                    .map(|(hook, layout)| (format!("prepared::{hook}"), layout, true)),
+            );
+            reply.put(&calls);
+            Ok(())
+        }
+        id => Err(WireError::Tag(id)),
+    }
+}
+
+/// `run`, for an `input` the game lends for the whole call.
+pub fn run_on(id: u32, input: &[u8]) -> (*const u8, u32) {
     static HOOK: std::sync::Once = std::sync::Once::new();
     // A trap says nothing about why: the game gets the panic's text first.
     HOOK.call_once(|| {
@@ -1028,71 +1185,61 @@ pub fn run(id: u32) -> (*const u8, u32) {
     if id != crate::wire::CALLS {
         let _ = hooks();
     }
-    let (input, depth, mut reply) = RUNTIME.with(|rt| {
+    let (depth, mut reply) = RUNTIME.with(|rt| {
         let mut rt = rt.borrow_mut();
-        let depth = rt.keeps.len();
-        rt.keeps.push(Keep::default());
+        let depth = rt.depth;
+        rt.depth += 1;
+        if rt.keeps.len() <= depth {
+            rt.keeps.push(Keep::default());
+        }
         if rt.replies.len() <= depth {
             let mut reply = Writer::new();
             reply.replace(Vec::with_capacity(64));
-            rt.replies.push(reply);
+            rt.replies.push(Some(Box::new(reply)));
         }
-        let mut reply = std::mem::take(&mut rt.replies[depth]);
+        let mut reply = rt.replies[depth].take().unwrap_or_default();
         reply.clear();
-        (std::mem::take(&mut rt.pending), depth, reply)
+        (depth, reply)
     });
     #[cfg(all(not(target_arch = "wasm32"), feature = "native-guest"))]
     native_held::give_back();
-    let mut reader = Reader::new(&input);
+    let mut reader = Reader::new(input);
     let result = match id {
-        crate::wire::INIT => reader
-            .take::<crate::wire::InitInput>()
-            .map(crate::install_guest_packages),
-        crate::wire::RELEASE => reader.take::<crate::wire::ReleaseInput>().map(release),
-        crate::wire::CALLS => {
-            #[cfg(any(target_arch = "wasm32", not(feature = "native-guest")))]
-            let calls = crate::call_layouts();
-            #[cfg(all(not(target_arch = "wasm32"), feature = "native-guest"))]
-            let calls = crate::native_call_layouts();
-            #[allow(unused_mut, reason = "only a native module adds to it")]
-            let mut calls: crate::wire::CallsAnswer = calls
-                .into_iter()
-                .map(|(name, layout, export)| (name.to_owned(), layout, export))
-                .collect();
-            #[cfg(all(not(target_arch = "wasm32"), feature = "native-guest"))]
-            calls.extend(
-                crate::native_prepared_layouts()
-                    .into_iter()
-                    .map(|(hook, layout)| (format!("prepared::{hook}"), layout, true)),
-            );
-            reply.put(&calls);
-            Ok(())
+        crate::wire::INIT | crate::wire::RELEASE | crate::wire::CALLS => {
+            run_reserved(id, &mut reader, &mut reply)
         }
         id => dispatch(id, &mut reader, &mut reply),
     };
-    let result = result.and_then(|()| reply.error().map_or(Ok(()), Err));
-    let result = result.and_then(|()| match reader.rest().is_empty() {
-        true => Ok(()),
-        false => Err(WireError::Trailing),
-    });
-    let outcome = match result {
-        Ok(()) => reply.bytes().len() as u32,
-        Err(error) => {
+    let error = match (result, reply.error()) {
+        (Err(error), _) | (Ok(()), Some(error)) => Some(error),
+        (Ok(()), None) if !reader.rest().is_empty() => Some(WireError::Trailing),
+        (Ok(()), None) => None,
+    };
+    let outcome = match error {
+        None => reply.bytes().len() as u32,
+        Some(error) => {
             reply.clear();
             reply.put_str(&error.to_string());
             crate::wire::REFUSED
         }
     };
     // The borrows of this call end with it, newest first, outside the runtime's borrow. A drop can
-    // call the game, and the game this mod again at this depth: the reply is put there after it.
-    let keep = RUNTIME.with(|rt| rt.borrow_mut().keeps.pop());
-    drop(keep);
+    // call the game, and the game this mod again: the reply is put away, and this depth is free
+    // for another call, only after it.
     let pointer = reply.bytes().as_ptr();
-    RUNTIME.with(|rt| {
+    let mut reply = Some(reply);
+    while let Some(keep) = RUNTIME.with(|rt| {
         let mut rt = rt.borrow_mut();
-        rt.replies[depth] = reply;
-        rt.recycle(input);
-    });
+        if rt.keeps[depth].held.is_empty() {
+            rt.depth = depth;
+            rt.replies[depth] = reply.take();
+            None
+        } else {
+            Some(std::mem::take(&mut rt.keeps[depth]))
+        }
+    }) {
+        drop(keep);
+    }
     (pointer, outcome)
 }
 
@@ -1110,6 +1257,34 @@ fn release(ids: Vec<Id>) {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "native-guest")]
+    #[test]
+    fn fixed_arguments_are_the_published_bytes() {
+        fn check<T: Fixed + Wire + Copy, const SIZE: usize>(value: T) {
+            let mut published = Writer::new();
+            published.put(&value);
+            let mut fixed = [0xAA; SIZE];
+            assert!(value.write(&mut fixed).is_empty());
+            assert_eq!(fixed, published.bytes());
+        }
+        check::<_, 1>(true);
+        check::<_, 1>(i8::MIN);
+        check::<_, 1>(200u8);
+        check::<_, 2>(i16::MIN);
+        check::<_, 2>(u16::MAX - 1);
+        check::<_, 4>(-7i32);
+        check::<_, 4>(0x0102_0304u32);
+        check::<_, 4>(-0.0f32);
+        check::<_, 8>(i64::MIN + 5);
+        check::<_, 8>(0x0102_0304_0506_0708u64);
+        check::<_, 8>(f64::NAN);
+        check::<_, 8>(usize::MAX - 9);
+        check::<_, 16>(u128::MAX - 3);
+        check::<_, 16>(i128::MIN + 3);
+        check::<_, 24>([1.5f64, -2.0, f64::INFINITY]);
+        check::<_, 32>([[1.0f32, 2.0], [3.0, 4.0], [5.0, 6.0], [7.0, 8.0]]);
+    }
 
     #[test]
     fn attachment_refusals_decode_in_guest_reply_without_reinterning() {
@@ -1413,17 +1588,24 @@ mod tests {
             game.set(game.get() || id != crate::wire::HOST_LOG);
             Vec::new()
         })));
-        let mut arguments = begin();
-        arguments.put(&5u32);
-        arguments.fail(WireError::Depth);
-        let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            host(0, arguments);
-        }))
-        .unwrap_err();
+        let senders: &[fn(Writer)] = &[
+            |arguments| drop(host(0, arguments)),
+            #[cfg(feature = "native-guest")]
+            |arguments| ask_native(0, arguments, |answer| answer.ignore()),
+        ];
+        for send in senders {
+            let mut arguments = begin();
+            arguments.put(&5u32);
+            arguments.fail(WireError::Depth);
+            let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                send(arguments);
+            }))
+            .unwrap_err();
+            assert!(!sent.get());
+            let why = refused.downcast::<String>().unwrap();
+            assert!(why.contains(&WireError::Depth.to_string()), "{why}");
+        }
         set_transport(None);
-        assert!(!sent.get());
-        let why = refused.downcast::<String>().unwrap();
-        assert!(why.contains(&WireError::Depth.to_string()), "{why}");
     }
 
     #[test]
