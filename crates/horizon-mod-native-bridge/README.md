@@ -6,6 +6,10 @@ factory. The author builds the native library. A compatible host can load it
 without Cargo on the player's machine. The loader is separate from the
 exact-build native loader, the first C prototype and the WASM runtime.
 
+To ship a mod to players, put its libraries in a `.hmod`: see
+[Ready-made native mods](../../docs/native-abi-package.md). The next section
+makes the older local test folder.
+
 ## Package an existing mod
 
 Use a library crate that exports `hooks()` and depends on this checkout's
@@ -27,8 +31,8 @@ A distribution can include the author's source and license separately with
 permission. The loader does not compile or execute bundled source.
 
 Build `horizon-game` with `--features generated-native`. Set
-`HORIZON_EXPERIMENTAL_NATIVE_C` to the absolute package directory for that
-process. Without that variable no experimental module loads. A directory with
+`HORIZON_EXPERIMENTAL_NATIVE_C` to the absolute package directory, or to a
+`.hmod`, for that process. Without that variable no experimental module loads. A directory with
 both native record types is rejected. The ordinary native build-ID, compiler,
 and integrity checks stay in their original path.
 
@@ -64,9 +68,17 @@ and integrity checks stay in their original path.
   contiguous little-endian encoding for `Option<(u32, [u32; N])>` results.
   The published codec and its compatibility fingerprint remain unchanged.
   The host still checks scope, load phase and permission before dispatch.
+* A module reads and writes the clipboard only if its manifest says
+  `capabilities = ["clipboard"]`, or `clipboard = true` under `[abi]` in a `.hmod`. Without it a read answers `None`, a write
+  `false`, and the first attempt is logged. The game's own rule stays: the
+  clipboard is there only while a key, mouse or typed-text event is handled.
 * Only one client package is admitted by the experimental loader. Handler
-  callbacks currently have thread affinity. Nested generated hook dispatch is
-  refused. Registration, persistence, live reload, server operation, handler
+  callbacks stay on the thread that gave them, unless their trait is `Send` and
+  `Sync`: those run and drop on any thread. A handler the game asks while it
+  serves its module's own call nests, up to 16 deep.
+  What the game gives a mod to keep, as a socket or a cache, is called inside a
+  hook on the thread it was given on; elsewhere the call panics in the mod. It
+  can be dropped anywhere: the game hears at that thread's next call. Registration, persistence, live reload, server operation, handler
   lifecycles across threads, large mod packs, and all individual methods need
   more testing before treating this path as a replacement for the existing
   loader. A generated signature alone makes no runtime guarantee.

@@ -18,8 +18,7 @@ use std::{fmt::Debug, marker::PhantomData};
 
 /// A stack's place in a mod's own storage: [`ItemPlace::Mod`]'s parts, where only such a place is
 /// asked for (`InventorySlot::place`).
-// no wire: only native inventory slots answer it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, horizon_mod_api_macros::Wire)]
 #[non_exhaustive]
 pub struct ModPlace {
     /// The place provider's registered name.

@@ -72,6 +72,8 @@ pub(crate) struct Def {
     pub(super) append: Option<super::append::Append>,
     pub(super) projection: Option<Vec<Field>>,
     pub(super) view: Option<View>,
+    /// How the native boundary lends it, where it does.
+    pub(super) native: Option<super::native::Lent>,
 }
 
 impl Def {
@@ -140,6 +142,8 @@ pub(crate) struct Types<'a> {
     snapshots_at: usize,
     /// Each exported trait with the exported traits its handlers answer as (`super::views`).
     pub(super) views: Vec<(String, Vec<String>)>,
+    /// The exported traits whose handlers any thread may call; empty but on the native boundary.
+    pub(super) shared: std::collections::HashSet<String>,
     /// The definition being read, which `Self` in its fields names.
     current: Option<usize>,
 }
@@ -150,6 +154,7 @@ impl<'a> Types<'a> {
         Ok(Self {
             index,
             views: Vec::new(),
+            shared: Default::default(),
             current: None,
             defs: Vec::new(),
             by_item: HashMap::new(),
@@ -159,6 +164,11 @@ impl<'a> Types<'a> {
             snapshots: HashMap::new(),
             snapshots_at: usize::MAX,
         })
+    }
+
+    /// Whether definition `def` borrows, so the generator writes how it crosses.
+    pub(super) fn borrows(&self, def: usize) -> bool {
+        self.defs[def].lifetimes != 0 || self.defs[def].native.is_some()
     }
 
     /// `ty`, written in `module`, with `subst` giving the generic parameters in scope.
@@ -317,6 +327,9 @@ impl<'a> Types<'a> {
                 }
                 "Value" | "Map" => Ty::Named(self.json(&segments)?),
                 "Duration" => Ty::Duration,
+                "Path" | "PathBuf" if super::native::active() => {
+                    Ty::Named(self.external(&format!("std::path::{std}")))
+                }
                 _ => return Err(format!("unsupported type {}", segments.join("::"))),
             });
         }
@@ -333,17 +346,23 @@ impl<'a> Types<'a> {
             "Value" => "serde_json::Value",
             _ => "serde_json::Map<String, serde_json::Value>",
         };
+        Ok(self.external(rust))
+    }
+
+    /// An owned type of another crate, by its path.
+    fn external(&mut self, rust: &str) -> usize {
         if let Some(id) = self.defs.iter().position(|def| def.rust == rust) {
-            return Ok(id);
+            return id;
         }
-        Ok(self.push(Def {
+        self.push(Def {
             projection: None,
             append: None,
             view: None,
+            native: None,
             rust: rust.into(),
             lifetimes: 0,
             borrowed: BorrowedShape::None,
-        }))
+        })
     }
 
     fn push(&mut self, def: Def) -> usize {
@@ -385,6 +404,7 @@ impl<'a> Types<'a> {
             projection: None,
             append: None,
             view: None,
+            native: None,
             rust,
             lifetimes,
             borrowed: BorrowedShape::None,
@@ -401,6 +421,11 @@ impl<'a> Types<'a> {
         self.defs[def].append = super::append::detect(self, id, &item)?;
         self.defs[def].projection = self.projection(id, &item)?;
         self.defs[def].view = self.view(id, &item)?;
+        let native = super::native::lent(self, name)?;
+        if native.is_some() {
+            self.defs[def].view = None;
+        }
+        self.defs[def].native = native;
         Ok(Ty::Named(def))
     }
 
@@ -753,6 +778,14 @@ pub(super) fn written(tokens: &impl ToTokens) -> String {
         .replace(" >", ">")
         .replace(" ,", ",")
         .replace("( )", "()")
+}
+
+/// The type a borrow of `rust` is held as: itself, but for an unsized one.
+pub(super) fn owned_path(rust: &str) -> &str {
+    match rust {
+        "std::path::Path" => "std::path::PathBuf",
+        rust => rust,
+    }
 }
 
 fn generics(item: &Item) -> syn::Generics {

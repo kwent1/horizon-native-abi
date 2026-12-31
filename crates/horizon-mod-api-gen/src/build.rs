@@ -134,7 +134,13 @@ fn generate_output(
             // providers and wire generation (Index holds syn ASTs and is !Send).
             let mut native_records = super::wire::NativeHookRecords::new();
             let records = snapshot_records.then_some(&mut native_records);
-            let (providers, generated_wire) = std::thread::scope(|scope| {
+            // The vocabulary's half of the native boundary, or a native module's.
+            let native = std::env::var_os(match target {
+                Target::Api => "CARGO_FEATURE_NATIVE_GUEST",
+                _ => "CARGO_FEATURE_NATIVE_BRIDGE",
+            })
+            .is_some();
+            let (providers, generated_wire, native) = std::thread::scope(|scope| {
                 std::thread::Builder::new()
                     .stack_size(64 << 20)
                     .spawn_scoped(scope, || {
@@ -147,7 +153,18 @@ fn generate_output(
                             providers.as_str(),
                             records,
                         )?;
-                        Ok::<_, String>((providers, generated_wire))
+                        let native = native
+                            .then(|| {
+                                let index = super::index::Index::new(root, &included);
+                                super::wire::generate_native(
+                                    root,
+                                    index,
+                                    &providers,
+                                    &generated_wire.wire,
+                                )
+                            })
+                            .transpose()?;
+                        Ok::<_, String>((providers, generated_wire, native))
                     })
                     .map_err(|e| e.to_string())?
                     .join()
@@ -160,10 +177,12 @@ fn generate_output(
                 )
                 .map_err(|e| e.to_string())?;
             }
-            for path in &generated_wire.sources {
+            for path in (generated_wire.sources.iter())
+                .chain(native.iter().flat_map(|native| &native.sources))
+            {
                 track_wire_source(path);
             }
-            let outputs = vec![
+            let mut outputs = vec![
                 (host::AREAS_OUTPUT, generated.areas),
                 ("mod_api_generated.rs", hooks),
                 ("mod_api_generated_host.rs", generated.host),
@@ -171,11 +190,15 @@ fn generate_output(
                 ("wire_generated.rs", generated_wire.wire),
                 ("wire_guest_generated.rs", generated_wire.guest),
             ];
+            if let Some(native) = native {
+                outputs.push(("wire_native_generated.rs", native.wire));
+                outputs.push(("wire_guest_native_generated.rs", native.guest));
+            }
             outputs
                 .into_iter()
                 .filter(|(name, _)| match target {
-                    Target::Api => *name == "wire_guest_generated.rs",
-                    Target::Vocab => *name != "wire_guest_generated.rs",
+                    Target::Api => name.starts_with("wire_guest_"),
+                    Target::Vocab => !name.starts_with("wire_guest_"),
                     Target::Client => unreachable!(),
                 })
                 .collect()

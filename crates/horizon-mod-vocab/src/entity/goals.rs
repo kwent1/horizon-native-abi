@@ -94,10 +94,9 @@ impl GoalFlags {
     }
 }
 
-// no wire: the native goal passes this request directly to its borrowed GoalContext backend.
 /// How [`GoalContext::random_pos`] chooses a destination. Directions use
 /// the horizontal bearing from the mob to the supplied point.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, horizon_mod_api_macros::Wire)]
 #[non_exhaustive]
 pub enum RandomPos {
     /// `DefaultRandomPos.getPos` uses the mob's own navigation rules.
@@ -185,6 +184,9 @@ impl<'a> GoalRegistrar<'a> {
     #[doc(hidden)]
     pub fn new(inner: &'a mut dyn GoalRegistrarBackend) -> Self {
         Self { inner }
+    }
+    pub(crate) fn backend_mut(&mut self) -> &mut dyn GoalRegistrarBackend {
+        self.inner
     }
     /// `GoalSelector.addGoal(priority, goal)` on the mob's goal selector.
     pub fn add_goal<P: Goal>(&mut self, priority: i32, goal: P) {

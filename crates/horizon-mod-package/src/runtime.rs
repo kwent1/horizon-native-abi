@@ -52,6 +52,17 @@ impl Runtime {
         });
     }
 
+    /// Add a mod whose code came from the `.hmod` at `package.path` rather than this executable.
+    /// Its content is read from there. `false` when the id is taken.
+    pub fn push_package(&mut self, built: BuiltMod, package: AdjacentManifest) -> bool {
+        if self.built.iter().any(|existing| existing.id == built.id) {
+            return false;
+        }
+        self.built.push(built);
+        self.packages.push(package);
+        true
+    }
+
     pub fn load(executable: &Path, built: &'static [BuiltMod]) -> Result<Self, RuntimeError> {
         let root = executable.with_file_name(NATIVE_DIR);
         let mut packages = Vec::with_capacity(built.len());

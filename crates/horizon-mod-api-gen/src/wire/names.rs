@@ -13,7 +13,7 @@
 use super::codecs::Codecs;
 use super::older_events::Grown;
 use super::ty::{BorrowedShape, Ty, Types};
-use super::{Method, exports};
+use super::{Method, exports, native};
 use std::fmt::Write as _;
 
 pub(super) fn fnv(text: &str) -> u64 {
@@ -90,7 +90,7 @@ fn canon(types: &Types<'_>, ty: &Ty, out: &mut String, seen: &mut Vec<usize>) {
         Ty::Named(def) => {
             let def_ty = &types.defs[*def];
             out.push_str(&def_ty.rust);
-            if def_ty.lifetimes == 0 || seen.contains(def) {
+            if !types.borrows(*def) || seen.contains(def) {
                 return;
             }
             seen.push(*def);
@@ -101,6 +101,21 @@ fn canon(types: &Types<'_>, ty: &Ty, out: &mut String, seen: &mut Vec<usize>) {
                     out.push(',');
                 }
             };
+            match &def_ty.native {
+                Some(native::Lent::Frame(calls)) => {
+                    write!(out, "{{frame:{calls}}}").unwrap();
+                    seen.pop();
+                    return;
+                }
+                Some(native::Lent::Mirror(owned)) => {
+                    out.push_str("{mirror:");
+                    canon(types, owned, out, seen);
+                    out.push('}');
+                    seen.pop();
+                    return;
+                }
+                None => {}
+            }
             write!(out, "{{lifetimes:{};", def_ty.lifetimes).unwrap();
             match &def_ty.borrowed {
                 BorrowedShape::Record(list) => {
@@ -338,6 +353,11 @@ fn reached(types: &Types<'_>, ty: &Ty, found: &mut Vec<usize>, seen: &mut Vec<us
             reached(types, error, found, seen);
         }
         Ty::Tuple(items) => items.iter().for_each(|t| reached(types, t, found, seen)),
+        Ty::Named(def) if types.defs[*def].native.is_some() => {
+            if let Some(native::Lent::Mirror(owned)) = &types.defs[*def].native {
+                reached(types, owned, found, seen);
+            }
+        }
         Ty::Named(def) if types.defs[*def].lifetimes == 0 => {
             if !found.contains(def) {
                 found.push(*def);
@@ -385,10 +405,7 @@ fn export_hash(signature: u64, id: u32) -> u64 {
 /// What a subscription export's answer crosses as, where the generated code converts its Rust
 /// return (`HookId`s, whose layout grows with every hook) to names (`calls::dispatch`).
 fn answer_crossing(m: &Method) -> Option<&'static str> {
-    if !super::SUBSCRIBED
-        .iter()
-        .any(|(owner, name)| *owner == m.owner && *name == m.name)
-    {
+    if !super::subscribed(m.owner, &m.name) {
         return None;
     }
     Some(if m.owner == "Hooks" {
@@ -632,7 +649,7 @@ pub(super) fn layouts(
         if types.defs[*def].rust == "mod_api::TicketController" {
             code.push_str("crate::wire::published::ticket_controller_layout(),");
         } else {
-            let ty = types.defs[*def].rust.replace("mod_api::", "crate::");
+            let ty = super::ty::owned_path(&types.defs[*def].rust).replace("mod_api::", "crate::");
             write!(code, "<{ty} as crate::wire::Wire>::layout(&mut vec![]),").unwrap();
         }
     }

@@ -2,8 +2,7 @@
 use std::sync::Arc;
 
 /// How vanilla draws the X and Z offsets in a random-spread cell.
-// no wire: consumed only by a native structure candidate selector.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, horizon_mod_api_macros::Wire)]
 #[non_exhaustive]
 pub enum StructureSpreadType {
     /// Draw one uniform offset per axis.
@@ -14,8 +13,7 @@ pub enum StructureSpreadType {
 }
 
 /// The one candidate of the placement cell, before the normal structure checks.
-// no wire: returned only by a native structure candidate selector.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, horizon_mod_api_macros::Wire)]
 #[non_exhaustive]
 pub enum StructureCandidate {
     /// Use vanilla's random draw.

@@ -1,4 +1,8 @@
 use super::*;
+#[cfg(all(test, feature = "guest"))]
+mod native_calls_tests;
+#[cfg(test)]
+mod nested_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(feature = "trace")]
@@ -9,7 +13,7 @@ use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
     sync::{
-        Arc, Mutex, OnceLock,
+        Arc, Mutex, OnceLock, Weak,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
     thread::{self, ThreadId},
@@ -61,37 +65,111 @@ pub struct Module {
 
 struct Instance {
     key: usize,
-    pending: AtomicBool,
     id: String,
     invoke: Invoke,
     linked: OnceLock<Linked>,
     stopped: AtomicBool,
+    clipboard: AtomicBool,
+    clipboard_refused: AtomicBool,
     slots: Mutex<prepared::Slots>,
-    releases: Mutex<HashMap<ThreadId, Vec<Id>>>,
+    /// The shared handlers the game let go of. One thread's own are in its `Local`.
+    releases: Releases,
 }
 
+/// Handlers the game let go of, for the module to hear at its next call.
+#[derive(Default)]
+struct Releases {
+    any: AtomicBool,
+    ids: Mutex<Vec<Id>>,
+}
+impl Releases {
+    fn push(&self, id: Id) {
+        // A handler can be dropped by the game while it serves an import.
+        if let Ok(mut ids) = self.ids.lock() {
+            ids.push(id);
+            self.any.store(true, Ordering::Release);
+        }
+    }
+    fn take(&self) -> Vec<Id> {
+        if !self.any.load(Ordering::Acquire) {
+            return Vec::new();
+        }
+        self.ids.lock().map_or_else(
+            |_| Vec::new(),
+            |mut ids| {
+                self.any.store(false, Ordering::Release);
+                std::mem::take(&mut *ids)
+            },
+        )
+    }
+}
+
+/// One module's state on one thread.
 #[derive(Default)]
 struct Local {
     cx: Cx,
+    /// Buffers no call is using, one pair per call depth reached.
+    spare: Vec<(Writer, Writer)>,
+    /// Gone with the thread, as the module's own table of them is.
+    releases: Arc<Releases>,
+}
+/// One call in progress: what its imports are served from.
+struct Call {
+    local: *mut Local,
     args: Writer,
     reply: Writer,
-    releases: Vec<Id>,
+}
+/// A `Local` at one address for the life of its thread, whatever the list of them does.
+struct Pinned(*mut Local);
+impl Drop for Pinned {
+    fn drop(&mut self) {
+        // SAFETY: from `Box::into_raw` in `local`, dropped once, with no call left on the thread.
+        drop(unsafe { Box::from_raw(self.0) });
+    }
 }
 thread_local! {
-    // Native handler slots in the SDK are per thread. A module may not reuse
-    // another thread's resource ids or service a stale or recursive callback.
-    static LOCALS:RefCell<Vec<(usize,Local)>>=const { RefCell::new(Vec::new()) };
-    static ACTIVE:Cell<Option<(u64,*mut Local)>>=const {Cell::new(None)};
+    // Resource ids are per thread: a module may not reuse another thread's or serve a stale call.
+    static LOCALS:RefCell<Vec<(usize,Pinned)>>=const { RefCell::new(Vec::new()) };
+    static ACTIVE:Cell<Option<(u64,*mut Call)>>=const {Cell::new(None)};
+    static DEPTH:Cell<usize>=const {Cell::new(0)};
+}
+/// The game asks a handler something while it serves the module's own call, as when a registration
+/// reads what it was given. Calls nest that way up to here, short of the stack's end.
+const MAX_DEPTH: usize = 16;
+
+fn local(key: usize) -> *mut Local {
+    LOCALS.with_borrow_mut(|locals| {
+        if let Some((_, local)) = locals.iter().find(|(k, _)| *k == key) {
+            return local.0;
+        }
+        let local = Box::into_raw(Box::default());
+        locals.push((key, Pinned(local)));
+        local
+    })
 }
 
-struct Scope(*mut Local);
+/// Puts back what a call replaced.
+struct Scope {
+    call: *mut Call,
+    module: *const Module,
+    active: Option<(u64, *mut Call)>,
+}
 impl Drop for Scope {
     fn drop(&mut self) {
-        ACTIVE.set(None);
-        // SAFETY: scoped by invoke with an exclusive thread-local borrow.
-        let cx = unsafe { &mut (*self.0).cx };
-        cx.frames.pop();
-        cx.module = std::ptr::null();
+        ACTIVE.set(self.active);
+        DEPTH.set(DEPTH.get() - 1);
+        // SAFETY: the call outlives its scope, and nothing it lent is in use once it returned.
+        unsafe {
+            let call = &mut *self.call;
+            let buffers = (
+                std::mem::take(&mut call.args),
+                std::mem::take(&mut call.reply),
+            );
+            let local = &mut *call.local;
+            local.cx.frames.pop();
+            local.cx.module = self.module;
+            local.spare.push(buffers);
+        }
     }
 }
 
@@ -175,6 +253,15 @@ impl Module {
         if status != 0 {
             return Err(format!("native bridge entry failed ({status})"));
         }
+        Self::connect(d, manifest, package)
+    }
+
+    /// Attaches the module that answered `d`.
+    fn connect(
+        d: Descriptor,
+        manifest: &[u8],
+        package: mod_api::PackageInfo,
+    ) -> Result<Self, String> {
         let invoke = validate(d, manifest_id(manifest))?;
         static NEXT_MODULE: AtomicUsize = AtomicUsize::new(1);
         let key = NEXT_MODULE
@@ -183,19 +270,20 @@ impl Module {
         let mut module = Self {
             inner: Arc::new(Instance {
                 key,
-                pending: AtomicBool::new(false),
                 id: package.id().into(),
                 invoke,
                 linked: OnceLock::new(),
                 stopped: AtomicBool::new(false),
+                clipboard: AtomicBool::new(false),
+                clipboard_refused: AtomicBool::new(false),
                 slots: Mutex::default(),
-                releases: Mutex::default(),
+                releases: Releases::default(),
             }),
             subscribed: &[],
             listeners: &[],
         };
         let catalog: wire::CallsAnswer = module.load(wire::CALLS, |_| {}, |r| r.take())?;
-        let linked = link(mod_api::call_layouts(), catalog)?;
+        let linked = link(mod_api::native_call_layouts(), catalog)?;
         module
             .inner
             .linked
@@ -228,6 +316,23 @@ impl Module {
             .ok_or_else(|| format!("native bridge initialization failed on {id:#x}"))
     }
 
+    /// Lets the module use the clipboard, which its manifest asked for: without it a read answers
+    /// `None` and a write `false`.
+    pub fn allow_clipboard(&self) {
+        self.inner.clipboard.store(true, Ordering::Release);
+    }
+    /// Whether the module may use the clipboard. The first refusal is logged, for its author.
+    pub(crate) fn permits_clipboard(&self) -> bool {
+        let permitted = self.inner.clipboard.load(Ordering::Acquire);
+        if !permitted && !self.inner.clipboard_refused.swap(true, Ordering::AcqRel) {
+            log::warn!(
+                "native module {} has no clipboard access: add \"clipboard\" to its manifest's capabilities",
+                self.mod_id()
+            );
+        }
+        permitted
+    }
+
     pub fn is_stopped(&self) -> bool {
         self.inner.stopped.load(Ordering::Acquire)
     }
@@ -258,60 +363,61 @@ impl Module {
         if self.is_stopped() {
             return None;
         }
-        let result = LOCALS.with(|all| {
-            let mut locals = all.try_borrow_mut().map_err(|_| "reentrant native hook")?;
-            let key = self.key();
-            let index = locals
-                .iter()
-                .position(|(k, _)| *k == key)
-                .unwrap_or_else(|| {
-                    locals.push((key, Local::default()));
-                    locals.len() - 1
-                });
-            let local = &mut locals[index].1;
-            if self.inner.pending.load(Ordering::Acquire) {
-                let mut queue = self
-                    .inner
-                    .releases
-                    .lock()
-                    .map_err(|_| "poisoned release queue")?;
-                if let Some(pending) = queue.get_mut(&thread::current().id()) {
-                    std::mem::swap(pending, &mut local.releases);
-                }
-                self.inner
-                    .pending
-                    .store(queue.values().any(|v| !v.is_empty()), Ordering::Release);
+        let result = (|| {
+            let depth = DEPTH.get();
+            if depth == MAX_DEPTH {
+                return Err("native calls nested too deep");
             }
-            local.cx.module = self;
-            local.cx.frames.push(frame);
-            let ptr = std::ptr::from_mut(local);
-            let _scope = Scope(ptr);
             static NEXT: AtomicU64 = AtomicU64::new(1);
             let token = NEXT
                 .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
                 .map_err(|_| "token exhaustion")?;
-            ACTIVE.set(Some((token, ptr)));
+            let local = local(self.key());
+            let mut releases = self.inner.releases.take();
+            // SAFETY: as below, for the read of one field.
+            releases.append(&mut unsafe { (*local).releases.take() });
+            // SAFETY: only this thread reaches `local`, and an outer call of the module keeps raw
+            // pointers into it, not borrows, while the game runs.
+            let ((args_buffer, reply), module) = unsafe {
+                let local = &mut *local;
+                local.cx.frames.push(frame);
+                (
+                    local.spare.pop().unwrap_or_default(),
+                    std::mem::replace(&mut local.cx.module, self),
+                )
+            };
+            let mut call = Call {
+                local,
+                args: args_buffer,
+                reply,
+            };
+            let call = std::ptr::from_mut(&mut call);
+            DEPTH.set(depth + 1);
+            let _scope = Scope {
+                call,
+                module,
+                active: ACTIVE.replace(Some((token, call))),
+            };
             // SAFETY: Scope restores the frame after the resource codec drops.
             let _resources =
-                unsafe { boundary::resource_scope(std::ptr::addr_of_mut!((*ptr).cx), true) };
-            // SAFETY: the pinned callback cannot enter the same module recursively.
-            // Keep only raw pointers into the local across a call that can reborrow it.
+                unsafe { boundary::resource_scope(std::ptr::addr_of_mut!((*local).cx), true) };
+            // SAFETY: the args are lent to the module until it returns; what it calls meanwhile
+            // borrows only the reply and the context.
             unsafe {
-                if !(*ptr).releases.is_empty() {
-                    (*ptr).args.clear();
-                    (*ptr).args.put(&(*ptr).releases);
-                    (*ptr).releases.clear();
-                    let result = invoke(self.inner.invoke, token, wire::RELEASE, &(*ptr).args)?;
+                if !releases.is_empty() {
+                    (*call).args.clear();
+                    (*call).args.put(&releases);
+                    let result = invoke(self.inner.invoke, token, wire::RELEASE, &(*call).args)?;
                     if result.len != 0 {
                         return Err("invalid release reply");
                     }
                 }
-                (*ptr).args.clear();
+                (*call).args.clear();
                 if let Some(h) = handler {
-                    (*ptr).args.put(&h);
+                    (*call).args.put(&h);
                 }
-                args(&mut (*ptr).args);
-                let output = invoke(self.inner.invoke, token, id, &(*ptr).args)?;
+                args(&mut (*call).args);
+                let output = invoke(self.inner.invoke, token, id, &(*call).args)?;
                 #[cfg(feature = "trace")]
                 trace::callback(self.mod_id(), id, &output);
                 let mut reader = Reader::new(output.read().map_err(|_| "bad reply")?);
@@ -321,7 +427,7 @@ impl Module {
                 }
                 Ok(result)
             }
-        });
+        })();
         match result {
             Ok(value) => Some(value),
             Err(reason) => {
@@ -352,23 +458,23 @@ unsafe fn invoke(call: Invoke, token: u64, id: u32, input: &Writer) -> Result<By
 
 unsafe extern "C" fn serve(token: u64, ordinal: u32, input: Bytes, out: *mut Bytes) -> i32 {
     contain(|| {
-        let (active, ptr) = ACTIVE.get().ok_or(BAD_CALL)?;
+        let (active, call) = ACTIVE.get().ok_or(BAD_CALL)?;
         if token != active || out.is_null() {
             return Err(BAD_CALL);
         }
-        struct Restore(u64, *mut Local);
+        struct Restore(u64, *mut Call);
         impl Drop for Restore {
             fn drop(&mut self) {
                 ACTIVE.set(Some((self.0, self.1)));
             }
         }
         ACTIVE.set(None);
-        let _restore = Restore(token, ptr);
+        let _restore = Restore(token, call);
         // SAFETY: synchronous callback on the thread with the matching live token.
         // Only the context and reply may be borrowed. The input writer is still lent.
         unsafe {
-            let cx = std::ptr::addr_of_mut!((*ptr).cx);
-            let reply = &mut (*ptr).reply;
+            let cx = std::ptr::addr_of_mut!((*(*call).local).cx);
+            let reply = &mut (*call).reply;
             reply.clear();
             let bytes = input.read()?;
             let module = (*cx).module.as_ref().ok_or(BAD_CALL)?;
@@ -428,12 +534,22 @@ impl std::fmt::Debug for Handler {
 }
 
 impl Handler {
+    /// A handler only its own thread may call or drop.
     pub(crate) fn new(module: &Module, index: Id) -> Self {
+        // SAFETY: only this thread reaches its `Local`, and this reads one field of it.
+        let releases = unsafe { Arc::downgrade(&(*local(module.key())).releases) };
+        Self::bound(module, index, Some((thread::current().id(), releases)))
+    }
+    /// A handler of a `Send + Sync` trait, for any thread.
+    pub(crate) fn shared(module: &Module, index: Id) -> Self {
+        Self::bound(module, index, None)
+    }
+    fn bound(module: &Module, index: Id, thread: Option<(ThreadId, Weak<Releases>)>) -> Self {
         Self {
             index,
             module: Bound {
                 instance: module.clone(),
-                thread: thread::current().id(),
+                thread,
             },
             subscriptions: Mutex::default(),
         }
@@ -487,17 +603,14 @@ impl Handler {
 }
 impl Drop for Handler {
     fn drop(&mut self) {
-        // The handler can be dropped by the host while serving an import.
-        if let Ok(mut queue) = self.module.instance.inner.releases.lock() {
-            queue
-                .entry(self.module.thread)
-                .or_default()
-                .push(self.index);
-            self.module
-                .instance
-                .inner
-                .pending
-                .store(true, Ordering::Release);
+        match &self.module.thread {
+            None => self.module.instance.inner.releases.push(self.index),
+            // The module's own handler went with its thread.
+            Some((_, thread)) => {
+                if let Some(releases) = thread.upgrade() {
+                    releases.push(self.index);
+                }
+            }
         }
     }
 }
@@ -505,11 +618,13 @@ impl Drop for Handler {
 #[derive(Clone)]
 pub(crate) struct Bound {
     instance: Module,
-    thread: ThreadId,
+    thread: Option<(ThreadId, Weak<Releases>)>,
 }
 impl Bound {
     fn current(&self) -> bool {
-        self.thread == thread::current().id()
+        self.thread
+            .as_ref()
+            .is_none_or(|(thread, _)| *thread == thread::current().id())
     }
     pub(crate) fn equip_instance(&self) -> usize {
         self.instance.key()
