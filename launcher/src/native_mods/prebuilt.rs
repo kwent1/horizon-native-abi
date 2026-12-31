@@ -5,12 +5,12 @@ use crate::i18n::{tr, trf};
 use crate::rust_toolchain::{self, Toolchain};
 use horizon_platform::mod_package::index::native::all_dependencies;
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const IDENTITY: &str = "horizon-prebuilt.json";
+pub(super) const IDENTITY: &str = "horizon-prebuilt.json";
 /// Names the folder of a prebuilt game built from a developer install's checkout
 /// (`tools/prebuilt_game.py build`). Read for developer installs only: their commit has no release.
 pub(super) const DEVELOPER_SDK: &str = "HORIZON_LAUNCHER_DEVELOPER_SDK";
@@ -722,6 +722,14 @@ pub(super) fn facade_library(deps: &Path, krate: &str, sdk: &Identity) -> Result
     library(deps, krate)
 }
 
+/// Whether the file `name` is Rust's standard library as a dynamic library.
+pub(super) fn is_standard_library(name: &str) -> bool {
+    (name.starts_with("libstd-") || name.starts_with("std-"))
+        && [".so", ".dll", ".dylib"]
+            .iter()
+            .any(|suffix| name.ends_with(suffix))
+}
+
 /// Rust's standard library as a dynamic library: what the prebuilt game and its executable load.
 fn standard_library(rust: &Toolchain) -> Result<PathBuf, String> {
     let dir = rust
@@ -731,13 +739,7 @@ fn standard_library(rust: &Toolchain) -> Result<PathBuf, String> {
         .map_err(|e| format!("{}: {e}", dir.display()))?
         .flatten()
         .map(|entry| entry.path())
-        .find(|path| {
-            let name = path.file_name().unwrap_or_default().to_string_lossy();
-            (name.starts_with("libstd-") || name.starts_with("std-"))
-                && [".so", ".dll", ".dylib"]
-                    .iter()
-                    .any(|ext| name.ends_with(ext))
-        })
+        .find(|path| is_standard_library(&path.file_name().unwrap_or_default().to_string_lossy()))
         .ok_or_else(|| format!("{}: no dynamic standard library", dir.display()))
 }
 
@@ -863,6 +865,79 @@ pub(super) fn registry_dependency(project: &api::Project<'_>) -> bool {
     })
 }
 
+/// Whose changes to the game's functions a compile builds, and what its own libraries are called.
+/// Everything a player's build compiles goes into one library; a ready-made build
+/// ([`super::ready`]) has its own, whose names no other mod's library takes.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Patching<'a> {
+    /// The one mod whose changes are built, for its ready-made build.
+    pub only: Option<&'a str>,
+    /// The game functions ([`functions::key`](api_gen::functions::key)s) that ready-made builds
+    /// also change: this compile's changes to them line up with those. A ready-made build's own
+    /// do for every function, wherever the game can.
+    pub shared_functions: Option<&'a BTreeSet<String>>,
+}
+
+impl<'a> Patching<'a> {
+    /// What a ready-made build of the mod `id` compiles.
+    pub(super) fn for_mod(id: &'a str) -> Self {
+        Self {
+            only: Some(id),
+            shared_functions: None,
+        }
+    }
+
+    fn named(&self, name: &str) -> String {
+        match self.only {
+            Some(id) => format!("{name}_{}", id.replace('-', "_")),
+            None => name.to_owned(),
+        }
+    }
+
+    /// Whether this compile's changes to `function` (a key) line up with other libraries'.
+    pub(super) fn lines_up(&self, function: &str) -> bool {
+        self.only.is_some() || self.shared_functions.is_some_and(|f| f.contains(function))
+    }
+
+    /// The library that installs the changed functions.
+    pub(super) fn library(&self) -> String {
+        self.named("horizon_patch")
+    }
+
+    /// The crate of the changed functions.
+    pub(super) fn krate(&self) -> String {
+        self.named(super::patch::CRATE)
+    }
+
+    /// The library of the crates `projects` share. It is part of every mod's library, so its name
+    /// is the same in each ready-made build made of them.
+    pub(super) fn shared(&self, projects: &[api::Project<'_>]) -> String {
+        let name = super::registry_compile::SHARED;
+        if self.only.is_none() {
+            return name.to_owned();
+        }
+        let mut hash = Sha256::new();
+        for project in projects {
+            hash.update(&project.bundle.manifest.id);
+            hash.update([0]);
+        }
+        format!("{name}_{}", &format!("{:x}", hash.finalize())[..12])
+    }
+
+    fn takes(&self, project: &api::Project<'_>) -> bool {
+        self.only.is_none_or(|id| project.bundle.manifest.id == id)
+    }
+
+    /// The bundles whose changes are built.
+    pub(super) fn bundles<'b>(&self, projects: &[api::Project<'b>]) -> Vec<&'b super::Bundle> {
+        projects
+            .iter()
+            .filter(|project| self.takes(project))
+            .map(|project| project.bundle)
+            .collect()
+    }
+}
+
 /// Compiles the mods (`resolution`'s order, each with its installed mod dependencies) and the
 /// launcher's executable against the prebuilt game `package`, by `route` ([`Route::of`] the same
 /// `projects`), under `builds` (`native/prebuilt-build`), in folders keyed by the SDK's inputs
@@ -891,9 +966,10 @@ pub(super) fn compile(
     on_units: &dyn Fn(usize, usize),
     // The steps of copying and patching the game's functions, on the routes that do.
     on_step: &dyn Fn(super::Step),
+    patching: Patching<'_>,
 ) -> Result<(PathBuf, Vec<PathBuf>), super::Stopped> {
     let mut names = std::collections::HashSet::new();
-    names.insert(dylib_name("horizon_patch").to_ascii_lowercase());
+    names.insert(dylib_name(&patching.library()).to_ascii_lowercase());
     for item in fs::read_dir(package.runtime.join("deps")).map_err(|e| e.to_string())? {
         names.insert(
             item.map_err(|e| e.to_string())?
@@ -960,6 +1036,7 @@ pub(super) fn compile(
                 on_units,
                 on_step,
                 moved: &moved,
+                patching,
             },
         )
         .map_err(|mut error| {
@@ -1063,6 +1140,7 @@ pub(super) fn compile(
         |edition| rustc(rust, game, out, edition),
         diagnostics.verbose,
         on_step,
+        patching,
     )?;
     let mut installed = runtime_libraries(rust, &sdk, game)?;
     for &index in &resolution.order {
@@ -1070,19 +1148,13 @@ pub(super) fn compile(
         installed.push(rlibs.remove(id).expect("compiled in resolution order").path);
     }
     if let Some(patch) = patch {
-        let source = out.join("horizon_patch.rs");
+        let name = patching.library();
+        let source = out.join(format!("{name}.rs"));
         let template = api::template(&game.join(super::api_route::TEMPLATE))?;
-        let mut entry = library_entry(
-            &template,
-            &[],
-            sdk.commit(),
-            "horizon_patch",
-            "0",
-            &patch.installs,
-        );
+        let mut entry = library_entry(&template, &[], sdk.commit(), &name, "0", &patch.installs);
         entry.push_str(PATCH_HOST_LINK);
         fs::write(&source, &entry).map_err(|e| e.to_string())?;
-        let library = out.join(dylib_name("horizon_patch"));
+        let library = out.join(dylib_name(&name));
         let mut hash = Sha256::new();
         hash.update(&entry);
         for (_, path) in &patch.rlibs {
@@ -1093,7 +1165,7 @@ pub(super) fn compile(
         let unchanged =
             library.is_file() && fs::read_to_string(&saved).ok().as_deref() == Some(&fingerprint);
         let mut cmd = rustc(rust, game, out, "2024");
-        cmd.args(["--crate-type", "dylib", "--crate-name", "horizon_patch"]);
+        cmd.args(["--crate-type", "dylib", "--crate-name", &name]);
         for (name, path) in wrapper_externs(&deps)? {
             cmd.arg("--extern")
                 .arg(format!("{name}={}", path.display()));
@@ -1112,17 +1184,20 @@ pub(super) fn compile(
             )?;
             fs::write(saved, fingerprint).map_err(|e| e.to_string())?;
         }
-        super::library_record::validate_exports(&library, "horizon_patch")?;
-        super::library_record::stamp(&library, sdk.commit(), "horizon_patch", "0", true)?;
+        super::library_record::validate_exports(&library, &name)?;
+        super::library_record::stamp(&library, sdk.commit(), &name, "0", true)?;
+        super::library_record::note_patches(&library, &patch.targets)?;
         installed.push(library);
     }
     if diagnostics.timings {
         on_timings(None);
     }
-    Ok((
-        package.runtime.join("bin").join(crate::backend::CLIENT),
-        installed,
-    ))
+    Ok((executable(package), installed))
+}
+
+/// The game's own executable, which loads the mods' libraries.
+pub(super) fn executable(package: &Package) -> PathBuf {
+    package.runtime.join("bin").join(crate::backend::CLIENT)
 }
 
 pub(super) fn refuse_closure_rlib(id: &str, name: &str, path: &Path) -> Result<(), String> {
@@ -1504,21 +1579,7 @@ pub(super) fn runtime_libraries(
     sdk: &Identity,
     game: &Path,
 ) -> Result<Vec<PathBuf>, String> {
-    let mut runtime: Vec<PathBuf> = sdk
-        .slices()?
-        .runtime
-        .iter()
-        .filter(|name| {
-            name.starts_with("deps/")
-                && [".so", ".dll", ".dylib"]
-                    .iter()
-                    .any(|suffix| name.ends_with(suffix))
-        })
-        .map(|name| game.join(name))
-        .collect();
-    if runtime.is_empty() {
-        return Err(tr("The prebuilt game records no runtime libraries.").to_string());
-    }
+    let mut runtime = game_libraries(sdk, game)?;
     runtime.push(standard_library(rust)?);
     if rust.host.target == rust_toolchain::WINDOWS_X64_TARGET {
         // The SDK's GNU DLLs import libgcc, which in turn imports libwinpthread.
@@ -1534,6 +1595,26 @@ pub(super) fn runtime_libraries(
             }
             runtime.push(library);
         }
+    }
+    Ok(runtime)
+}
+
+/// The shared libraries of the game itself, as [`runtime_libraries`] finds them.
+pub(super) fn game_libraries(sdk: &Identity, game: &Path) -> Result<Vec<PathBuf>, String> {
+    let runtime: Vec<PathBuf> = sdk
+        .slices()?
+        .runtime
+        .iter()
+        .filter(|name| {
+            name.starts_with("deps/")
+                && [".so", ".dll", ".dylib"]
+                    .iter()
+                    .any(|suffix| name.ends_with(suffix))
+        })
+        .map(|name| game.join(name))
+        .collect();
+    if runtime.is_empty() {
+        return Err(tr("The prebuilt game records no runtime libraries.").to_string());
     }
     Ok(runtime)
 }

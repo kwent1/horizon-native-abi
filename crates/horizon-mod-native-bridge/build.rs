@@ -1,11 +1,15 @@
+// The package reader and the author packer use this exact same target map.
+#[path = "../horizon-mod-package/src/abi/platform.rs"]
+mod platform;
+
 fn main() {
-    // The Windows toolchains share the C calls and layouts, so a library made with one loads in a
-    // game made with another. The launcher compiles mods, and the game they run in, with the GNU one.
-    let mut target = std::env::var("TARGET").unwrap();
-    if let Some((windows, _)) = target.split_once("-windows-gnu") {
-        target = format!("{windows}-windows-msvc");
-    }
+    let target = std::env::var("TARGET").unwrap();
     println!("cargo:rustc-env=BRIDGE_TARGET={target}");
+    println!(
+        "cargo:rustc-env=BRIDGE_PACKAGE_TARGET={}",
+        platform::canonical_target(&target).unwrap_or(&target)
+    );
+    println!("cargo:rerun-if-changed=../horizon-mod-package/src/abi/platform.rs");
     #[cfg(feature = "host")]
     generate();
 }

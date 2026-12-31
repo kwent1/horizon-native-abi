@@ -439,6 +439,10 @@ impl Launcher {
                 Msg::NativeRegistryConsent(inventory, reply) => {
                     native_registry_consent::show(window, inventory, reply, cx)
                 }
+                Msg::NativeCompiler => {
+                    self.first_build =
+                        horizon_launcher::rust_toolchain::host().map(|host| host.download_bytes());
+                }
                 Msg::NativeProgress(step, progress) => {
                     if !self.native_stopping {
                         self.native_step = Some(step);

@@ -59,6 +59,7 @@ To play, use [the launcher](../launcher/README.md); the project site is [playhor
 - [Writing the modding book](modding-book.md): Diátaxis structure, preprocessors, prose rules and wasm fixture checks for contributors to `docs/modding/`.
 - [Block pick results](native-block-clone-item.md): how `BlockPart::clone_item_stack` handles creative/middle-click pick results across local and guest paths.
 - [Make a ready-made native mod](native-abi-guide.md): the guide for mod authors, from a new or an existing mod to one file that players install without a compiler.
+- [Ready-made native mods](ready-made-native-mods.md): native mods, mixins and internals included, that players install without compiling: the package, which build is used, and how mods' changes to one function line up.
 - [Ready-made native mods in a `.hmod`](native-abi-package.md): the experimental package with compiled libraries for several platforms: its format, how to make and run one, and its limits.
 - [Exact-build native dylib probe](native-dylib-probe.md): developer probe checking exact-build dynamic linking against a prebuilt SDK.
 - [Shader packs](shaders.md): Horizon's own WGSL shader packs, how to make and check one (`horizon-shader`).

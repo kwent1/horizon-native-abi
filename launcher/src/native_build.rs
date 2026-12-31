@@ -463,11 +463,7 @@ impl Launcher {
         self.native_step = Some(tr("Starting the build").into());
         self.native_stopping = false;
         self.native_progress = None;
-        // The first build downloads the compiler: the card says so, with its size.
-        self.first_build = horizon_launcher::rust_toolchain::installed()
-            .is_none()
-            .then(|| horizon_launcher::rust_toolchain::host().map(|h| h.download_bytes()))
-            .flatten();
+        self.first_build = None;
         self.native_done = None;
         let tx = self.tx.clone();
         let done = self.tx.clone();
@@ -494,6 +490,11 @@ impl Launcher {
                             diagnostics: native_mods::Diagnostics::default(),
                         },
                         |step| {
+                            // The card says that the compiler is downloaded, with its size, only
+                            // when it is: mods with ready-made builds never need it.
+                            if matches!(step, native_mods::Step::Rust(done) if done < 1.0) {
+                                let _ = tx.send(Msg::NativeCompiler);
+                            }
                             let _ = tx.send(Msg::NativeProgress(step.shown(), step.progress()));
                         },
                         |inventory| {

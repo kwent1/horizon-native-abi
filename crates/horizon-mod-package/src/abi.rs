@@ -18,6 +18,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod platform;
+pub use platform::canonical_target;
+
 /// The package's list of libraries and their digests.
 pub const RECORD: &str = "abi.json";
 /// The folder of the libraries: `abi/<target>/<file>`.
@@ -269,7 +272,7 @@ fn is_signed(bytes: &[u8]) -> bool {
 }
 
 /// Checks that `bytes` can be `target`'s library.
-fn check_library(target: &str, bytes: &[u8]) -> Result<()> {
+pub(crate) fn check_library(target: &str, bytes: &[u8]) -> Result<()> {
     if !is_library(target, bytes) {
         return Err(AbiError::WrongFormat {
             target: target.to_owned(),

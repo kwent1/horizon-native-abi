@@ -46,6 +46,8 @@ mod picker;
 mod pipe;
 mod prebuilt;
 pub mod prepare_first;
+pub(crate) mod ready;
+pub use ready::{Pack, Packed};
 pub mod sdk_cache;
 
 pub(crate) use isolate::needing;
@@ -2029,7 +2031,7 @@ fn apply(rust: &Toolchain, tool: &Path, source: &Path, mods: &Path, out: &Path) 
 
 /// The launcher's cargo running `subcommand` on the workspace `dir`, at low priority, with only
 /// the workspace's own Cargo configuration ([`compile`]).
-fn cargo(rust: &Toolchain, dir: &Path, subcommand: &str) -> Command {
+pub(crate) fn cargo(rust: &Toolchain, dir: &Path, subcommand: &str) -> Command {
     let mut cmd = rust.command(&rust.cargo());
     rust_toolchain::low_priority(&mut cmd);
     rust.configure_cargo(&mut cmd);
@@ -2272,6 +2274,8 @@ struct Built {
     secs: u64,
     /// The mods turned on that it was built without.
     left_out: Vec<LeftOut>,
+    /// The packages written instead of an installed version ([`Pack`]).
+    packed: Vec<Packed>,
 }
 
 /// Why a native build or internals check stopped.
@@ -2501,6 +2505,8 @@ struct BuildOptions<'a> {
     /// The worlds the player chose to back up, to build without the mods saved in them.
     back_up: BackUp,
     diagnostics: Diagnostics,
+    /// Makes ready-made builds of the mods instead of installing a game with them.
+    pack: Option<&'a Pack>,
 }
 
 /// What the player agreed to about the worlds saved with mods a build switches off.
@@ -2610,8 +2616,11 @@ pub struct AtStake {
 
 /// Each project's fit to `sdk`'s build, by mod id, in `projects`' order; the surface and build
 /// data are read only when a mod made for another build asks.
+///
+/// A mod with a ready-made build for this one (`ready`) is made for it, whatever its pin says.
 fn judge_all(
     projects: &[api::Project<'_>],
+    ready: &dyn Fn(&Bundle) -> bool,
     sdk: &sdk_cache::Sdk,
     base: &sdk_cache::Base,
     can_recover: bool,
@@ -2623,6 +2632,17 @@ fn judge_all(
     let mut patches = sdk_cache::Patches::default();
     let mut verdicts = Vec::new();
     for project in projects {
+        let id = &project.bundle.manifest.id;
+        if ready(project.bundle) {
+            verdicts.push((id.clone(), fit::Verdict::MadeFor));
+            continue;
+        }
+        if ready::sourceless(&project.bundle.dir) {
+            let made_for = project.bundle.native().horizon.clone();
+            let age = sdk_cache::age(&made_for, sdk.commit());
+            verdicts.push((id.clone(), fit::Verdict::NotReady { made_for, age }));
+            continue;
+        }
         let verdict = fit::judge_with_game_loader(
             project,
             sdk.commit(),
@@ -3111,12 +3131,59 @@ fn pipeline(
     timed("native.dependencies", resolving)?;
     let checking = std::time::Instant::now();
     let revision = build_revision(base, built_on.as_ref())?;
+    // The mods installed from their ready-made builds; the others compile.
+    let present: std::collections::BTreeSet<&str> =
+        mods.iter().map(|b| b.manifest.id.as_str()).collect();
+    let choose = |usable: &dyn Fn(&horizon_platform::mod_package::prebuilt::Build) -> bool| {
+        let mut candidates = Vec::new();
+        for &index in &resolution.order {
+            let bundle = &mods[index];
+            // The builds are of the game a player starts, not of a dedicated server.
+            let build = match target == Target::Client && options.pack.is_none() {
+                true => ready::of(bundle, &revision),
+                false => Ok(None),
+            };
+            let build = build.unwrap_or_else(|why| {
+                let _ = append_log(&trf(
+                    "{mod}: its ready-made build isn't used: {why}",
+                    &[("mod", &bundle.manifest.id), ("why", &why)],
+                ));
+                None
+            });
+            candidates.push(ready::Candidate::of(
+                bundle,
+                &declared[index],
+                &present,
+                build.filter(usable),
+            ));
+        }
+        ready::choose(candidates).map_err(|unusable| {
+            if target == Target::Server {
+                return Failed::Other(unusable.why);
+            }
+            let bundle = mods.iter().find(|b| b.manifest.id == unusable.id);
+            let why = isolate::Why::DidNotBuild(Some(unusable.why.clone()));
+            let left = bundle.map(|b| LeftOut::new(b, why)).into_iter().collect();
+            leave_out(
+                left,
+                &unusable.why,
+                false,
+                &sdk_cache::shown(&revision, None),
+            )
+        })
+    };
+    let mut ready = choose(&|_| true)?;
     let developer = crate::developer_install::is_developer(origin);
     let sdk_base = sdk_cache::reader();
     // A developer install's checkout has no published surface to test against: its mods are
     // made for it exactly. Any other build tests each mod made for another build (SDK design §10).
     let sdk = if developer {
-        if let Some(list) = mismatch(&mods, &revision) {
+        let compiled: Vec<Bundle> = mods
+            .iter()
+            .filter(|b| !ready.contains_key(&b.manifest.id))
+            .cloned()
+            .collect();
+        if let Some(list) = mismatch(&compiled, &revision) {
             return Err(Failed::Mismatch(list));
         }
         None
@@ -3132,8 +3199,16 @@ fn pipeline(
     let can_recover = target == Target::Client && options.interactive && !options.external_source;
     if let Some(sdk) = &sdk {
         progress(Step::Checking(projects.len()));
-        let verdicts = judge_all(&projects, sdk, &sdk_base, can_recover, &check_cancelled)
-            .map_err(refused_unless_stopped)?;
+        let made = |bundle: &Bundle| ready.contains_key(&bundle.manifest.id);
+        let verdicts = judge_all(
+            &projects,
+            &made,
+            sdk,
+            &sdk_base,
+            can_recover,
+            &check_cancelled,
+        )
+        .map_err(refused_unless_stopped)?;
         let mut unusable = Vec::new();
         for (id, verdict) in verdicts {
             match verdict {
@@ -3144,6 +3219,14 @@ fn pipeline(
                     for misfit in misfits {
                         append_log(&format!("{id}: {}", fit::change(misfit)))?;
                     }
+                    untested.push(id);
+                }
+                // The author sees whether it compiles here, and tries it before publishing.
+                ref unfit
+                    if options.pack.is_some()
+                        && !matches!(unfit, fit::Verdict::NotReady { .. }) =>
+                {
+                    log_warning(&format!("{id}: {}", fit::line(&id, unfit, &sdk.shown())));
                     untested.push(id);
                 }
                 unfit => unusable.push((id, unfit)),
@@ -3276,30 +3359,52 @@ fn pipeline(
                 .any(|l| fitted.contains(&l.id) && !e.moved.contains(&l.id));
         leave_out(left, &e, compiling, &shown)
     };
-    // Mods in the order they compile, for telling which one stopped it.
-    let suspects: Vec<culprit::Mod<'_>> = resolution
-        .order
-        .iter()
-        .map(|&index| {
-            let id = mods[index].manifest.id.as_str();
-            let place = |id: &str| {
-                let mut order = resolution.order.iter();
-                order.position(|&other| mods[other].manifest.id == id)
+    // The mods that compile, `order` of them, for telling which one stopped it.
+    let suspects = |order: &[usize]| -> Vec<culprit::Mod<'_>> {
+        order
+            .iter()
+            .map(|&index| {
+                let id = mods[index].manifest.id.as_str();
+                let place = |id: &str| {
+                    let mut order = order.iter();
+                    order.position(|&other| mods[other].manifest.id == id)
+                };
+                // One whose ready-made build isn't used after all was never checked against this
+                // game.
+                let untested = untested.iter().any(|m| m == id)
+                    || (sdk.is_some()
+                        && projects[index].bundle.native().horizon != revision
+                        && !fitted.iter().any(|m| m == id));
+                culprit::Mod {
+                    id,
+                    package: &projects[index].package,
+                    blameable: untested || fitted.iter().any(|m| m == id),
+                    untested,
+                    needs: declared[index]
+                        .iter()
+                        .filter(|dependency| !dependency.optional)
+                        .filter_map(|dependency| place(&dependency.id))
+                        .collect(),
+                }
+            })
+            .collect()
+    };
+    let compiled = |ready: &std::collections::BTreeMap<_, _>| -> Result<Compiled<'_>, Failed> {
+        let compiled = Compiled::of(&mods, &declared, &resolution, |id| !ready.contains_key(id))?;
+        if let Some(reason) = prebuilt::refusal(&compiled.projects, &compiled.declared) {
+            let refused = suspects(&compiled.order)
+                .iter()
+                .filter(|m| m.blameable && Some(m.id) == reason.mod_id())
+                .map(|m| m.id.to_owned())
+                .collect();
+            let found = culprit::Found {
+                mods: refused,
+                error: None,
             };
-            let untested = untested.iter().any(|m| m == id);
-            culprit::Mod {
-                id,
-                package: &projects[index].package,
-                blameable: untested || fitted.iter().any(|m| m == id),
-                untested,
-                needs: declared[index]
-                    .iter()
-                    .filter(|dependency| !dependency.optional)
-                    .filter_map(|dependency| place(&dependency.id))
-                    .collect(),
-            }
-        })
-        .collect();
+            return Err(blame_on(reason.to_string().into(), found));
+        }
+        Ok(compiled)
+    };
     // A server export leaves nothing out.
     if target == Target::Client {
         // Without the list nothing is known about a revision, and the build says so below.
@@ -3308,7 +3413,12 @@ fn pipeline(
             let has = listed(|lists| Ok(lists.releases()?.objects.contains_key(&key)));
             revision == MIXINS_REV || has.unwrap_or(true)
         };
-        if let Some(bundle) = unlisted_mixins(&mods, known) {
+        let compiled: Vec<Bundle> = mods
+            .iter()
+            .filter(|b| !ready.contains_key(&b.manifest.id))
+            .cloned()
+            .collect();
+        if let Some(bundle) = unlisted_mixins(&compiled, known) {
             let id = &bundle.manifest.id;
             let why = trf(
                 "{mod} is switched off here: it was made with mod tools that Horizon doesn't know, so it can't be built together with your other mods. Its author has to build it again with the current ones.",
@@ -3364,27 +3474,17 @@ fn pipeline(
         options.external_source,
         &requested,
     )?;
-    if let Some(reason) = prebuilt::refusal(&projects, &declared) {
-        let refused = suspects
-            .iter()
-            .filter(|m| m.blameable && Some(m.id) == reason.mod_id())
-            .map(|m| m.id.to_owned())
-            .collect();
-        let found = culprit::Found {
-            mods: refused,
-            error: None,
-        };
-        return Err(blame_on(reason.to_string().into(), found));
-    }
+    let mut compiling = compiled(&ready)?;
     // Reuse only after the current policy, fit and consent checks. The version covers every
     // requested mod, but isolation can change which of them the executable actually contains.
     let directory = target.directory(&version);
     let marker = directory.join(".installed");
-    let kept = (marker.is_file() && directory.join(target.binary()).is_file())
-        .then(|| about_in(&directory))
-        .flatten()
-        .filter(|record| {
-            record.target == target
+    let kept =
+        (options.pack.is_none() && marker.is_file() && directory.join(target.binary()).is_file())
+            .then(|| about_in(&directory))
+            .flatten()
+            .filter(|record| {
+                record.target == target
                 && record.horizon == revision
                 && left_out
                     .iter()
@@ -3396,7 +3496,7 @@ fn pipeline(
                     !matches!(old.why, Why::Unfit(_) | Why::Newer(_) | Why::DidNotBuild(None))
                         || left_out.iter().any(|left| left.id == old.id)
                 })
-        });
+            });
     timed("native.lookup", lookup)?;
     check_cancelled()?;
     if !approval::granted(&backend::Settings::load(), &authorization.grant) {
@@ -3423,61 +3523,78 @@ fn pipeline(
             profile,
             secs: started.elapsed().as_secs(),
             left_out: record.left_out,
+            packed: Vec::new(),
         });
     }
     timed("Planning the build", started)?;
     let fetching = std::time::Instant::now();
-    let (game, sdk_index_sha256) = {
-        let local = developer_key
-            .is_some()
-            .then(|| std::env::var_os(prebuilt::DEVELOPER_SDK))
-            .flatten()
-            .map(PathBuf::from);
-        match (local, &sdk) {
-            (Some(local), _) => (prebuilt::developer(&revision, target, &local)?, None),
-            (None, sdk) => {
-                // A developer install without its own prebuilt game uses its commit's SDK
-                // release, when one is published.
-                let fetched;
-                let sdk = match sdk {
-                    Some(sdk) => sdk,
-                    None => {
-                        check_cancelled()?;
-                        fetched = sdk_cache::index(&sdk_base, &revision)
-                            .map_err(refused_unless_stopped)?;
-                        &fetched
-                    }
-                };
-                let shown = sdk.shown();
-                let package = sdk_cache::slices(
-                    lease,
-                    sdk,
-                    &sdk_base,
-                    prebuilt::Route::of(&projects),
-                    target,
-                    // Nothing to fetch (every slice kept from an earlier build) is said as such,
-                    // never as a download of nothing.
-                    &|got: sdk_cache::Fetched| {
-                        progress(match got.total {
-                            0 => Step::ToolsKept {
-                                build: shown.clone(),
-                            },
-                            total => Step::Tools {
-                                build: shown.clone(),
-                                done: got.done,
-                                total,
-                            },
-                        })
-                    },
-                    &check_cancelled,
-                )
-                .map_err(refused)?;
-                // Include the index actually used for these slices, even when
-                // a developer checkout fell back to the published SDK.
-                (package, Some(sdk.sha256().to_owned()))
+    // The developer install without its own prebuilt game uses its commit's SDK release, when one
+    // is published.
+    let mut fetched = None;
+    let local = developer_key
+        .is_some()
+        .then(|| std::env::var_os(prebuilt::DEVELOPER_SDK))
+        .flatten()
+        .map(PathBuf::from);
+    let mut fetch =
+        |route: prebuilt::Route| -> Result<(prebuilt::Package, Option<String>), Failed> {
+            if let Some(local) = &local {
+                return Ok((prebuilt::developer(&revision, target, local)?, None));
             }
+            let sdk = match (&sdk, &mut fetched) {
+                (Some(sdk), _) => sdk,
+                (None, Some(sdk)) => sdk,
+                (None, fetched) => {
+                    check_cancelled()?;
+                    fetched.insert(
+                        sdk_cache::index(&sdk_base, &revision).map_err(refused_unless_stopped)?,
+                    )
+                }
+            };
+            let shown = sdk.shown();
+            let package = sdk_cache::slices(
+                lease,
+                sdk,
+                &sdk_base,
+                route,
+                target,
+                // Nothing to fetch (every slice kept from an earlier build) is said as such,
+                // never as a download of nothing.
+                &|got: sdk_cache::Fetched| {
+                    progress(match got.total {
+                        0 => Step::ToolsKept {
+                            build: shown.clone(),
+                        },
+                        total => Step::Tools {
+                            build: shown.clone(),
+                            done: got.done,
+                            total,
+                        },
+                    })
+                },
+                &check_cancelled,
+            )
+            .map_err(refused)?;
+            // Include the index actually used for these slices, even when
+            // a developer checkout fell back to the published SDK.
+            Ok((package, Some(sdk.sha256().to_owned())))
+        };
+    let (mut game, mut sdk_index_sha256) = fetch(prebuilt::Route::of(&compiling.projects))?;
+    // A ready-made build plays beside the very libraries it was linked to. A game compiled again
+    // from the same commit, as a developer's is, has others.
+    let sdk_digest = ready::sdk_digest(&game)?;
+    if ready.values().any(|build| build.sdk_sha256 != sdk_digest) {
+        append_log(tr(
+            "Some ready-made builds were made with another compile of this game, and aren't used.",
+        ))?;
+        ready = choose(&|build| build.sdk_sha256 == sdk_digest)?;
+        let before = prebuilt::Route::of(&compiling.projects);
+        compiling = compiled(&ready)?;
+        let route = prebuilt::Route::of(&compiling.projects);
+        if route != before {
+            (game, sdk_index_sha256) = fetch(route)?;
         }
-    };
+    }
     timed("Checking the prebuilt game", fetching)?;
     check_cancelled()?;
     progress(Step::Plan(Plan::Prebuilt, profile));
@@ -3522,8 +3639,52 @@ fn pipeline(
         Target::Client => rust_toolchain::linker(),
         Target::Server => rust_toolchain::linker_server(),
     };
-    {
+    let place = |name: &str| mods.iter().find(|b| b.manifest.id == name);
+    let all_ids: Vec<String> = mods.iter().map(|b| b.manifest.id.clone()).collect();
+    let ready_mods: Vec<(&Path, &horizon_platform::mod_package::prebuilt::Build)> = resolution
+        .order
+        .iter()
+        .filter_map(|&index| {
+            let build = ready.get(&mods[index].manifest.id)?;
+            Some((mods[index].dir.as_path(), build))
+        })
+        .collect();
+    for (_, build) in &ready_mods {
+        append_log(&trf(
+            "{mod}: using its ready-made build.",
+            &[("mod", &build.id)],
+        ))?;
+    }
+    if compiling.projects.is_empty() && !ready_mods.is_empty() {
+        // Nothing to compile: no Rust, no linker, and only the game's own libraries.
+        progress(Step::Install);
+        let installing = std::time::Instant::now();
+        let mut libraries =
+            prebuilt::game_libraries(&prebuilt::identity(&game.runtime)?, &game.runtime)?;
+        libraries.extend(ready::libraries(&ready_mods, &libraries)?);
+        let ordered: Vec<_> = resolution.order.iter().map(|&i| mods[i].clone()).collect();
+        install(
+            base,
+            &version,
+            target,
+            &prebuilt::executable(&game),
+            &libraries,
+            &about("ready", &internals::Catalog::read(&game.api)?, &[]),
+            &ordered,
+            progress,
+        )?;
+        timed("Installing the build", installing)?;
+    } else {
         let game = &game;
+        let Compiled {
+            projects,
+            declared,
+            resolution: compiled_resolution,
+            order,
+        } = compiling;
+        let suspects = suspects(&order);
+        let everything = &resolution;
+        let resolution = compiled_resolution;
         let checking = std::time::Instant::now();
         linker()?;
         let rust = rust_toolchain::install_until(|f| progress(Step::Rust(f)), &check_cancelled)?;
@@ -3572,6 +3733,7 @@ fn pipeline(
             .collect::<Result<Vec<_>, _>>()
             .map_err(|error| error.to_string())?;
         let compile = |purpose: approval::Compilation,
+                       (route, patching): (prebuilt::Route, prebuilt::Patching<'_>),
                        projects: &[api::Project<'_>],
                        declared: &[Vec<dependencies::Dependency>],
                        resolution: &dependencies::Resolution,
@@ -3614,8 +3776,17 @@ fn pipeline(
                 },
                 &|done, total| progress(Step::PrebuiltMods(Some((done, total)))),
                 progress,
+                patching,
             )
         };
+        let shared_functions = ready::functions(&ready);
+        let whole = (
+            route,
+            prebuilt::Patching {
+                only: None,
+                shared_functions: Some(&shared_functions),
+            },
+        );
         // Some of the mods, given as places in `resolution.order`, on the same route and into
         // the same folders, so that only what changed compiles again.
         let compile_some = |places: &[usize]| -> Result<(), Stopped> {
@@ -3649,6 +3820,7 @@ fn pipeline(
             };
             let built = compile(
                 approval::Compilation::Diagnostic,
+                whole,
                 &projects,
                 &declared,
                 &resolution,
@@ -3660,14 +3832,98 @@ fn pipeline(
             }
             built
         };
+        if let Some(pack) = options.pack {
+            // Approving this one command approves the crates of each of its compiles.
+            let explicit = authorization.explicit.get();
+            let game_files: std::collections::BTreeSet<_> =
+                prebuilt::game_libraries(&prebuilt::identity(&game.runtime)?, &game.runtime)?
+                    .iter()
+                    .filter_map(|path| path.file_name().map(std::ffi::OsStr::to_owned))
+                    .collect();
+            let links: Vec<Vec<usize>> = declared
+                .iter()
+                .map(|declared| {
+                    declared
+                        .iter()
+                        .filter_map(|d| mods.iter().position(|b| b.manifest.id == d.id))
+                        .collect()
+                })
+                .collect();
+            let mut keys = std::collections::BTreeMap::new();
+            let mut packed = Vec::new();
+            for group in ready::groups(&resolution.order, &links) {
+                let projects = group
+                    .iter()
+                    .map(|&index| api::Project::read(&mods[index]))
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|error| error.to_string())?;
+                let chosen: Vec<_> = group.iter().map(|&i| declared[i].clone()).collect();
+                let route = prebuilt::Route::of(&projects);
+                let resolution = dependencies::Resolution {
+                    order: (0..group.len()).collect(),
+                    warnings: Vec::new(),
+                };
+                for &index in &group {
+                    let bundle = &mods[index];
+                    let id = bundle.manifest.id.as_str();
+                    authorization.explicit.set(explicit);
+                    let (_, libraries) = compile(
+                        approval::Compilation::Build,
+                        (route, prebuilt::Patching::for_mod(id)),
+                        &projects,
+                        &chosen,
+                        &resolution,
+                        progress,
+                    )?;
+                    let linked = links[index]
+                        .iter()
+                        .map(|&other| {
+                            let id = mods[other].manifest.id.clone();
+                            let key = String::clone(&keys[&id]);
+                            (id, key)
+                        })
+                        .collect();
+                    let own = libraries
+                        .iter()
+                        .find(|path| {
+                            matches!(library_record::kept(path), Ok(Some(row)) if row.mod_id == id)
+                        })
+                        .ok_or_else(|| format!("{id}: the build left no library"))?;
+                    let key = ready::link_key(bundle, route, &revision, &linked, own)?;
+                    keys.insert(id.to_owned(), key.clone());
+                    let files = ready::assemble(
+                        bundle,
+                        &linked,
+                        key,
+                        (&revision, &sdk_digest),
+                        &libraries,
+                        &game_files,
+                    )?;
+                    packed.push(ready::write(bundle, files, pack)?);
+                }
+            }
+            let _ = fs::remove_dir_all(&incoming);
+            return Ok(Built {
+                version: String::new(),
+                plan: Plan::Prebuilt,
+                profile,
+                secs: started.elapsed().as_secs(),
+                left_out,
+                packed,
+            });
+        }
         let (binary, libraries) = match compile(
             approval::Compilation::Build,
+            whole,
             &projects,
             &declared,
             &resolution,
             progress,
         ) {
-            Ok(built) => built,
+            Ok((binary, mut libraries)) => {
+                libraries.extend(ready::libraries(&ready_mods, &libraries)?);
+                (binary, libraries)
+            }
             // A server export leaves nothing out.
             Err(error) if target == Target::Server => return Err(error.into()),
             Err(error) => {
@@ -3687,7 +3943,16 @@ fn pipeline(
         check_cancelled()?;
         progress(Step::Install);
         let installing = std::time::Instant::now();
-        let ordered: Vec<_> = resolution.order.iter().map(|&i| mods[i].clone()).collect();
+        // In the order of the whole set, the ready-made ones among the compiled.
+        let ordered: Vec<_> = everything
+            .order
+            .iter()
+            .filter_map(|&index| {
+                let id = &all_ids[index];
+                let compiled = mods.iter().find(|b| b.manifest.id == *id);
+                compiled.or_else(|| place(id)).cloned()
+            })
+            .collect();
         install(
             base,
             &version,
@@ -3711,7 +3976,46 @@ fn pipeline(
         profile,
         secs: started.elapsed().as_secs(),
         left_out,
+        packed: Vec::new(),
     })
+}
+
+/// The mods of a build that compile, with their places in it renumbered.
+struct Compiled<'a> {
+    projects: Vec<api::Project<'a>>,
+    declared: Vec<Vec<dependencies::Dependency>>,
+    resolution: dependencies::Resolution,
+    /// Each one's place among all of the build's mods.
+    order: Vec<usize>,
+}
+
+impl<'a> Compiled<'a> {
+    fn of(
+        mods: &'a [Bundle],
+        declared: &[Vec<dependencies::Dependency>],
+        resolution: &dependencies::Resolution,
+        compiles: impl Fn(&str) -> bool,
+    ) -> Result<Self, String> {
+        let order: Vec<usize> = resolution
+            .order
+            .iter()
+            .copied()
+            .filter(|&index| compiles(&mods[index].manifest.id))
+            .collect();
+        Ok(Self {
+            projects: order
+                .iter()
+                .map(|&index| api::Project::read(&mods[index]))
+                .collect::<Result<_, _>>()
+                .map_err(|error| error.to_string())?,
+            declared: order.iter().map(|&index| declared[index].clone()).collect(),
+            resolution: dependencies::Resolution {
+                order: (0..order.len()).collect(),
+                warnings: Vec::new(),
+            },
+            order,
+        })
+    }
 }
 
 /// How many times a build compiles again without the mods the compiler's errors were traced to:
@@ -4113,6 +4417,57 @@ pub fn build_server(
         }
         let engine = output.join(Target::Server.binary());
         Ok(std::path::absolute(&engine).unwrap_or(engine))
+    })
+    .map_err(Failed::Other)
+}
+
+/// Compiles the native mods of `folder` against the game build of `base` for this computer, and
+/// writes each one's package with that ready-made build in it, so that players install it without
+/// compiling anything. No instance or version is changed.
+pub fn pack(
+    base: &str,
+    folder: &Path,
+    pack: &Pack,
+    diagnostics: Diagnostics,
+    progress: impl Fn(Step),
+    registry_consent: impl Fn(&RegistryInventory) -> bool,
+) -> Result<Vec<Packed>, Failed> {
+    require_consent()?;
+    CANCEL.store(false, Ordering::Relaxed);
+    let _lists = Operation::start();
+    logged(String::clone, &progress, |cache| {
+        require_consent().map_err(String::from)?;
+        let lease = cache.map_err(str::to_owned)?;
+        // A published package is taken as the folder it was made from.
+        let unpacked = root().join("pack.incoming");
+        clear_incoming(&unpacked)?;
+        let folder = match folder.is_file() {
+            true => {
+                let bundle = horizon_platform::mod_package::index::native::Bundle::read(folder)
+                    .map_err(|e| format!("{}: {e}", folder.display()))?;
+                package::unpack(&unpacked, bundle.files)?;
+                unpacked.as_path()
+            }
+            false => folder,
+        };
+        let built = pipeline(
+            lease,
+            base,
+            folder,
+            Profile::default(),
+            Target::Client,
+            BuildOptions {
+                external_source: true,
+                registry_consent: Some(&registry_consent),
+                diagnostics,
+                pack: Some(pack),
+                ..BuildOptions::default()
+            },
+            &progress,
+        )
+        .map_err(String::from)?;
+        let _ = fs::remove_dir_all(&unpacked);
+        Ok(built.packed)
     })
     .map_err(Failed::Other)
 }
