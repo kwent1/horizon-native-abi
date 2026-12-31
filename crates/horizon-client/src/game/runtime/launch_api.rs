@@ -3,7 +3,7 @@
 //! Update it with: `HORIZON_WRITE_DOCS=1 cargo test -p horizon-client --lib launch_api`.
 
 /// The Launch API's version (docs/api/stability.md): an addition makes the next patch.
-pub const VERSION: &str = "0.1.3";
+pub const VERSION: &str = "0.1.4";
 
 /// One option of the contract: its name, its value's placeholder (none for a flag), what it does.
 pub struct LaunchOption {
@@ -181,7 +181,7 @@ impl std::error::Error for UsageError {}
 /// against, so a launcher offers only what will work.
 fn content() -> serde_json::Value {
     use horizon_mod_package::manifest;
-    serde_json::json!({
+    let mut content = serde_json::json!({
         // 0.1 was the WebAssembly code line: no build runs it any more.
         "mod": { "api": [manifest::API] },
         "native_mod": { "exact_build": true, "rebuild": true },
@@ -191,7 +191,12 @@ fn content() -> serde_json::Value {
         "datapack": { "format": horizon_core::version::DATA_PACK_FORMAT },
         "modpack": { "format": horizon_mod_package::modpack::FORMAT },
         "index": { "schema": horizon_mod_package::index::SCHEMA },
-    })
+    });
+    // Only a build that opens mods with ready-made native libraries has the key.
+    if let Some(native_abi) = horizon_mod_package::abi::support() {
+        content["native_abi"] = serde_json::json!(native_abi);
+    }
+    content
 }
 
 /// `--launch-api`'s reply for a build of this `horizon` version.

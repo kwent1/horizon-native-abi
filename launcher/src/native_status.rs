@@ -925,6 +925,7 @@ fn files_fingerprint_with(home: &Path, list: &str) -> String {
         .into_iter()
         .chain(wasm_hmods(home))
         .flat_map(|p| [p.clone(), p.with_extension("origin.json")])
+        .chain(crate::abi_mods::records(home))
         .chain([home.join("mod-browser.json")])
     {
         let meta = fs::metadata(&path).ok();

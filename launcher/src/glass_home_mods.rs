@@ -7,6 +7,7 @@ use crate::a11y::A11yName;
 use crate::glass_ui::{self as ui, white};
 use build_mode::ModKind;
 use glass_home_lists::Listener;
+use horizon_launcher::abi_mods::Held;
 use horizon_launcher::browser::{self, installed, Project};
 use horizon_launcher::github_mods;
 use horizon_theme::glass::{ink, radius};
@@ -23,6 +24,7 @@ impl Launcher {
             .selected_instance()
             .map(|i| i.name.clone())
             .unwrap_or_default();
+        let horizon = self.mods.java.is_none();
         let m = &self.instance_mods;
         let count = m.list.len();
         let mut body = div().flex().flex_col();
@@ -40,7 +42,15 @@ impl Launcher {
                     .child(trf("No mods in {name} yet.", &[("name", &name)]))
                     .child(
                         ui::link("instance-mods-find", tr("Find mods"), &t).on_click(find_mods(cx)),
-                    ),
+                    )
+                    .children(horizon.then(|| {
+                        ui::link("instance-mods-file", tr("Add a file"), &t).on_click(cx.listener(
+                            |this, _: &ClickEvent, _, cx| {
+                                this.ready_choose(cx);
+                                cx.notify();
+                            },
+                        ))
+                    })),
             );
         }
         let note = match count {
@@ -155,6 +165,16 @@ impl Launcher {
                     .children(remove_selected)
                     .children(update_all)
                     .children(remove_missing)
+                    .children(horizon.then(|| {
+                        ui::quiet("instance-mods-file", tr("Add a file"), 36., &t)
+                            .tooltip(ui::tip(tr(
+                                "A ready-made native mod (.hmod) you downloaded",
+                            )))
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.ready_choose(cx);
+                                cx.notify();
+                            }))
+                    }))
                     .child(
                         ui::quiet_icon(
                             "instance-mods-add",
@@ -287,7 +307,7 @@ impl Launcher {
         } else if let Some(error) = &row.error {
             error.clone()
         } else {
-            let base = if let Some(origin) = row.native.as_ref().and_then(|n| n.origin.as_ref()) {
+            let base = if let Some(origin) = row.origin() {
                 trf("from GitHub: {source}", &[("source", &origin.label())])
             } else {
                 match &row.entry {
@@ -353,16 +373,12 @@ impl Launcher {
         let dim = 0.5 + 0.5 * lit.clamp(0., 1.);
         // A GitHub mod keeps its Update (or Check for updates) and Source on the row.
         let github = row
-            .native
-            .as_ref()
-            .and_then(|n| n.origin.as_ref())
+            .origin()
             .map(|origin| self.github_actions(origin, busy || self.github.busy(), cx));
         let destination = (row.entry.as_ref())
             .and_then(installed_destination)
             .or_else(|| {
-                row.native
-                    .as_ref()
-                    .and_then(|n| n.origin.as_ref())
+                row.origin()
                     .map(|origin| ModDestination::External(origin.source_url()))
             });
         let menu = self.mod_menu(&row, busy, cx);
@@ -394,9 +410,10 @@ impl Launcher {
                     &t,
                 )
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    match &switch_row.native {
-                        Some(native) => this.switch_native_mod(native, switch_row.on),
-                        None => this.switch_mod(&switch_row),
+                    match (&switch_row.ready, &switch_row.native) {
+                        (Some(ready), _) => this.ready_switch(ready, cx),
+                        (_, Some(native)) => this.switch_native_mod(native, switch_row.on),
+                        _ => this.switch_mod(&switch_row),
                     }
                     cx.notify();
                 }))
@@ -540,7 +557,13 @@ impl Launcher {
             .as_deref()
             .and_then(|id| left_out.iter().find(|l| l.id == id));
         let refused = self.instance_mods.refused.get(&row.file);
+        let held = row.ready.as_ref().and_then(|r| r.held.as_ref());
         let (word, color) = match id.as_deref() {
+            _ if row.error.as_deref() == Some(ready_mods::waiting()) => {
+                (tr("Needs permission"), ui::warn())
+            }
+            _ if row.on && held == Some(&Held::Permission) => (tr("Needs permission"), ui::warn()),
+            _ if row.on && held.is_some() => (tr("Does not fit"), ui::warn()),
             _ if row.missing => (tr("File missing"), ui::warn()),
             _ if !row.on => (tr("Off"), white(ink::QUIET)),
             _ if row.error.is_some() => (tr("Failed"), ui::danger()),
@@ -584,6 +607,7 @@ impl Launcher {
             .id(SharedString::from(format!("mod-status-{}", row.file)));
         // Nothing here grants the permission: say where it is asked for.
         let shown = match left {
+            _ if row.on && held.is_some() => self.with_reason(shown, held.map_or("", Held::reason)),
             Some(left) => self.with_reason(shown, &left.label()),
             None if word == tr("Missing dependency") => self.with_reason(
                 shown,
@@ -773,7 +797,28 @@ impl Launcher {
                 })),
             );
         }
-        if let Some(origin) = row.native.as_ref().and_then(|n| n.origin.as_ref()) {
+        if let Some((id, back)) = row
+            .ready
+            .as_ref()
+            .and_then(|r| Some((r.installed.id.clone(), r.installed.previous.as_ref()?)))
+        {
+            menu = menu.child(
+                item(
+                    "rollback",
+                    trf("Go back to {version}", &[("version", &back.version)]).into(),
+                    tr("The version you had before").to_string(),
+                    busy,
+                )
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.mods.route_open = None;
+                    if !busy {
+                        this.ready_rollback(&id);
+                    }
+                    cx.notify();
+                })),
+            );
+        }
+        if let Some(origin) = row.origin() {
             let url = origin.source_url();
             menu = menu.child(
                 item(
@@ -914,6 +959,9 @@ impl Launcher {
         let Some(_lock) = horizon_launcher::browser::try_lock_home(&home) else {
             return Err(tr("Wait for the current operation to finish.").into());
         };
+        if let Some(ready) = &row.ready {
+            return horizon_launcher::abi_mods::remove(&home, &ready.installed.id);
+        }
         match (&row.native, &row.entry) {
             (Some(n), _) if n.origin.is_some() => github_mods::remove_installed(&home, n),
             (_, Some(e)) if row.missing => forget_missing_result(

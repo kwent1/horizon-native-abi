@@ -108,6 +108,75 @@ jobs:
           cargo test --locked -p horizon-mod-package --lib abi
           cargo test --locked -p cargo-horizon-mod --bin cargo-horizon-mod abi
           python tools/native_abi_package.py
+  # A ready-made mod in the real launcher: built here, then used on a computer without Rust.
+  launcher:
+    name: launcher build (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix: *systems
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - *checkout
+      - *python
+      - *rust
+      - name: Install the launcher's system libraries
+        if: runner.os == 'Linux'
+        run: >-
+          sudo apt-get update && sudo apt-get install -y libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev
+          libfontconfig-dev libvulkan-dev libasound2-dev libudev-dev
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: |
+            .
+            launcher
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Test installing, updating and rolling back
+        run: cargo test --locked --manifest-path launcher/Cargo.toml --lib -- abi_mods github_mods
+      - name: Build the launcher, two versions of a mod and a loader
+        run: python tools/launcher_abi_mod.py build abi-clean
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: abi-clean-${{ matrix.name }}
+          path: abi-clean
+          retention-days: 1
+  clean:
+    name: no Rust (${{ matrix.name }})
+    needs: launcher
+    if: ${{ !cancelled() }}
+    runs-on: ${{ matrix.os }}
+    # A bare system on Linux. The others are GitHub's images with Rust taken off.
+    container: ${{ matrix.name == 'linux' && 'ubuntu:24.04' || '' }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix: *systems
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - *checkout
+      - name: Install what every desktop Linux has
+        if: runner.os == 'Linux'
+        run: >-
+          apt-get update && apt-get install -y python3 libxkbcommon-x11-0 libwayland-client0 libx11-xcb1
+          libfontconfig1 libvulkan1 libasound2t64 libudev1
+      - name: Remove Rust
+        if: runner.os != 'Linux'
+        run: |
+          rustup self uninstall -y || true
+          rm -rf "$HOME/.cargo" "$HOME/.rustup"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: abi-clean-${{ matrix.name }}
+          path: abi-clean
+      - name: Install, update, roll back and run a mod
+        run: |
+          chmod +x abi-clean/*
+          "$(command -v python3 || command -v python)" tools/launcher_abi_mod.py check abi-clean
   rules:
     name: repository rules
     runs-on: ubuntu-24.04

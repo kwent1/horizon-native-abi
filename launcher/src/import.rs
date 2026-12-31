@@ -40,6 +40,8 @@ pub enum Dropped {
     Pack(packs::Kind),
     /// A data pack: it goes into a world.
     DataPack,
+    /// A native mod with ready-made libraries ([`crate::abi_mods`]), for the selected instance.
+    ReadyMod,
     /// A game build: a `horizon-client` program, or a release archive or an
     /// Actions artifact around one. `build_import` installs it as its own
     /// version beside the releases, so a build can be played without waiting
@@ -97,6 +99,7 @@ pub fn what(file: &Path) -> Result<Dropped, String> {
                 false => Dropped::Instance,
             });
         }
+        Some("hmod") if crate::abi_mods::is_package(file) => return Ok(Dropped::ReadyMod),
         Some("zip") => {}
         // A build for Linux or macOS is named `horizon-client` with no
         // extension, so a file nothing else claims is read before giving up.
