@@ -27,6 +27,8 @@ VERSION = "developer-ready-made-check"
 EXE = ".exe" if sys.platform == "win32" else ""
 # `line_first` asks to be before `line_high`; the others go by their numbers.
 STARTS = ["first", "high", "low", "user", "crate 42"]
+# One mod runs before a function whose inside another one changes.
+MADE = ["high", "inside"]
 RESULTS = " [first] [high] [low]"
 
 sys.path.insert(0, str(ROOT / "tools"))
@@ -103,8 +105,9 @@ class Computer:
         install_base_client(sdk, version)
         if rust:
             # What mixins copy the game's functions out of.
-            subprocess.run(["git", "archive", "-o", str(version / "developer-source.tar"), self.revision], cwd=ROOT,
-                           check=True)
+            # With LF, as the game build's own copy.
+            subprocess.run(["git", "-c", "core.autocrlf=false", "-c", "core.eol=lf", "archive",
+                            "-o", str(version / "developer-source.tar"), self.revision], cwd=ROOT, check=True)
         (version / ".installed").touch()
         homes = {key: root / key.lower() for key in ("HOME", "HORIZON_HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME",
                                                      "XDG_CACHE_HOME", "HORIZON_LAUNCHER_TRASH",
@@ -159,10 +162,11 @@ class Computer:
         starts = re.findall(r"ready: head (.+), dedicated true", done.stdout)
         if starts != STARTS:
             sys.exit(f"the changes to the start ran as {starts}, not {STARTS}")
-        inside = re.escape(str(Path("none") / "inside"))
-        if not re.search(rf"game files are missing: no horizon-resources\.json in .*{inside}\n[^\n]*(\n[^\n]*)*"
-                         + re.escape(RESULTS), done.stdout):
-            sys.exit(f"the message has no changed folder, or its end isn't{RESULTS}")
+        made = re.findall(r"ready: made (\w+)", done.stdout)
+        if made != MADE:
+            sys.exit(f"the changes around and inside one function ran as {made}, not {MADE}")
+        if not re.search(r"(?s)game files are missing: no horizon-resources\.json in .*" + re.escape(RESULTS), done.stdout):
+            sys.exit(f"the message doesn't end with{RESULTS}")
         print("The mods' changes ran in their order.")
 
 
