@@ -5,12 +5,16 @@ mod allocations;
 mod conformance;
 #[path = "shared/probe.rs"]
 mod reference;
+#[cfg(feature = "shape-fixtures")]
 #[path = "shared/tests/shape_exports.rs"]
 mod shape_exports;
+#[cfg(feature = "shape-fixtures")]
 #[path = "shared/tests/shape_imports.rs"]
 mod shape_imports;
+#[cfg(feature = "shape-fixtures")]
 #[path = "shared/tests/shape_parts.rs"]
 mod shape_parts;
+#[cfg(feature = "shape-fixtures")]
 #[path = "shared/tests/shape_special.rs"]
 mod shape_special;
 use horizon_mod_native_bridge::Module;
@@ -161,6 +165,7 @@ fn load(path: &str, digest: &str) -> &'static libloading::Library {
     Box::leak(Box::new(library))
 }
 
+#[cfg(feature = "shape-fixtures")]
 fn compare_shapes(args: &[String]) {
     use horizon_mod_native_bridge::conformance::{conformance_shapes, missing_conformance_shapes};
     struct Print;
@@ -247,8 +252,13 @@ fn main() {
     );
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     if args.first().map(String::as_str) == Some("--shape-fixtures") {
-        compare_shapes(&args[1..]);
-        return;
+        #[cfg(feature = "shape-fixtures")]
+        {
+            compare_shapes(&args[1..]);
+            return;
+        }
+        #[cfg(not(feature = "shape-fixtures"))]
+        panic!("build compare with --features host,shape-fixtures");
     }
     assert!(
         matches!(args.len(), 2 | 4),

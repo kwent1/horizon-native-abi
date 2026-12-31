@@ -140,6 +140,11 @@ python tools/native_frame_bench/analyze_bridge.py bridge.csv
 
 ### Untimed differential API shape fixtures
 
+The comparator's explicit `shape-fixtures` feature opts into the SDK's
+thread-local registration snapshots for independent fixture runs. Ordinary
+bridge library tests, sanitizer runs, guest builds and the benchmark leave
+that feature off and use the production registration lifetime.
+
 The additional `shape_probe` compiles the *same* Rust source as a native C-ABI
 library and as a trusted, exact-SDK Rust control. The control uses a
 `cdylib` container with a single explicitly named Rust-ABI factory: the
@@ -174,7 +179,7 @@ On Linux, with an isolated Cargo target directory if desired:
 
 ```sh
 cargo build --locked -p horizon-mod-native-bridge --features guest --example shape_probe
-cargo rustc --locked -p horizon-mod-native-bridge --features host --example compare --message-format=json-render-diagnostics > shape-cargo-events.jsonl
+cargo rustc --locked -p horizon-mod-native-bridge --features host,shape-fixtures --example compare --message-format=json-render-diagnostics > shape-cargo-events.jsonl
 out="${CARGO_TARGET_DIR:-target}/debug/examples"
 python tools/native_frame_bench/build_bridge_control.py shape-cargo-events.jsonl "$out/libpinned_shape_probe.so" --shape-fixtures
 python tools/native_frame_bench/replay_shape_fixtures.py --host "$out/compare" --abi "$out/libshape_probe.so" --rust "$out/libpinned_shape_probe.so"

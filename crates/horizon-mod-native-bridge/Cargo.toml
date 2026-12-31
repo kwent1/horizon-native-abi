@@ -10,6 +10,9 @@ description = "Experimental generated native ABI for the Horizon mod API"
 [features]
 guest = ["mod_api/native-guest"]
 host = ["mod_api/native-bridge", "dep:log", "dep:libloading", "dep:horizon-core", "dep:serde_json", "dep:horizon-mod-api-gen"]
+# Only the standalone shape comparator needs independent registration snapshots.
+# Keep ordinary bridge tests and the production SDK on the process-owned tables.
+shape-fixtures = ["mod_api/testing"]
 
 [dependencies]
 horizon-core = { path = "../horizon-core", optional = true }
@@ -20,7 +23,6 @@ libloading = { version = "0.8", optional = true }
 
 [dev-dependencies]
 horizon-mod-runtime = { path = "../horizon-mod-runtime" }
-mod_api = { package = "horizon-mod-api", path = "../horizon-mod-api", features = ["testing"] }
 sha2 = "0.10"
 
 [build-dependencies]

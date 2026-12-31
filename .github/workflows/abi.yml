@@ -112,7 +112,7 @@ jobs:
             *) probe=libgenerated_probe.so shapes=libshape_probe.so pinned=libpinned_shape_probe.so exe= link=() ;;
           esac
           # Built after the mod and with other features, as a separate host would be.
-          cargo rustc "${build[@]}" --features host --example compare --message-format=json-render-diagnostics ${link[@]+"${link[@]}"} > shape-cargo-events.jsonl
+          cargo rustc "${build[@]}" --features host,shape-fixtures --example compare --message-format=json-render-diagnostics ${link[@]+"${link[@]}"} > shape-cargo-events.jsonl
           out=target/debug/examples
           python tools/native_frame_bench/replay_bridge.py --host "$out/compare$exe" --probe "$out/$probe"
           python tools/native_frame_bench/build_bridge_control.py shape-cargo-events.jsonl "$out/$pinned" --shape-fixtures
