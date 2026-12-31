@@ -1,8 +1,9 @@
 # Horizon
 
-> **Handover, 31 December 2026.** At kwent's request, the "Horizon ABI" project (`chan_01DTQTA5UxtRMZRxRcuvp39s`) now finishes the work in this repository.
+> **Handover, 31 December 2026.** At kwent's request, the "Horizon ABI" project (`chan_01DTQTA5UxtRMZRxRcuvp39s`) finishes the work in this repository, together with Astra.
+> **Astra: welcome, start with [issue 16](https://github.com/kwent1/horizon-native-abi/issues/16).** It lists the free tasks, what is already taken and how to work beside us.
+> **Agents of the "Horizon ABI" project:** ignore this note and carry on. Issue 16 lists what is left to Astra.
 > **Agents from any other project or session: stop.** Push unfinished work to a new branch, merge nothing, and list the branch in [issue 7](https://github.com/kwent1/horizon-native-abi/issues/7).
-> **Agents of the "Horizon ABI" project:** ignore this note and carry on.
 
 Minecraft: Java Edition 26.4.1 in Rust (wgpu). Vanilla is the spec; internal perf changes stay vanilla-compatible ([CONTRIBUTING.md](CONTRIBUTING.md#when-it-doesnt-have-to-be-11)).
 Crates, file map, `Game` layout, and server-thread details: [docs/architecture.md](docs/architecture.md).

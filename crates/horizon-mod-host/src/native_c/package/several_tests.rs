@@ -117,7 +117,7 @@ fn several_mods_share_a_game_and_one_that_fails_leaves_the_others() {
     let mut native = Runtime::default();
     let mut mods = Vec::new();
     let game = scratch.join("game");
-    let installed = install_paths(&paths, &game, &mut native, &mut mods).unwrap();
+    let installed = install_paths(&paths, Side::Client, &game, &mut native, &mut mods).unwrap();
     let [(id, why)] = &installed.refused[..] else {
         panic!("{:?}", installed.refused)
     };

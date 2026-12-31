@@ -1,6 +1,7 @@
 //! Experimental native transport over Horizon's generated mod API.
 //! No Rust values, references or allocators are shared between images.
-#![cfg(not(target_arch = "wasm32"))]
+// Without a side there is nothing to link, as in a build of the whole workspace.
+#![cfg(all(not(target_arch = "wasm32"), any(feature = "guest", feature = "host")))]
 use mod_api::wire;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
@@ -16,6 +17,9 @@ use host::{
 #[cfg(feature = "host")]
 pub use host::{Module, inventory};
 #[cfg(feature = "host")]
+#[doc(hidden)]
+pub mod conformance;
+#[cfg(feature = "host")]
 #[allow(dead_code, unused, unsafe_op_in_unsafe_fn, clippy::all)]
 mod boundary {
     include!(concat!(env!("OUT_DIR"), "/native.rs"));
@@ -24,7 +28,10 @@ mod boundary {
 #[path = "../../horizon-mod-wasm/src/prepared.rs"]
 mod prepared;
 
+/// The compiler's actual target, kept for the experimental directory and Rust build identities.
 pub const TARGET: &str = env!("BRIDGE_TARGET");
+/// The stable generated C ABI package platform, not an exact Rust compiler identity.
+pub const PACKAGE_TARGET: &str = env!("BRIDGE_PACKAGE_TARGET");
 pub const VERSION: u32 = 1;
 const BAD_CALL: i32 = -1;
 const PANIC: i32 = -2;
@@ -84,7 +91,7 @@ impl Descriptor {
         Self {
             size: size_of::<Self>() as u32,
             version: VERSION,
-            target: wire::layout_name(TARGET),
+            target: wire::layout_name(PACKAGE_TARGET),
             core: mod_api::native_core_layout(),
             revision: wire::REVISION,
             reserved: 0,
