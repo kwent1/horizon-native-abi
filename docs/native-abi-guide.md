@@ -60,7 +60,7 @@ What is different from a mod compiled with the game:
 
 ## Make one
 
-You need this repository checked out, Rust and Python 3.11 or later.
+You need this repository checked out beside your mod's folder, and Rust for your own editing and checking.
 
 **1. The mod.** An ordinary library crate:
 
@@ -229,7 +229,6 @@ A panic shows more with `RUST_BACKTRACE=1`. To see names instead of addresses, c
 ## Working on a mod day to day
 
 - `cargo check` in the mod's folder is the fastest loop. It needs neither a game nor a package.
-- Without `--release` the library compiles faster and runs slower. Pack it from the `debug` folder in the same way.
 - Replacing a library takes a restart of the game. Turning the mod off and on keeps the old one.
 - Compile all platforms on a build service, with the same commit and the same manifest file. Make sure Git doesn't
   change line endings of the manifest: `horizon-mod.toml -text` in `.gitattributes`.
