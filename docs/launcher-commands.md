@@ -146,15 +146,15 @@ MCP: `native_lock`.
 
 ## `horizon-launcher native-pack`
 
-Make ready-made native mods: compile each one for this computer's platform and put the result into its .hmod, so that players install it without Rust and without compiling.
+Make ready-made native mods: compile each one for this computer's platform and put the result into its .hmod, so that players install it without Rust and without compiling. A mod with `[abi]` in its manifest runs on every compatible version of the game, one with `[native]` on the version it is made for.
 
     horizon-launcher native-pack --output <DIR> <FOLDER>
 
-- `FOLDER`: A mod folder, a folder of them, or a .hmod
+- `FOLDER`: A mod folder, a folder of them, or a .hmod; for a mod with `[abi]`, also its manifest
 - `--output`: Where the finished .hmod files go
-- `--version`: The installed version to make the mods for (default: the newest installed one)
+- `--version`: The installed version to make the mods for (default: the newest installed one). Not for mods with `[abi]`, which aren't made for one version
 - `--add`: Also take the ready-made builds of this .hmod of the same mod, made on another platform or for another version of the game. Can be given more than once
-- `--without-source`: Leave the source out: the mod then plays only on the versions it has builds for
+- `--without-source`: Leave the source out: a mod with `[native]` then plays only on the versions it has builds for
 - `--trust-native-code`: Approve compiling these mods and the crates they use, this once
 - `--verbose`: Print each command and its full output
 

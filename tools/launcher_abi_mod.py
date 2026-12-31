@@ -11,7 +11,7 @@ import shutil
 import subprocess
 import tempfile
 
-from native_bridge import wrap
+import lab
 
 ROOT = Path(__file__).resolve().parents[1]
 EXE = ".exe" if os.name == "nt" else ""
@@ -40,21 +40,27 @@ def one(files: list[str], *endings: str) -> str:
     return next(f for f in files if f.endswith(endings) and not f.endswith((".rlib", ".rmeta", ".pdb")))
 
 
+def isolated(scratch: Path) -> dict[str, str]:
+    """The environment of a launcher that keeps everything in `scratch`."""
+    names = {"HORIZON_HOME": "game", "HORIZON_LAUNCHER_HOME": "launcher", "XDG_DATA_HOME": "data",
+             "XDG_CONFIG_HOME": "config", "HORIZON_LAUNCHER_TRASH": "trash",
+             "HORIZON_LAUNCHER_CLIPBOARD": "clipboard", "HORIZON_LAUNCHER_DESKTOP": "desktop"}
+    return lab.game_env(HORIZON_TELEMETRY_URL="off",
+                        **{name: scratch / folder for name, folder in names.items()})
+
+
 def build(out: Path) -> None:
     out.mkdir(parents=True, exist_ok=True)
+    audit = ("--example", "abi_imports") if EXE else ()
     launcher = cargo("--locked", "--manifest-path", "launcher/Cargo.toml",
-                     "--bin", "horizon-launcher", "--example", "start_instance")
+                     "--bin", "horizon-launcher", "--example", "start_instance", *audit)
     game = cargo("--locked", "-p", "horizon-mod-host", "--no-default-features",
                  "--features", "generated-native", "--example", "abi_game")
-    packer = cargo("--locked", "-p", "cargo-horizon-mod", "--bin", "cargo-horizon-mod")
     for made, name in ((launcher, "horizon-launcher"), (launcher, "start_instance"),
                        (game, "abi_game")):
         shutil.copy2(one(made[name], name + EXE), out / (name + EXE))
-    pack = one(packer["cargo-horizon-mod"], "cargo-horizon-mod" + EXE)
-    host = next(line.split()[1] for line in subprocess.run(
-        ["rustc", "-vV"], check=True, stdout=subprocess.PIPE, text=True).stdout.splitlines()
-        if line.startswith("host:"))
     with tempfile.TemporaryDirectory() as scratch:
+        env = isolated(Path(scratch))
         mod = Path(scratch, "mod")
         (mod / "src").mkdir(parents=True)
         (mod / "Cargo.toml").write_text(f"""[package]
@@ -77,16 +83,18 @@ mod_api = {{ package = "horizon-mod-api", path = {json.dumps((ROOT / "crates/hor
                 f'id = "{mod_id}"\nname = "Clean check"\nversion = "{version}"\napi = "0.2"\n'
                 'side = "client"\nlicense = "MIT"\ncapabilities = ["registries"]\n\n'
                 "[abi]\nbridge = 1\n", encoding="utf-8")
-            entry = Path(scratch, "entry")
-            shutil.rmtree(entry, ignore_errors=True)
-            wrap(mod, manifest, entry)
-            shutil.copy2(ROOT / "Cargo.lock", entry / "Cargo.lock")
-            made = cargo("--manifest-path", str(entry / "Cargo.toml"),
-                         "--target-dir", str(Path(scratch, "target")))
-            library = one(made["horizon_native_entry"], ".dll", ".so", ".dylib")
-            subprocess.run([pack, "horizon-mod", "pack-abi", "--manifest", manifest.name,
-                            f"{host}={library}"], cwd=mod, check=True)
-            shutil.move(mod / f"target/horizon-mod/{mod_id}.hmod", out / f"{name}.hmod")
+            # As its author makes it: one command, with the launcher's own Rust.
+            subprocess.run([str(out / ("horizon-launcher" + EXE)), "native-pack", str(manifest),
+                            "--output", str(mod), "--without-source", "--trust-native-code"],
+                           env=env, check=True)
+            packaged = out / f"{name}.hmod"
+            shutil.move(mod / f"{mod_id}.hmod", packaged)
+            if EXE:
+                # Inspect the actual author-built DLL, including ordinal-only
+                # imports, before the package goes to the compiler-free job.
+                # This is read-only evidence, not another DLL search location.
+                inspector = one(launcher["abi_imports"], "abi_imports" + EXE)
+                subprocess.run([inspector, str(packaged)], env=env, check=True)
 
 
 def check(built: Path) -> None:
@@ -94,12 +102,7 @@ def check(built: Path) -> None:
     if found:
         raise SystemExit(f"this computer has Rust on its PATH: {', '.join(found)}")
     scratch = Path(tempfile.mkdtemp(prefix="horizon-abi-clean-")).resolve()
-    names = {"HORIZON_HOME": "game", "HORIZON_LAUNCHER_HOME": "launcher", "XDG_DATA_HOME": "data",
-             "XDG_CONFIG_HOME": "config", "HORIZON_LAUNCHER_TRASH": "trash",
-             "HORIZON_LAUNCHER_CLIPBOARD": "clipboard", "HORIZON_LAUNCHER_DESKTOP": "desktop"}
-    env = {**os.environ, **{name: str(scratch / folder) for name, folder in names.items()},
-           "HORIZON_LAUNCHER_NO_SELF_UPDATE": "1", "HORIZON_NO_AUDIO": "1",
-           "HORIZON_TELEMETRY_URL": "off"}
+    env = isolated(scratch)
     # The stand-in is the installed game, so the launcher asks it which packages it opens.
     version = scratch / "launcher/versions" / TAG
     version.mkdir(parents=True)

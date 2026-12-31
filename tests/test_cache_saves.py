@@ -88,6 +88,9 @@ def step(job, step_id):
 class CacheSaveTests(unittest.TestCase):
     # How each job that can build other code keeps its saves to main's own commit.
     CLASSIFIED = {
+        # Builds the run's own commit. Its fetch brings earlier commits whose mods native_older_mods.py compiles in a
+        # folder of their own, and it saves only on main.
+        "abi.yml bridge",
         # Its `ref` is the caller's: saves only when the caller says `trusted` (see the callers' test below).
         "game-build.yml build",
         "game-build.yml linux",

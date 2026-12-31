@@ -1,31 +1,78 @@
 """Local Windows controller for the experimental real-client flight runs."""
 
-import argparse, hashlib, json, os, shutil, socket, subprocess, time
+import argparse, hashlib, json, os, shutil, socket, subprocess, sys, time
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import lab  # noqa: E402
 
-def request(endpoint, command):
+WORLD_SEED = 314159
+CONTROL_TIMEOUT_S = 90
+# Raw flights contain multiple series per frame. Bound malformed responses
+# without truncating legitimate high-FPS telemetry.
+MAX_CONTROL_REPLY = 64 * 1024 * 1024
+
+
+def request(endpoint, command, *, timeout=CONTROL_TIMEOUT_S):
     addr = json.loads(endpoint.read_bytes())
-    with socket.create_connection(("127.0.0.1", addr["port"]), timeout=90) as conn:
-        f = conn.makefile("rwb")
-        f.write(("auth " + addr["token"] + "\n").encode())
-        f.flush()
-        if not json.loads(f.readline())["ok"]:
+    if (not isinstance(addr, dict) or type(addr.get("port")) is not int
+            or not 1 <= addr["port"] <= 65535
+            or not isinstance(addr.get("token"), str) or len(addr["token"]) != 32
+            or any(c not in "0123456789abcdefABCDEF" for c in addr["token"])):
+        raise ValueError("invalid game control endpoint")
+    if "\n" in command or "\r" in command:
+        raise ValueError("invalid multiline game control command")
+
+    deadline = time.monotonic() + timeout
+
+    def remaining():
+        seconds = deadline - time.monotonic()
+        if seconds <= 0:
+            raise TimeoutError("game control request deadline exceeded")
+        return seconds
+
+    # A socket inactivity timeout alone can be reset indefinitely by a
+    # trickling response. Auth, writes and every read share this one deadline.
+    with socket.create_connection(("127.0.0.1", addr["port"]), timeout=remaining()) as conn:
+        pending = bytearray()
+
+        def send(line):
+            conn.settimeout(remaining())
+            conn.sendall((line + "\n").encode())
+
+        def read_object(limit):
+            scanned = 0
+            while True:
+                remaining()
+                end = pending.find(b"\n", scanned)
+                if end >= 0:
+                    if end + 1 > limit:
+                        raise ValueError("game control reply exceeds size limit")
+                    response = json.loads(pending[:end])
+                    del pending[:end + 1]
+                    if not isinstance(response, dict):
+                        raise ValueError("invalid game control response")
+                    return response
+                if len(pending) >= limit:
+                    raise ValueError("game control reply exceeds size limit")
+                scanned = len(pending)
+                conn.settimeout(remaining())
+                part = conn.recv(min(65536, limit - scanned))
+                if not part:
+                    raise ConnectionError("game control closed before a complete reply")
+                pending.extend(part)
+
+        send("auth " + addr["token"])
+        if read_object(4096).get("ok") is not True:
             raise RuntimeError("control auth failed")
-        f.write((command + "\n").encode())
-        f.flush()
-        response = json.loads(f.readline())
+        send(command)
+        response = read_object(MAX_CONTROL_REPLY)
         if "error" in response:
             raise RuntimeError((command, response["error"]))
         return response
 
 
-def play(base, exe, folder, extra, commands):
-    resources = base / "resources/26.4.1"
-    folder.mkdir(exist_ok=True, parents=True)
-    game = folder / "game"
-    game.mkdir(exist_ok=True)
-    endpoint = folder / "control.json"
+def isolated_env(folder, extra):
     env = {
         k: os.environ[k]
         for k in (
@@ -38,16 +85,15 @@ def play(base, exe, folder, extra, commands):
         )
         if k in os.environ
     }
-    env.update(
-        PATH=os.path.join(env["SystemRoot"], "System32"),
-        HORIZON_NO_AUDIO="1",
-        HORIZON_LAUNCHER_NO_SELF_UPDATE="1",
-    )
+    env["PATH"] = os.path.join(env["SystemRoot"], "System32")
     for name in (
         "HORIZON_HOME",
         "HORIZON_LAUNCHER_HOME",
         "XDG_DATA_HOME",
         "XDG_CONFIG_HOME",
+        "HORIZON_LAUNCHER_TRASH",
+        "HORIZON_LAUNCHER_CLIPBOARD",
+        "HORIZON_LAUNCHER_DESKTOP",
         "APPDATA",
         "LOCALAPPDATA",
         "TEMP",
@@ -59,7 +105,16 @@ def play(base, exe, folder, extra, commands):
         sub = folder / name
         sub.mkdir(exist_ok=True)
         env[name] = str(sub)
-    env.update(extra)
+    return lab.game_env(env, **extra)
+
+
+def play(base, exe, folder, extra, commands):
+    resources = base / "resources" / lab.VERSION
+    folder.mkdir(exist_ok=True, parents=True)
+    game = folder / "game"
+    game.mkdir(exist_ok=True)
+    endpoint = folder / "control.json"
+    env = isolated_env(folder, extra)
     args = [
         exe,
         "--game-dir",
@@ -78,7 +133,7 @@ def play(base, exe, folder, extra, commands):
         "FrameTrial",
         "--creative",
         "--seed",
-        "314159",
+        str(WORLD_SEED),
         "--control-socket",
         endpoint,
         "--no-experimental-warning",
@@ -92,7 +147,7 @@ def play(base, exe, folder, extra, commands):
             while p.poll() is None and time.monotonic() < deadline:
                 if endpoint.is_file():
                     try:
-                        status = request(endpoint, "status")
+                        status = request(endpoint, "status", timeout=min(CONTROL_TIMEOUT_S, deadline - time.monotonic()))
                         if status.get("player") and status.get("renderer"):
                             break
                     except (OSError, json.JSONDecodeError):

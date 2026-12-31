@@ -164,6 +164,12 @@ mod tests {
         assert_eq!(input.take::<PathBuf>(), Ok(path.clone()));
         assert_eq!(input.take::<PathBuf>(), Ok(path));
         assert!(input.rest().is_empty());
+
+        // A path cut short is refused, whatever of it arrived.
+        for end in 0..out.bytes().len() / 2 {
+            let mut input = Reader::new(&out.bytes()[..end]);
+            assert!(input.take::<PathBuf>().is_err(), "{end}");
+        }
     }
 
     #[test]
