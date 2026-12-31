@@ -93,8 +93,11 @@ READERS = {
     "horizon-mod-host": [
         "crates/horizon-mod-native-bridge/examples/shared", "crates/horizon-mod-native-c/examples/native-c.toml",
     ],
-    # Its build script runs the generator, and it shares the prepared hooks' source.
-    "horizon-mod-native-bridge": [*MOD_API_GEN, "crates/horizon-mod-wasm/src/prepared.rs"],
+    # Its build script runs the generator, and it shares the prepared hooks' source. An example mod does the
+    # benchmark's work.
+    "horizon-mod-native-bridge": [
+        *MOD_API_GEN, "crates/horizon-mod-wasm/src/prepared.rs", "tools/native_frame_bench/abi_workload.rs",
+    ],
     "horizon-mod-package": [
         "Cargo.lock", "docs/modding/src/how-to/native-mods/07-local-developer-builds.md",
     ],
