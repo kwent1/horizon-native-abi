@@ -8,7 +8,7 @@
 
 ## Start here
 
-1. Read the linked baseline and check the working tree. Work in the private `kwent1/horizon-native-abi` repo. Preserve other contributors' changes. Upstream submission needs separate authorization.
+1. Read the linked baseline and check the working tree. Work in the public `kwent1/horizon-native-abi` repo, and keep private mod source out of it. Preserve other contributors' changes. Upstream submission needs separate authorization.
 2. Run the [fast checks](#fast-checks) on the current checkout. Build and stage the [probe](crates/horizon-mod-native-bridge/examples/shared/probe.rs) **once** using the [packaging helper](tools/native_bridge.py). Keep its DLL, manifest and metadata outside Git. Record the DLL SHA-256 and SDK revision.
 3. Build game A with `--features generated-native`. For game B, introduce a compatible, unrelated API addition that shifts import order. Use two distinct game build IDs. Keep the original guest binary and manifest unchanged.
 4. Use isolated game directories per [AGENTS.md](AGENTS.md). Set `HORIZON_EXPERIMENTAL_NATIVE_C` to the absolute package directory for each process. Start with the [existing game harness](tools/native_frame_bench/README.md) and adapt it to the [generated loader](crates/horizon-mod-host/src/native_c.rs). The old timing harness uses a different C entry point.
@@ -38,7 +38,7 @@ The generated path was slower in all three fixtures. The catalog measures emitte
 - [x] Keep the same Rust mod source and `#[mod_api::horizon_mod]` entry across both native builds.
 - [x] Reuse buffers and remove warm allocations from the measured hot paths.
 - [x] Implement automated comparisons against direct Rust and a matching Rust dylib.
-- [x] Publish the prototype, inventory and results in the private repository.
+- [x] Publish the prototype, inventory and results in the repository.
 
 ## Phase 2 — Complete public API coverage
 
