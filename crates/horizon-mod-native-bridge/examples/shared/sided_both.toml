@@ -1,0 +1,10 @@
+id = "sided_both"
+name = "Sided counter fixture (both)"
+version = "1.0.0"
+api = "0.2"
+side = "both"
+license = "LGPL-3.0-or-later"
+capabilities = ["registries"]
+
+[abi]
+bridge = 1

@@ -1,6 +1,7 @@
 # Experimental generated native mod ABI
 
-This is an opt-in loader for trusted Windows x64 MSVC client DLLs. A mod keeps
+This is an opt-in bridge for trusted native code. The older unpacked test folder is a Windows x64 MSVC client DLL;
+ready-made packages also support other platforms and server or two-sided mods. A mod keeps
 its ordinary `mod_api` traits, `#[mod_api::horizon_mod]` and public `hooks()`
 factory. The author builds the native library. A compatible host can load it
 without Cargo on the player's machine. The loader is separate from the
@@ -81,7 +82,7 @@ and integrity checks stay in their original path.
   `capabilities = ["clipboard"]`, or `clipboard = true` under `[abi]` in a `.hmod`. Without it a read answers `None`, a write
   `false`, and the first attempt is logged. The game's own rule stays: the
   clipboard is there only while a key, mouse or typed-text event is handled.
-* Several client packages run in one game
+* Several packages run in one game (a dedicated server excludes client-only packages)
   ([how](../../docs/native-abi-package.md#several-mods)). Each module has its
   own tables of handlers and of the game's objects, and a call from one can
   reach another in the middle of it. Handler
@@ -101,7 +102,7 @@ and integrity checks stay in their original path.
   and applies on the game's thread. A mod that fails while it prepares is
   stopped, that reload changes nothing and the next one goes on without it.
   What a stopped mod had prepared is not applied.
-* Server operation, large mod packs and long runs of the full game need
+* Full-game server operation, large mod packs and long runs of the full game need
   more testing before treating this path as a replacement for the existing
   loader. A generated signature alone makes no runtime guarantee.
 

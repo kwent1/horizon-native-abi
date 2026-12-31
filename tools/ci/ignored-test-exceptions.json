@@ -1462,5 +1462,13 @@
     "path": "crates/horizon-mod-host/src/native_c/package/tests.rs",
     "reason": "needs the compiled package_probe library in HORIZON_ABI_PROBE",
     "rationale": "tools/native_abi_package.py compiles the mod as separate libraries and runs this test with them, on every system in abi.yml (tools/ci/ignored-tests/manual-horizon-mod-host.txt). Not selected by daily shards, which build no such library."
+  },
+  {
+    "package": "horizon-mod-host",
+    "target": "lib",
+    "test": "native_c::package::sided_tests::server_and_both_packages_behave_as_expected",
+    "path": "crates/horizon-mod-host/src/native_c/package/sided_tests.rs",
+    "reason": "needs sided server/both compiled guests; run native_abi_package.py for the matching pinned control too",
+    "rationale": "tools/native_abi_package.py runs both generated guest libraries on the default host, then compares them with the exact pinned Rust control on the matching system-allocator host, in abi.yml (tools/ci/ignored-tests/manual-horizon-mod-host.txt). Not selected by daily shards, which build no such library."
   }
 ]
