@@ -2,13 +2,16 @@
 
 `build DIR` needs Rust. It compiles the launcher, a stand-in for the game with the game's own mod
 loader, and two versions of a small mod as real packages. `check DIR` needs none of that: run it on
-a computer without Rust. It works in a new folder and leaves the player's own alone."""
+a computer without Rust. With `--sdk` (on Linux) the mods know nothing of this checkout: they
+name a build of Horizon, and the launcher gets that build's SDK, made here and signed for the test,
+as it would a published one. `check` works in a new folder and leaves the player's own alone."""
 import argparse
 import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 
 import lab
@@ -20,6 +23,7 @@ FAST = ["--config", "profile.dev.package.horizon-mod-api-gen.opt-level=0"]
 MOD = "clean_check"
 OTHER = "clean_other"
 TAG = "v0.0.1"
+BUILD = "0123456789abcdef0123456789abcdef01234567"
 
 
 def cargo(*args: str) -> dict[str, list[str]]:
@@ -49,11 +53,24 @@ def isolated(scratch: Path) -> dict[str, str]:
                         **{name: scratch / folder for name, folder in names.items()})
 
 
-def build(out: Path) -> None:
+def publish(out: Path, signer: str) -> dict[str, str]:
+    """This commit's API source as a signed SDK in `out`, and what makes a launcher use it."""
+    made, archive = out / "made", out / "api-source.tar.xz"
+    tool = [sys.executable, str(ROOT / "tools/sdk_api_source.py")]
+    fast = {**os.environ, "CARGO_PROFILE_DEV_BUILD_OVERRIDE_OPT_LEVEL": "0"}
+    subprocess.run([*tool, "build", str(made)], env=fast, check=True)
+    subprocess.run([*tool, "archive", str(made), str(archive)], check=True)
+    key = subprocess.run([signer, str(out / "published"), str(archive), BUILD],
+                         check=True, stdout=subprocess.PIPE, text=True).stdout.strip()
+    return {"HORIZON_SDK_BASE": str(out / "published"), "HORIZON_SDK_TRUSTED_KEY": key}
+
+
+def build(out: Path, sdk: bool) -> None:
     out.mkdir(parents=True, exist_ok=True)
     audit = ("--example", "abi_imports") if EXE else ()
     launcher = cargo("--locked", "--manifest-path", "launcher/Cargo.toml",
-                     "--bin", "horizon-launcher", "--example", "start_instance", *audit)
+                     "--bin", "horizon-launcher", "--example", "start_instance",
+                     "--example", "local_sdk", *audit)
     game = cargo("--locked", "-p", "horizon-mod-host", "--no-default-features",
                  "--features", "generated-native", "--example", "abi_game")
     for made, name in ((launcher, "horizon-launcher"), (launcher, "start_instance"),
@@ -61,17 +78,22 @@ def build(out: Path) -> None:
         shutil.copy2(one(made[name], name + EXE), out / (name + EXE))
     with tempfile.TemporaryDirectory() as scratch:
         env = isolated(Path(scratch))
+        api, pin = (ROOT / "crates/horizon-mod-api").as_posix(), ""
+        if sdk:
+            env.update(publish(Path(scratch, "sdk"), one(launcher["local_sdk"], "local_sdk" + EXE)))
+            api = ".horizon/sdk/api/crates/horizon-mod-api"
+            pin = f'\n[package.metadata.horizon]\nsdk = "{BUILD}"\n'
         mod = Path(scratch, "mod")
         (mod / "src").mkdir(parents=True)
         (mod / "Cargo.toml").write_text(f"""[package]
 name = "clean-check"
 version = "0.0.0"
 edition = "2024"
-
+{pin}
 [workspace]
 
 [dependencies]
-mod_api = {{ package = "horizon-mod-api", path = {json.dumps((ROOT / "crates/horizon-mod-api").as_posix())} }}
+mod_api = {{ package = "horizon-mod-api", path = {json.dumps(api)} }}
 """, encoding="utf-8")
         (mod / "src/lib.rs").write_text(
             "#[derive(Default)]\nstruct Check;\n\n#[mod_api::horizon_mod]\n"
@@ -177,5 +199,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=["build", "check"])
     parser.add_argument("folder", type=Path, help="where the built files are")
+    parser.add_argument("--sdk", action="store_true", help="build: take the mods' API from an SDK")
     args = parser.parse_args()
-    (build if args.action == "build" else check)(args.folder.resolve())
+    if args.action == "build":
+        build(args.folder.resolve(), args.sdk)
+    else:
+        check(args.folder.resolve())
