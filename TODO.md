@@ -51,6 +51,7 @@ Use [coverage.tsv](prototype/coverage.tsv) as the work queue. Start with the [gu
 - [ ] **24 excluded methods** — Group the 13 registrar methods, 3 client requests, 7 hooks and 1 block-entity callback by shared type or lifetime requirements. Implement and test each group.
 - [ ] **2 denied methods** — Resolve clipboard reads and writes through an explicit permission decision. Test the denied path. Keep restrictions in force unless approved.
 - [x] Audit the entire public Rust API against the catalog. Identify missing callable methods, local helpers and intentionally pinned internals. Flag new unclassified declarations in checks.
+- [x] Close the five causes the audit found: biome mappers, hit reads and writes, profiler scopes, registry keys with ticket controllers, and attachment types without a codec. Evidence: [bridge tests](crates/horizon-mod-native-bridge/src/host/native_calls_tests/late_calls.rs), and a [compiled library](crates/horizon-mod-host/src/native_c/package/tests.rs) for an entity key and a profiler scope.
 - [ ] Support registration, persistence, resource ownership, handler teardown, thread transitions and nested dispatch. Test failures and cleanup during reload and shutdown.
 
 ## Phase 3 — Reach native performance
