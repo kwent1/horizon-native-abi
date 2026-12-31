@@ -172,7 +172,13 @@ fn the_game_speaks_the_revision_a_mod_was_built_with() {
     let _world = mod_api::__private::PhaseOwner::scope(mod_api::__private::ModPhase::World);
     let draw = |kind| {
         let mut text = Text::literal("drawn");
-        module.drawn_text(&Screen, &mut DrawnTextEvent { kind, text: &mut text });
+        module.drawn_text(
+            &Screen,
+            &mut DrawnTextEvent {
+                kind,
+                text: &mut text,
+            },
+        );
         text
     };
     assert_eq!(draw(DrawnTextKind::TextDisplay), Text::literal("seen"));
@@ -182,7 +188,12 @@ fn the_game_speaks_the_revision_a_mod_was_built_with() {
     // Added to a list whose entries got a field: the game's own entry keeps it.
     let mut models = vec![oil("game:oil", Some(5))];
     let context = <RegistrationContext as mod_api::__private::game::RegistrationContextNew>::new();
-    module.register_fluid_models(&context, &mut RegisterFluidModelsEvent { models: &mut models });
+    module.register_fluid_models(
+        &context,
+        &mut RegisterFluidModelsEvent {
+            models: &mut models,
+        },
+    );
     assert_eq!(models, [oil("game:oil", Some(5)), oil("old:oil", None)]);
     assert!(!module.is_stopped());
 }

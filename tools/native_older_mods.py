@@ -29,7 +29,7 @@ VOCAB = "crates/horizon-mod-vocab/src/"
 # Commits of main whose compiled mods this game has to load. Add one with each wire revision.
 KEPT = [
     # The first with a generated native bridge. Its core hash holds the prepared layouts.
-    "edc3980e",
+    "edc3980e080e43b6ba0738ff600024287ce7833a",
 ]
 
 # What the next game changed: a file, what is there now and what replaces it. The probe reads

@@ -1,7 +1,7 @@
 use super::*;
+mod link;
 #[cfg(all(test, feature = "guest"))]
 mod native_calls_tests;
-mod link;
 #[cfg(test)]
 mod nested_tests;
 #[cfg(test)]

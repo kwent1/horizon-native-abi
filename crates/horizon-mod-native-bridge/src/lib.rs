@@ -78,6 +78,7 @@ pub struct Descriptor {
     invoke: Option<Invoke>,
 }
 
+#[cfg(any(feature = "guest", test))]
 impl Descriptor {
     fn new(manifest: u64, invoke: Option<Invoke>) -> Self {
         Self {
