@@ -141,6 +141,11 @@ def clean_player(launcher, sdk, home, mods):
         shutil.copy2(package, into / f"{identifier}.hmod")
     # Keep the exact isolated game/launcher paths but not the runner's personal
     # tool homes, PATH, credentials, or proxy. Use this on a clean offline player.
+    return offline_player_environment(player, home)
+
+
+def offline_player_environment(player, home):
+    """Isolate tools and downloads, independently of which fixture packages were selected."""
     env = {key: value for key, value in player.environment.items()
            if key.startswith(("HORIZON_", "XDG_")) and key in (
                "HORIZON_HOME", "HORIZON_LAUNCHER_HOME", "HORIZON_LAUNCHER_TRASH",

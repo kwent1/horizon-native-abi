@@ -23,8 +23,7 @@ disabled download endpoints used on all platforms.
 This exercises real author compilation, source-bearing and closed .hmod
 publication with both same-triple roles, strict native-build server export,
 and the real exported horizon-engine's startup HEAD, function-body and RETURN
-patches. It also starts the
-matching client executable in headless CLIENT mode to verify role selection.
+patches. It also starts the matching client executable in headless CLIENT mode to verify role selection.
 The processes stop at the intentionally absent prepared files: this does not
 claim world startup, gameplay, integrated-server ticks, save parity or FPS.
 """
@@ -63,7 +62,8 @@ ROLE_TARGETS = {"x86_64-unknown-linux-gnu", "x86_64-pc-windows-gnu"}
 NO_RESOURCES = "Horizon's prepared game files are missing"
 OFFICIAL_PARTS = "Horizon is started from its launcher"
 MARKER = "ready-server-probe: startup dedicated="
-BODY_SUFFIX = "ready-server-probe-body"
+MADE_BEFORE = "ready-server-probe: made before, dedicated "
+MADE_INSIDE = "ready-server-probe: made inside"
 RETURN_MARKER = " [ready-server-probe return]"
 PROGRESS = strict.PROGRESS + (
     "downloading the compiler", "getting the mod tools", "downloading the mod tools",
@@ -255,18 +255,52 @@ def author_sources(into, commit):
     shutil.copytree(FIXTURE, into)
     manifest = into / MANIFEST
     text = manifest.read_text(encoding="utf-8")
-    for name, value in (("GAME", positive.lab.VERSION), ("HEAD", commit), ("MIXINS", mixins.group(1))):
-        require(text.count(f'"{name}"') == 1, f"fixture template missing {name}")
-        text = text.replace(f'"{name}"', f'"{value}"')
+    # "HEAD" is both a revision placeholder and a real mixin kind. Bind only
+    # the native identity fields, preserving every hook, selector and priority.
+    expected = tomllib.loads(text)
+    for field, placeholder, value in (("game", "GAME", positive.lab.VERSION),
+                                      ("horizon", "HEAD", commit), ("mixins", "MIXINS", mixins.group(1))):
+        require(expected["native"].get(field) == placeholder, f"fixture template missing native.{field}")
+        pattern = rf'(?m)^([ \t]*{field}[ \t]*=[ \t]*)"{placeholder}"(?=[ \t]*(?:#.*)?$)'
+        text, count = re.subn(pattern, lambda m: m.group(1) + json.dumps(value), text)
+        require(count == 1, f"cannot bind exactly one native.{field}")
+        expected["native"][field] = value
+    require(tomllib.loads(text) == expected, "binding changed other fixture metadata")
     manifest.write_text(text, encoding="utf-8")
     return into
 
 
-def base_binary(computer, client_sdk):
-    # The launcher's Windows target selection reads the installed base PE, not
-    # the server's package slot. Use the real paired client executable, never a
-    # dummy architecture header. This is harmless on Linux too.
-    shutil.copy2(client_sdk.path / "bin" / CLIENT, computer.home / "versions" / positive.VERSION / CLIENT)
+def role_computer(launcher, client_sdk, sdk_dir, home, *, rust):
+    # The installed launcher base is always a real client, even for a server
+    # export. Computer verifies its bytes and Windows PE before setting .installed.
+    computer = positive.Computer(launcher, client_sdk.path, home, rust=rust)
+    installed = computer.home / "versions" / positive.VERSION / CLIENT
+    require(sha256(installed) == client_sdk.runtime[CLIENT], "installed base is not the paired client")
+    # Only the build SDK varies: pass the exact server SDK (or intended mutant)
+    # through the actual user override. Never substitute the client for a server SDK.
+    computer.environment["HORIZON_LAUNCHER_DEVELOPER_SDK"] = str(Path(sdk_dir).resolve())
+    return computer
+
+
+def check_startup(code, output, resources, server):
+    require(code == 1 and NO_RESOURCES in output and "panicked" not in output.casefold(),
+            "engine did not reach the prepared-files stop")
+    lines = output.splitlines()
+    dedicated = "true" if server else "false"
+    markers = [(index, line) for index, line in enumerate(lines) if line.startswith("ready-server-probe:")]
+    require([line for _, line in markers] == [MARKER + dedicated, MADE_BEFORE + dedicated, MADE_INSIDE],
+            "startup HEAD, constructor HEAD and expression-body markers did not run once in role/order")
+    # Bind RETURN to the end of the *actual* missing-resources diagnostic. A
+    # standalone return marker from an unrelated log line does not prove the patch.
+    stops = [i for i, line in enumerate(lines) if NO_RESOURCES + ": no horizon-resources.json in " in line]
+    require(len(stops) == 1 and markers[-1][0] < stops[0] and lines[stops[0]].endswith(str(resources)),
+            "modified startup did not reach the intended unprepared directory")
+    tail = lines[stops[0] + 1:stops[0] + (2 if server else 3)]
+    require(len(tail) == (1 if server else 2)
+            and tail[-1].endswith(", or pass --resources <folder>" + RETURN_MARKER)
+            and output.count(RETURN_MARKER) == 1, "RETURN did not change the actual prepared-files error")
+    require((OFFICIAL_PARTS in "\n".join(tail)) == (not server)
+            and (OFFICIAL_PARTS in output) == (not server), "wrong SDK role's official hooks were loaded")
 
 
 def launch(computer, folder, server):
@@ -279,21 +313,14 @@ def launch(computer, folder, server):
         require(not (folder / CLIENT).exists(), "server export carried the client executable")
     # --headless sets offscreen and synchronous startup without the dedicated
     # flag; this really enters the client role, unlike --dedicated on horizon-client.
-    command = [str(binary), "--resources", str(game / "no-resources"),
+    resources = game / "no-resources"
+    command = [str(binary), "--resources", str(resources),
                *(["--dedicated", "--nogui"] if server else ["--headless"])]
     print("+", " ".join(command), flush=True)
     done = subprocess.run(command, cwd=game, env=computer.environment, stdout=subprocess.PIPE,
                           stderr=subprocess.STDOUT, encoding="utf-8", errors="replace", timeout=300)
     print(done.stdout, end="", flush=True)
-    require(done.returncode == 1 and NO_RESOURCES in done.stdout
-            and "panicked" not in done.stdout.casefold(), "engine did not reach the prepared-files stop")
-    require(re.findall(re.escape(MARKER) + r"(true|false)\b", done.stdout)
-            == ["true" if server else "false"], "actual native startup patch did not run once in the expected role")
-    shown = re.escape(str(Path("no-resources") / BODY_SUFFIX))
-    require(re.search(rf"no horizon-resources\.json in [^\n]*{shown}\r?\n", done.stdout)
-            and done.stdout.count(RETURN_MARKER) == 1,
-            "function-body or RETURN mixin did not change the actual prepared-files error")
-    require((OFFICIAL_PARTS in done.stdout) == (not server), "wrong SDK role's official hooks were loaded")
+    check_startup(done.returncode, done.stdout, resources, server)
 
 
 def record_at(folder):
@@ -333,8 +360,7 @@ def pack(launcher, client_sdk, server_sdk, out, work):
     require(not out.exists(), f"refuse to overwrite {out}")
     out.mkdir(parents=True)
     sources = author_sources(work / "source", revision)
-    author = positive.Computer(launcher, server_sdk.path, work / "server-author", rust=True)
-    base_binary(author, client_sdk)
+    author = role_computer(launcher, client_sdk, server_sdk.path, work / "server-author", rust=True)
     args = ["--version", positive.VERSION, "--trust-native-code"]
 
     # Actual source compiler route on the dedicated server before any image exists.
@@ -347,8 +373,7 @@ def pack(launcher, client_sdk, server_sdk, out, work):
     launch(author, baseline, server=True)
     print("PASS actual source-compiled dedicated server baseline")
 
-    client_author = positive.Computer(launcher, client_sdk.path, work / "client-author", rust=True)
-    base_binary(client_author, client_sdk)
+    client_author = role_computer(launcher, client_sdk, client_sdk.path, work / "client-author", rust=True)
     for kind, source in (("with-source", True), ("without-source", False)):
         omit = [] if source else ["--without-source"]
         server_dir = out / ("server-" + kind)
@@ -498,8 +523,22 @@ def clone_sdk(source, destination, changed, transform):
 
 
 def new_player(launcher, client_sdk, sdk_dir, home, package):
-    player = strict.clean_player(launcher, sdk_dir, home, {ID: package})
-    base_binary(player, client_sdk)
+    player = role_computer(launcher, client_sdk, sdk_dir, home, rust=False)
+    strict.offline_player_environment(player, home)
+    # A refusal may select one changed archive among many siblings. Stage just
+    # that file, then use the same manifest-ID enablement as the owner's player.
+    with tempfile.TemporaryDirectory(dir=home, prefix="selected-") as folder:
+        selected = Path(folder) / f"{ID}.hmod"
+        shutil.copyfile(package, selected)
+        with zipfile.ZipFile(selected) as archive:
+            actual = tomllib.loads(archive.read(MANIFEST).decode("utf-8"))["id"]
+        require(actual == ID, f"expected {ID} in selected package, found {actual}")
+        require(player.install(Path(folder)) == {ID}, "did not install exactly the chosen server probe")
+    installed = player.game_home / "horizon-native-mods"
+    require({file.name for file in installed.iterdir()} == {f"{ID}.hmod"}
+            and sha256(installed / f"{ID}.hmod") == sha256(package), "selected archive bytes changed")
+    require((player.game_home / "horizon-mods.txt").read_text(encoding="utf-8").splitlines() == [f"mod.{ID}:true"],
+            "only the selected probe must be enabled")
     # In addition to the existing clean homes/PATH/mirror setup, refuse any normal
     # downloader's proxy fallback to an external mirror. The optional Linux guard
     # tests actual attempts; the Windows runner removes installed tools separately.
@@ -567,7 +606,8 @@ def installation_state(player):
                 if path.is_file() and (path.name in (".installed", "native-mods.json")
                                        or (player.home / "versions" / positive.VERSION) in path.parents):
                     state[str(path.relative_to(player.home))] = sha256(path)
-    for path in (player.home / "instances.json", player.game_home / "horizon-native-mods" / f"{ID}.hmod"):
+    for path in (player.home / "instances.json", player.game_home / "horizon-mods.txt",
+                 player.game_home / "horizon-native-mods" / f"{ID}.hmod"):
         if path.is_file():
             state[str(path)] = sha256(path)
     settings = player.home / "settings.json"
