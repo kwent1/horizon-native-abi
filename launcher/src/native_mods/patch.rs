@@ -24,6 +24,8 @@ pub(super) const CRATE: &str = "horizon_patched";
 pub(super) struct Patch {
     pub rlibs: Vec<(String, PathBuf)>,
     pub installs: Vec<String>,
+    /// The game functions those replace.
+    pub targets: Vec<String>,
 }
 
 fn install_expression(target: &str, mods: &[&str], install: &str) -> String {
@@ -139,6 +141,8 @@ pub(super) struct Prepared<'a> {
     pub dir: PathBuf,
     pub names: Vec<String>,
     pub installs: Vec<String>,
+    /// The game functions those replace.
+    pub targets: Vec<String>,
     /// The mods whose helpers the crates may call.
     pub bundles: Vec<&'a Bundle>,
     count: usize,
@@ -163,8 +167,9 @@ pub(super) fn build(
     rustc: impl Fn(&str) -> std::process::Command,
     verbose: bool,
     progress: &dyn Fn(Step),
+    patching: super::prebuilt::Patching<'_>,
 ) -> Result<Option<Patch>, super::Stopped> {
-    let Some(prepared) = prepare(rust, game, out, projects, sdk, verbose, progress)
+    let Some(prepared) = prepare(rust, game, out, projects, sdk, verbose, progress, patching)
         .map_err(super::Stopped::preparing_patch)?
     else {
         return Ok(None);
@@ -246,6 +251,7 @@ pub(super) fn build(
     Ok(Some(Patch {
         rlibs: compiled,
         installs: prepared.installs,
+        targets: prepared.targets,
     }))
 }
 
@@ -611,6 +617,7 @@ fn check_overwrite_fingerprints(
 
 /// Copies, generates and transforms the patch crates for `projects` into `out`, without
 /// compiling them; `None` when no mod has a mixin, module, bridge or loop.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn prepare<'a>(
     rust: &Toolchain,
     game: &Path,
@@ -619,10 +626,11 @@ pub(super) fn prepare<'a>(
     sdk: &Identity,
     verbose: bool,
     progress: &dyn Fn(Step),
+    patching: super::prebuilt::Patching<'_>,
 ) -> Result<Option<Prepared<'a>>, String> {
-    let bundles: Vec<&Bundle> = projects
-        .iter()
-        .map(|project| project.bundle)
+    let bundles: Vec<&Bundle> = patching
+        .bundles(projects)
+        .into_iter()
         .filter(|bundle| {
             bundle.needs_mixins()
                 || bundle.manifest.native.as_ref().is_some_and(|n| {
@@ -676,7 +684,7 @@ pub(super) fn prepare<'a>(
     // The generator refuses targets the staged game cannot replace.
     let mut extras = extras(&bundles)?;
     extras.loops = loops;
-    let generated = api_gen::patch::generate(&source, CRATE, &targets, &extras, &index);
+    let generated = api_gen::patch::generate(&source, &patching.krate(), &targets, &extras, &index);
     let refusals: Vec<String> = match &generated {
         Ok(_) => Vec::new(),
         Err(refused) => refused
@@ -828,6 +836,12 @@ pub(super) fn prepare<'a>(
                 mods.dedup();
                 Some(install_expression(&p.target, &mods, p.install.as_ref()?))
             })
+            .collect(),
+        targets: generated
+            .patched
+            .iter()
+            .filter(|p| p.install.is_some())
+            .map(|p| p.target.clone())
             .collect(),
         bundles,
         count: generated.patched.len(),

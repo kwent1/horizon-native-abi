@@ -31,6 +31,10 @@ pub(super) fn stamp(
     version: &str,
     patch: bool,
 ) -> Result<(), String> {
+    write(path, id, identity(build, id, version), patch)
+}
+
+fn write(path: &Path, id: &str, identity: String, patch: bool) -> Result<(), String> {
     let row = Library {
         file: path
             .file_name()
@@ -40,13 +44,44 @@ pub(super) fn stamp(
         sha256: String::new(),
         kind: if patch { "patch" } else { "mod" }.into(),
         mod_id: id.into(),
-        identity: identity(build, id, version),
+        identity,
     };
     fs::write(
         path.with_extension("identity.json"),
         serde_json::to_vec(&row).map_err(|e| e.to_string())?,
     )
     .map_err(|e| e.to_string())
+}
+
+/// Writes the row of a ready-made library, beside it.
+pub(super) fn keep(path: &Path, id: &str, identity: &str, patch: bool) -> Result<(), String> {
+    write(path, id, identity.to_owned(), patch)
+}
+
+/// The row kept beside the library at `path`; one that is neither a mod nor its patches has none.
+pub(super) fn kept(path: &Path) -> Result<Option<Library>, String> {
+    let stamp = path.with_extension("identity.json");
+    if !stamp.exists() {
+        return Ok(None);
+    }
+    serde_json::from_slice(&fs::read(stamp).map_err(|e| e.to_string())?)
+        .map(Some)
+        .map_err(|e| e.to_string())
+}
+
+/// Keeps which game functions the patch library at `path` replaces beside it, for a ready-made
+/// build's record.
+pub(super) fn note_patches(path: &Path, targets: &[String]) -> Result<(), String> {
+    fs::write(
+        path.with_extension("patches.json"),
+        serde_json::to_vec(targets).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())
+}
+
+pub(super) fn patches(path: &Path) -> Result<Vec<String>, String> {
+    let bytes = fs::read(path.with_extension("patches.json")).map_err(|e| e.to_string())?;
+    serde_json::from_slice(&bytes).map_err(|e| e.to_string())
 }
 
 pub(super) fn validate_exports(path: &Path, id: &str) -> Result<(), String> {
@@ -83,12 +118,9 @@ fn refuse_exports(id: &str, count: usize) -> Result<(), String> {
 pub(super) fn collect(paths: &[std::path::PathBuf]) -> Result<Vec<Library>, String> {
     let mut rows = Vec::new();
     for path in paths {
-        let stamp = path.with_extension("identity.json");
-        if !stamp.exists() {
+        let Some(mut row) = kept(path)? else {
             continue;
-        }
-        let mut row: Library = serde_json::from_slice(&fs::read(stamp).map_err(|e| e.to_string())?)
-            .map_err(|e| e.to_string())?;
+        };
         row.sha256 = sha256(path)?;
         rows.push(row);
     }

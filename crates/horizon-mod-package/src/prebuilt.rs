@@ -72,13 +72,17 @@ pub struct Build {
     /// The SHA-256 of the compiled game's own record (`horizon-prebuilt.json`), which lists the
     /// digest of each library this build was linked against.
     pub sdk_sha256: String,
-    /// The digest of the mod's other files, these builds and `uses.json` aside.
+    /// The digest of the files it was made from ([`is_source`]). A package that leaves its source
+    /// out can't be checked against it.
     pub source_sha256: String,
     pub libraries: Vec<Library>,
     /// The game functions its patch library replaces: only one copy of each can be installed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub patches: Vec<String>,
-    /// The mods its library links, each with the SHA-256 of the very library it was linked to.
+    /// Identifies the mod's library to the mods that link it: one with another key may hold the
+    /// same functions and types in another form.
+    pub link: String,
+    /// The mods its library links, each with the [`Build::link`] it was linked to.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub links: BTreeMap<String, String>,
 }
@@ -259,7 +263,7 @@ mod tests {
         let mut json = serde_json::json!({
             "version": 1, "mod": "gems", "mod_version": "1.0.0", "horizon": commit(),
             "target": "x86_64-unknown-linux-gnu", "rust": "1.99.1", "sdk_sha256": "s",
-            "source_sha256": "f", "patches": ["game::autosave"],
+            "source_sha256": "f", "link": "l", "patches": ["game::autosave"],
             "libraries": [
                 {"file": "libgems.so", "sha256": "1", "role": "mod", "identity": "i"},
                 {"file": "libhorizon_patch_gems.so", "sha256": "2", "role": "patch", "identity": "i"},
