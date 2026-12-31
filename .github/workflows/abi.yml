@@ -159,6 +159,8 @@ jobs:
       # The checkers come with nightly only. Fixed, so a new nightly can't fail a pull request.
       NIGHTLY: nightly-2026-12-31
       TARGET: x86_64-unknown-linux-gnu
+      # The checkers make each frame of the unoptimized dispatch larger: nested calls outgrow a test thread's 2 MB.
+      RUST_MIN_STACK: 67108864
     steps:
       - *checkout
       - *rust
@@ -173,6 +175,7 @@ jobs:
         if: matrix.check == 'address'
         run: >-
           RUSTFLAGS=-Zsanitizer=address ASAN_OPTIONS=detect_stack_use_after_return=1
+          LSAN_OPTIONS="suppressions=$PWD/tools/ci/lsan-native-bridge.txt"
           cargo "+$NIGHTLY" test --locked --target "$TARGET" --lib --features host,guest
           -p horizon-mod-native-bridge
       # Without the leak check: each test here installs mods on its own thread, and a game thread keeps its mods
