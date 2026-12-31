@@ -9,6 +9,7 @@ SDK is a folder `tools/prebuilt_game.py build` made. The mods all change the sam
 functions, which the game runs before it needs any Minecraft file: it then stops at the missing prepared files, whose
 message the mods have changed.
 """
+import hashlib
 import json
 import os
 import re
@@ -17,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -28,12 +30,60 @@ STARTS = ["first", "high", "low", "user", "crate 42"]
 RESULTS = " [first] [high] [low]"
 
 sys.path.insert(0, str(ROOT / "tools"))
+import check_pe_arch  # noqa: E402
 import lab  # noqa: E402
 
 
 def revision(sdk):
     """The commit the SDK was made from: HEAD, or an earlier one when only the launcher has changed since."""
     return json.loads((Path(sdk) / "horizon-prebuilt.json").read_text(encoding="utf-8"))["commit"]
+
+
+def local_sdk_target():
+    """The launcher-managed SDK targets, independent of whether a compiler is installed."""
+    arches = lab.rule_architectures()
+    arch = "x86_64" if "x86_64" in arches else "aarch64" if "aarch64" in arches else None
+    target = {
+        ("windows", "x86_64"): "x86_64-pc-windows-gnu",
+        ("windows", "aarch64"): "aarch64-pc-windows-gnullvm",
+        ("linux", "x86_64"): "x86_64-unknown-linux-gnu",
+        ("osx", "x86_64"): "x86_64-apple-darwin",
+        ("osx", "aarch64"): "aarch64-apple-darwin",
+    }.get((lab.rule_system(), arch))
+    if target is None:
+        raise ValueError("no ready-made SDK for this test platform")
+    return target
+
+
+def install_base_client(sdk, version):
+    """Stage the genuine SDK runtime executable before marking the scratch version installed.
+
+    On Windows platform_for_game reads the installed game's PE machine before
+    resolving the developer SDK. An empty version with only .installed cannot
+    represent an installed game, and a dummy executable would hide that gate.
+    """
+    sdk = Path(sdk).resolve()
+    identity = json.loads((sdk / "horizon-prebuilt.json").read_text(encoding="utf-8"))
+    executable = f"horizon-client{EXE}"
+    name = f"bin/{executable}"
+    source = sdk / name
+    target = local_sdk_target()
+    if identity.get("side") != "client" or identity.get("target") != target:
+        raise ValueError(f"SDK {name} is not the client for {target}")
+    expected = identity.get("files", {}).get(name)
+    if (name not in identity.get("slices", {}).get("runtime", [])
+            or not source.is_file() or source.is_symlink() or not expected):
+        raise ValueError(f"SDK is missing its inventoried runtime {name}")
+    with source.open("rb") as stream:
+        if hashlib.file_digest(stream, "sha256").hexdigest() != expected:
+            raise ValueError(f"SDK SHA-256 mismatch for {name}")
+    if EXE:
+        machine = check_pe_arch.pe_machine(source.read_bytes())
+        arch = "arm64" if target.startswith("aarch64-") else "x64"
+        if machine != check_pe_arch.MACHINES[arch]:
+            raise ValueError(f"SDK {name} has PE machine 0x{machine:04x}, expected {arch}")
+    # Independent copy: replacing the scratch installation cannot alter the SDK.
+    shutil.copy2(source, version / executable)
 
 
 class Computer:
@@ -50,6 +100,7 @@ class Computer:
             (resources / name).write_text("{}")
         (version / "research-lock.json").write_text(json.dumps({"minecraft": {"version": lab.VERSION}}))
         (version / "developer.json").write_text(json.dumps({"revision": self.revision}))
+        install_base_client(sdk, version)
         if rust:
             # What mixins copy the game's functions out of.
             subprocess.run(["git", "archive", "-o", str(version / "developer-source.tar"), self.revision], cwd=ROOT,
@@ -122,8 +173,22 @@ def sources(into, commit):
     shutil.copytree(MODS, into)
     for manifest in into.glob("*/horizon-mod.toml"):
         text = manifest.read_text(encoding="utf-8")
-        for name, value in (("GAME", lab.VERSION), ("HEAD", commit), ("MIXINS", mixins)):
-            text = text.replace(f'"{name}"', f'"{value}"')
+        expected = tomllib.loads(text)
+        # HEAD is both a revision placeholder and a real native mixin kind.
+        # Bind only the three native metadata fields, not quoted tokens elsewhere;
+        # compare the parsed result to the original manifest with those fields set.
+        for field, placeholder, value in (("game", "GAME", lab.VERSION),
+                                          ("horizon", "HEAD", commit),
+                                          ("mixins", "MIXINS", mixins)):
+            if expected.get("native", {}).get(field) != placeholder:
+                raise ValueError(f"{manifest}: expected native.{field} = {placeholder}")
+            expected["native"][field] = value
+            pattern = rf'(?m)^([ \t]*{field}[ \t]*=[ \t]*)"{placeholder}"(?=[ \t]*(?:#.*)?$)'
+            text, count = re.subn(pattern, lambda match: match.group(1) + json.dumps(value), text)
+            if count != 1:
+                raise ValueError(f"{manifest}: expected exactly one {field} placeholder")
+        if tomllib.loads(text) != expected:
+            raise ValueError(f"{manifest}: binding native metadata changed other manifest fields")
         manifest.write_text(text, encoding="utf-8")
     return into
 
