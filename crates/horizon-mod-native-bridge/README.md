@@ -6,7 +6,8 @@ factory. The author builds the native library. A compatible host can load it
 without Cargo on the player's machine. The loader is separate from the
 exact-build native loader, the first C prototype and the WASM runtime.
 
-To ship a mod to players, put its libraries in a `.hmod`: see
+To ship a mod to players, follow [the guide for authors](../../docs/native-abi-guide.md).
+It puts the libraries in a `.hmod`: see
 [Ready-made native mods](../../docs/native-abi-package.md). The next section
 makes the older local test folder.
 

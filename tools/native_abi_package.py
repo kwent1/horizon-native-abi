@@ -68,7 +68,12 @@ def keep(folder: Path, library: Path) -> dict[str, str]:
     standard = folder / "horizon-wasm-std.wasm"
     tool("wasm-std", standard)
     shutil.copy2(SHARED / "several.rs", WASM / "src")
-    tool("build", "--wasm", cwd=WASM)
+    # The build writes the module's hash into the manifest, which isn't to be committed.
+    manifest = (WASM / "horizon-mod.toml").read_bytes()
+    try:
+        tool("build", "--wasm", cwd=WASM)
+    finally:
+        (WASM / "horizon-mod.toml").write_bytes(manifest)
     mod = Path(shutil.copy2(WASM / "target/horizon-mod/several_wasm.hmod", folder))
     return {"HORIZON_ABI_WASM": str(mod), "HORIZON_WASM_STD": str(standard)}
 
