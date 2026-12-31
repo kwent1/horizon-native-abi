@@ -383,14 +383,16 @@ pub fn half(of: u32) -> u32 { of / 2 }
         &[grow, grow, half],
         &[
             (
-                "self.__fnr_next_0_grow(by)",
-                "by *= 2; self.__fnr_next_0_grow(by)",
+                "let __fnr_value = self.__fnr_next_0_grow(by)",
+                "by *= 2; let __fnr_value = self.__fnr_next_0_grow(by)",
             ),
+            // As horizon-mixins does with a helper that also borrows what the function was given.
             (
-                "self.__fnr_next_1_grow(by)",
-                "self.__fnr_next_1_grow(by) * 10",
+                "let __fnr_value = self.__fnr_next_1_grow(by);\n            __fnr_value",
+                "let __fnr_value = self.__fnr_next_1_grow(by);\n            \
+                 (|_: &mut Self, value: u32| value * 10)(&mut *self, __fnr_value)",
             ),
-            ("__fnr_next_2_half(of)\n", "__fnr_next_2_half(of) + 100\n"),
+            ("= __fnr_next_2_half(of)", "= 100 + __fnr_next_2_half(of)"),
         ],
     );
     let (b, _, b_links) = make(
