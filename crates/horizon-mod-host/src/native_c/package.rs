@@ -10,37 +10,36 @@ use horizon_mod_package::{
 /// a setting: the game fills it again from the packages.
 const CACHE: &str = ".horizon-abi-cache";
 
-/// Opens the `.hmod` at `path`, loads this platform's library from it and adds the mod.
+/// A package that can't run: listed, so the loader refuses it by name, but never called.
+struct LeftOut;
+impl Hooks for LeftOut {
+    fn subscribed(&self) -> &'static [Option<mod_api::HookId>] {
+        &[]
+    }
+}
+
+/// Opens the `.hmod` at `path`, loads this platform's library from it and adds the mod. One whose
+/// library can't run is added as [`LeftOut`] and returned with the reason. The error is for a file
+/// that is no mod of its own: unreadable, or of an id already there.
 pub(super) fn install(
     path: &Path,
     game_dir: &Path,
     native: &mut Runtime,
     mods: &mut Vec<ModEntry>,
-) -> Result<()> {
+) -> Result<Option<(String, String)>> {
     let started = Instant::now();
     let mut package = AbiPackage::open(path)?;
-    if package.manifest.side != Side::Client {
-        return Err(format!(
-            "{}: the native bridge runs side = \"client\" mods only",
-            package.manifest.id
-        )
-        .into());
-    }
     // Before the library loads: its constructors run then.
     if native.built().iter().any(|m| m.id == package.manifest.id) {
         return Err(format!("{} is installed twice", package.manifest.id).into());
     }
-    let digest = package.digest(bridge::TARGET)?.to_owned();
-    let folder = fs::canonicalize(package.extract(bridge::TARGET, &game_dir.join(CACHE))?)?;
-    let file = library_name(bridge::TARGET).ok_or("unsupported platform")?;
-    let library = load_library(&folder.join(file), &digest)?;
-    let clipboard = package.manifest.abi.is_some_and(|abi| abi.clipboard);
-    let listener = attach(
-        library,
-        package.manifest_text(),
-        &package.manifest,
-        clipboard,
-    )?;
+    let (listener, refused): (Box<dyn Hooks>, _) = match load(&mut package, game_dir) {
+        Ok(listener) => (listener, None),
+        Err(why) => (
+            Box::new(LeftOut),
+            Some((package.manifest.id.clone(), why.to_string())),
+        ),
+    };
 
     let manifest = package.manifest.clone();
     let built = BuiltMod {
@@ -57,14 +56,37 @@ pub(super) fn install(
         return Err(format!("{} is installed twice", built.id).into());
     }
     mods.push(ModEntry::new(built.id, listener));
-    eprintln!(
-        "generated-native id={} package={} sha256={digest} entry_us={}",
-        built.id,
-        path.display(),
-        started.elapsed().as_micros()
-    );
-    Ok(())
+    if refused.is_none() {
+        eprintln!(
+            "generated-native id={} package={} sha256={} entry_us={}",
+            built.id,
+            path.display(),
+            package.digest(bridge::TARGET)?,
+            started.elapsed().as_micros()
+        );
+    }
+    Ok(refused)
 }
 
+/// Unpacks and attaches the package's library for this platform.
+fn load(package: &mut AbiPackage, game_dir: &Path) -> Result<Box<dyn Hooks>> {
+    if package.manifest.side != Side::Client {
+        return Err("the native bridge runs side = \"client\" mods only".into());
+    }
+    let digest = package.digest(bridge::TARGET)?.to_owned();
+    let folder = fs::canonicalize(package.extract(bridge::TARGET, &game_dir.join(CACHE))?)?;
+    let file = library_name(bridge::TARGET).ok_or("unsupported platform")?;
+    let library = load_library(&folder.join(file), &digest)?;
+    let clipboard = package.manifest.abi.is_some_and(|abi| abi.clipboard);
+    attach(
+        library,
+        package.manifest_text(),
+        &package.manifest,
+        clipboard,
+    )
+}
+
+#[cfg(test)]
+mod several_tests;
 #[cfg(test)]
 mod tests;

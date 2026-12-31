@@ -52,7 +52,7 @@ impl mod_api::prelude::ClientViewClientHost for SetupHost {
 }
 
 /// A `.hmod` of `library` in a new project folder.
-fn package(folder: &Path, name: &str, manifest: &str, library: &[u8]) -> PathBuf {
+pub(super) fn package(folder: &Path, name: &str, manifest: &str, library: &[u8]) -> PathBuf {
     let path = folder.join(name);
     let libraries = BTreeMap::from([(bridge::TARGET.to_owned(), library.to_vec())]);
     pack_to(folder, manifest, &libraries, false, &path).unwrap();
@@ -73,12 +73,23 @@ fn a_packaged_library_runs_and_other_packages_are_refused() {
     let mut native = Runtime::default();
     let mut mods = Vec::new();
 
-    // Refused before the library runs: nothing is loaded, nothing is added.
+    // Refused before the library runs: nothing is loaded, and what is added hears nothing.
     let server = MANIFEST.replace("side = \"client\"", "side = \"both\"");
     let path = package(&project, "server.hmod", &server, &library);
-    let error = install(&path, &game, &mut native, &mut mods).unwrap_err();
-    assert!(error.to_string().contains("side = \"client\""), "{error}");
+    let (id, why) = install(&path, &game, &mut native, &mut mods)
+        .unwrap()
+        .unwrap();
+    assert!(
+        id == "bridge_package" && why.contains("side = \"client\""),
+        "{why}"
+    );
     assert!(!game.exists());
+    let subscribed = |mods: &[ModEntry]| {
+        use mod_api::__private::game::Fields;
+        mods[0].fields().hooks.subscribed().len()
+    };
+    assert_eq!(subscribed(&mods), 0);
+    (native, mods) = Default::default();
 
     // A library compiled with another manifest is another mod's.
     let renamed = MANIFEST.replace("version = \"1.0.0\"", "version = \"1.0.1\"");
@@ -86,12 +97,16 @@ fn a_packaged_library_runs_and_other_packages_are_refused() {
     // one image takes one mod for the whole process.
     let second = [library.as_slice(), &[0]].concat();
     let path = package(&project, "renamed.hmod", &renamed, &second);
-    let error = install(&path, &game, &mut native, &mut mods).unwrap_err();
-    assert!(error.to_string().contains("descriptor mismatch"), "{error}");
-    assert!(native.built().is_empty() && mods.is_empty());
+    let (_, why) = install(&path, &game, &mut native, &mut mods)
+        .unwrap()
+        .unwrap();
+    assert!(why.contains("descriptor mismatch"), "{why}");
+    assert_eq!(subscribed(&mods), 0);
+    (native, mods) = Default::default();
 
     let path = package(&project, "probe.hmod", MANIFEST, &library);
-    install(&path, &game, &mut native, &mut mods).unwrap();
+    let refused = install(&path, &game, &mut native, &mut mods).unwrap();
+    assert_eq!(refused, None);
     assert_eq!(native.built()[0].id, "bridge_package");
     assert_eq!(native.packages()[0].path, path);
 

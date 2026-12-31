@@ -1457,6 +1457,7 @@
   "horizon.mods.warning.discouraged_missing": "Loading %s without %s is discouraged.%s",
   "horizon.mods.library_missing": "needs %1$s %2$s, which isn't installed: install %1$s, or remove this mod",
   "horizon.mods.library_refused": "its dependency %s didn't load",
+  "horizon.mods.native_stopped": "it stopped after an error: the game's log says which",
   "horizon.mods.library_version": "needs %1$s %2$s, but %3$s is installed: install a version of %1$s that fits",
   "horizon.mods.warning.override_discouraged": "Override applied: %s's manifest rule for %s warns instead of refusing.%s",
   "horizon.mods.warning.override_dropped": "Override applied: %s no longer enforces its manifest rule for %s.%s",
