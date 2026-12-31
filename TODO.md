@@ -71,7 +71,7 @@ Use [coverage.tsv](prototype/coverage.tsv) as the work queue. Start with the [gu
 - [ ] Test Dreams Menu's Horizon port with its original Rust source. Record the exact version, APIs used, missing capabilities and behavioral comparison. Respect its ARR license and keep third-party source and binaries out of this repo unless permitted.
 - [ ] Test complex client and server mods, including registration, rendering, persistence, networking and lifecycle hooks.
 - [ ] Load multiple simultaneous mods. Check handler ownership, isolation, event order, cancellation and failure containment.
-- [ ] Support backward-compatible API evolution. Check first whether a newer SDK revision makes the game refuse older mods, as a reading of the code suggests. Keep earlier DLLs as fixtures. Accept additive changes and reject incompatible required calls with useful errors. Address the current full-catalog check for unused methods.
+- [x] Support backward-compatible API evolution. Check first whether a newer SDK revision makes the game refuse older mods, as a reading of the code suggests. Keep earlier DLLs as fixtures. Accept additive changes and reject incompatible required calls with useful errors. Address the current full-catalog check for unused methods. It did refuse them. [native_older_mods.py](tools/native_older_mods.py) now compiles mods from earlier commits and loads them in this game, and this mod in a changed next game, on Windows, Linux and macOS ([run](https://github.com/kwent1/horizon-native-abi/pull/9/checks), [tests](crates/horizon-mod-native-bridge/src/host/older_tests.rs)). *A changed hook is refused when the mod loads or registers it. A changed call is found only when the mod makes it, and stops the mod then.*
 
 ## Phase 5 — Distribution
 
@@ -85,8 +85,8 @@ Use [coverage.tsv](prototype/coverage.tsv) as the work queue. Start with the [gu
 
 ## Phase 6 — Production readiness
 
-- [ ] Review every unsafe boundary for pointer lifetimes, aliasing, allocator ownership, panic containment, invalid descriptors, malformed buffers and thread safety. Native code runs with the player's privileges. *The code on main is reviewed: three errors fixed with tests, and AddressSanitizer, ThreadSanitizer and Miri now run on every pull request (`memory` in [abi.yml](.github/workflows/abi.yml)). Left: the unsafe code still arriving for older mods, several mods, missing calls and call speed.*
-- [ ] Add automated compatibility replay and performance regression checks. [abi.yml](.github/workflows/abi.yml) builds, tests and loads a compiled mod on Linux, Windows and macOS. The inherited workflows stay off. Performance checks and replay of older DLLs are still missing.
+- [ ] Review every unsafe boundary for pointer lifetimes, aliasing, allocator ownership, panic containment, invalid descriptors, malformed buffers and thread safety. Native code runs with the player's privileges. *The code on main is reviewed: three errors fixed with tests, and AddressSanitizer, ThreadSanitizer and Miri now run on every pull request (`memory` in [abi.yml](.github/workflows/abi.yml)). Left: the unsafe code still arriving with several mods, missing calls and call speed.*
+- [ ] Add automated compatibility replay and performance regression checks. [abi.yml](.github/workflows/abi.yml) builds, tests and loads a compiled mod on Linux, Windows and macOS. The inherited workflows stay off. It also [replays older mods](tools/native_older_mods.py). *Left: performance checks.*
 - [ ] Test existing mod packs and record compatibility, crashes, memory growth and performance across long sessions.
 - [ ] Document author migration, supported APIs, packaging, licensing, diagnostics, fallback behavior and developer workflows.
 - [ ] Prepare a focused upstream PR when authorized. Include the compatibility matrix, reproducible results and unresolved limits.

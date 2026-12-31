@@ -53,14 +53,16 @@ fn nested_calls_keep_their_buffers() {
     let linked = OnceLock::new();
     let _ = linked.set(Linked {
         imports: vec![boundary::import_id("ClientHost", "is_paused").unwrap()],
-        exports: HashSet::new(),
+        ..Linked::default()
     });
     let _ = MODULE.set(Module {
         inner: Arc::new(Instance {
             key: 1 << 20,
             id: "n".into(),
             invoke: guest,
+            revision: wire::REVISION,
             linked,
+            left_out: Mutex::default(),
             stopped: AtomicBool::new(false),
             clipboard: AtomicBool::new(false),
             clipboard_refused: AtomicBool::new(false),
