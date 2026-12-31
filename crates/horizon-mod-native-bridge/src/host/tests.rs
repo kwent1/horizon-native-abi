@@ -85,7 +85,12 @@ fn refuses_bad_lifetimes_and_contains_panics() {
         assert_eq!(serve(7, 0, Bytes::default(), &mut out), BAD_CALL);
     }
     let mut local = Local::default();
-    ACTIVE.set(Some((17, &mut local)));
+    let mut call = Call {
+        local: &mut local,
+        args: Writer::default(),
+        reply: Writer::default(),
+    };
+    ACTIVE.set(Some((17, &mut call)));
     // SAFETY: a mismatched token and a different thread cannot enter this frame.
     unsafe {
         assert_eq!(serve(18, 0, Bytes::default(), &mut out), BAD_CALL);
@@ -102,7 +107,7 @@ fn refuses_bad_lifetimes_and_contains_panics() {
 
 #[test]
 fn catalog_agrees_with_generated_ordinals_and_coverage() {
-    let catalog = mod_api::call_layouts();
+    let catalog = mod_api::native_call_layouts();
     let guest = catalog
         .iter()
         .map(|(name, hash, export)| (name.to_string(), *hash, *export))
@@ -131,11 +136,21 @@ fn catalog_agrees_with_generated_ordinals_and_coverage() {
     ] {
         assert_eq!(rows[key], "generated");
     }
-    assert_eq!(rows["EntityRenderStateModifier::modify"], "partial");
-    assert_eq!(rows["ClientHost::clipboard_text"], "denied");
-    assert_eq!(rows["Hooks::controller_move"], "excluded");
-    assert_eq!(rows["Hooks::screen_files_dropped"], "unsupported");
-    assert_eq!(rows["ClientHost::request_world"], "excluded");
+    // Every method of the API crosses, or is the guest's own view of its frame.
+    for (method, status) in &rows {
+        assert!(
+            matches!(*status, "generated" | "local"),
+            "{method}: {status}"
+        );
+    }
+    for method in [
+        "ClientHost::clipboard_text",
+        "ClientHost::set_clipboard_text",
+    ] {
+        assert!(inventory().contains(&format!(
+            "{method}\tgenerated\ttyped call, needs capability clipboard\n"
+        )));
+    }
 }
 
 #[test]

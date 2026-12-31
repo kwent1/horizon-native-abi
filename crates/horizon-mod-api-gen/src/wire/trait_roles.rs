@@ -66,6 +66,10 @@ pub(super) fn declared(root: &Path) -> Result<(Vec<String>, Vec<String>, Vec<Pat
         .iter()
         .map(|name| (*name).to_owned())
         .collect();
+    if super::native::active() {
+        imports.extend(super::native::IMPORTS.iter().map(|name| (*name).to_owned()));
+        exports.extend(super::native::EXPORTS.iter().map(|name| (*name).to_owned()));
+    }
     if !directory.exists() {
         return Ok((imports, exports, Vec::new()));
     }

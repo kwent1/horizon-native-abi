@@ -12,10 +12,10 @@ TARGET = "x86_64-pc-windows-msvc"
 def manifest_bytes(path: Path) -> bytes:
     data = path.read_bytes()
     manifest = tomllib.loads(data.decode("utf-8"))
-    if (manifest.get("side") != "client" or manifest.get("capabilities") != []
+    if (manifest.get("side") != "client" or manifest.get("capabilities") not in ([], ["clipboard"])
             or any(field in manifest for field in ("native", "wasm", "internals", "jar"))
             or manifest.get("builtin")):
-        raise ValueError("expected an API-only client manifest with capabilities = []")
+        raise ValueError("expected an API-only client manifest with capabilities = [] or [\"clipboard\"]")
     return data
 
 

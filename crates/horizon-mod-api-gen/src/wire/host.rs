@@ -187,7 +187,11 @@ fn resource(ty: &Ty) -> bool {
 }
 fn supported_resource(ty: &Ty) -> bool {
     match ty {
-        Ty::Handler(name, _) => name == super::ERASED || super::exports().contains(&name.as_str()),
+        Ty::Handler(name, _) => {
+            name == super::ERASED
+                || (super::exports().iter())
+                    .any(|owner| *owner == name || owner.strip_prefix("__private::") == Some(name))
+        }
         Ty::Option(t) => supported_resource(t),
         _ => false,
     }
@@ -221,6 +225,22 @@ fn event_input(
     prepared: Option<&str>,
     grown: Option<&Grown>,
 ) {
+    match &types.defs[def].native {
+        Some(super::native::Lent::Frame(calls)) => {
+            write!(
+                setup,
+                "frame.set_{}_mut({expr}.__native_frame());",
+                snake(calls)
+            )
+            .unwrap();
+            return;
+        }
+        Some(super::native::Lent::Mirror(_)) => {
+            write!(put, "w.put(&{expr}.__native_owned());").unwrap();
+            return;
+        }
+        None => {}
+    }
     if types.defs[def].append.is_some() || types.defs[def].projection.is_some() {
         write!(
             put,
@@ -295,7 +315,7 @@ fn event_input(
                     t => t,
                 };
                 if let Ty::Named(d) = inner
-                    && types.defs[*d].lifetimes != 0
+                    && types.borrows(*d)
                     && types.defs[*d].view.is_none()
                 {
                     let nested = grown.filter(|g| g.nested == Some(f.rust.as_str()));
@@ -377,11 +397,18 @@ fn fallback(
                 "mod_api::Flow::Continue".into()
             }
         }
+        // What each documents as leaving the game's own answer.
+        Ty::Named(d) if types.defs[*d].rust == "mod_api::StructureCandidate" => {
+            "mod_api::StructureCandidate::Vanilla".into()
+        }
+        Ty::Named(d) if types.defs[*d].rust == "mod_api::SpritePick" => {
+            "mod_api::SpritePick::Keep".into()
+        }
         _ => "NoAnswer::no_answer()".into(),
     }
 }
 
-fn resources() -> String {
+fn resources(types: &super::ty::Types<'_>) -> String {
     let mut store = String::from(
         r#"if value.is::<std::sync::Arc<dyn std::any::Any + Send + Sync>>() {
         let value=*value.downcast::<std::sync::Arc<dyn std::any::Any + Send + Sync>>().map_err(|_|WireError::Invalid("wrong erased handler"))?;
@@ -398,6 +425,18 @@ fn resources() -> String {
         return Ok(Box::new(value));
     }"#,
     );
+    // A native module's `Send + Sync` handler may be called, and dropped, on any thread.
+    let made = |owner: &str| {
+        if types.shared.contains(owner) {
+            "shared"
+        } else {
+            "new"
+        }
+    };
+    load = load.replace(
+        "WasmHandler::new",
+        &format!("WasmHandler::{}", made(super::ERASED)),
+    );
     for owner in super::exports()
         .iter()
         .filter(|owner| super::mod_receiver(owner).is_none())
@@ -405,7 +444,7 @@ fn resources() -> String {
         let path = trait_path(owner);
         writeln!(store,"if value.is::<std::sync::Arc<dyn {path}>>() {{ let value = *value.downcast::<std::sync::Arc<dyn {path}>>().map_err(|_| WireError::Invalid(\"wrong handler\"))?; return Ok(unsafe {{ (&mut *cx).held.insert_long(Box::new(OwnerThread::new(value))) }}); }}").unwrap();
         for container in ["Box", "std::sync::Arc"] {
-            writeln!(load,"if view == std::any::TypeId::of::<{container}<dyn {path}>>() {{ return Ok(Box::new({container}::new(crate::WasmHandler::new(&module,id)) as {container}<dyn {path}>)); }}").unwrap();
+            writeln!(load,"if view == std::any::TypeId::of::<{container}<dyn {path}>>() {{ return Ok(Box::new({container}::new(crate::WasmHandler::{}(&module,id)) as {container}<dyn {path}>)); }}", made(owner)).unwrap();
         }
     }
     format!(
@@ -471,8 +510,8 @@ pub(super) fn generate(
     code.push_str("use crate::{NoAnswer, call_refused};\n");
     code.push_str(&frame(surface)?);
     code.push_str(include_str!("owner_thread.rs"));
-    code.push_str(&resources());
     let types = &surface.types;
+    code.push_str(&resources(types));
     code.push_str(
         "pub fn export_id(owner: &str, name: &str) -> Option<u32> { match (owner,name) {\n",
     );
@@ -495,7 +534,7 @@ pub(super) fn generate(
         }
     }
     code.push_str("_ => None } }\n");
-    let subscribing: Vec<&str> = super::SUBSCRIBED.iter().map(|(owner, _)| *owner).collect();
+    let subscribing: Vec<&str> = super::subscriptions().map(|(owner, _)| owner).collect();
     writeln!(
         code,
         "/// The exported traits that list what they subscribe to.\npub const SUBSCRIBING: &[&str] = &{subscribing:?};"
@@ -504,9 +543,9 @@ pub(super) fn generate(
     writeln!(
         code,
         "/// The parts among them, each with the export that lists it. A mod's own `Hooks::subscribed` is asked at load, which refuses a mod that doesn't answer.\npub const SUBSCRIPTION_QUERIES: &[(&str, &str)] = &{:?};",
-        (super::SUBSCRIBED.iter())
+        super::subscriptions()
             .filter(|(owner, _)| super::mod_receiver(owner).is_none())
-            .map(|(owner, name)| (*owner, format!("{owner}::{name}")))
+            .map(|(owner, name)| (owner, format!("{owner}::{name}")))
             .collect::<Vec<_>>()
     )
     .unwrap();
@@ -652,10 +691,16 @@ impl Cx {
         let is_held = id >= imports.len();
         // Keep the named imports and their typed replies for existing guests, but never
         // resolve a native host for these calls. Input dispatch is not clipboard permission.
-        if let Some((.., denied)) = super::WASM_DENIED
+        let denied = super::WASM_DENIED
             .iter()
             .find(|(owner, name, _)| *owner == m.owner && *name == m.name)
-        {
+            .map(|(.., denied)| *denied);
+        // A native module that asked for it has the call.
+        let permission = super::native::PERMITTED
+            .iter()
+            .find(|(owner, name, ..)| native && *owner == m.owner && *name == m.name)
+            .map(|(.., check, _)| *check);
+        if let (Some(denied), None) = (denied, permission) {
             writeln!(code, "{id} => out.put_owned({denied}),").unwrap();
             continue;
         }
@@ -791,6 +836,8 @@ impl Cx {
         } else if matches!(&m.ret,Ty::Option(t) if matches!(**t,Ty::Str(super::ty::Str::Borrowed | super::ty::Str::Static) | Ty::Ref(..) | Ty::List(_,super::ty::List::Slice)))
         {
             "out.put_opt(answer);".into()
+        } else if matches!(m.ret, Ty::Ref(..)) {
+            "out.put(answer);".into()
         } else {
             "out.put_owned(answer);".into()
         };
@@ -817,6 +864,9 @@ impl Cx {
         };
         let accessor = super::names::frame_accessor_of(m, &surface.dropped);
         let mut access = String::new();
+        if let (Some(denied), Some(check)) = (denied, permission) {
+            write!(access, "if !unsafe {{ (&*cx).module.as_ref() }}.is_some_and(crate::WasmMod::{check}) {{ out.put_owned({denied}); return Ok(()); }}").unwrap();
+        }
         for checked in accessor.into_iter().chain(std::iter::once(m)) {
             if let Some(level) = &checked.access {
                 let operation = &checked.name;
@@ -916,10 +966,7 @@ impl Cx {
             {
                 let sig = rust_sig(types, m);
                 let payload_handler = m.owner == "IPayloadHandler" && m.name == "handle";
-                if super::SUBSCRIBED
-                    .iter()
-                    .any(|(o, n)| *o == m.owner && *n == m.name)
-                {
+                if super::subscribed(m.owner, &m.name) {
                     let body = if receiver == "WasmMod" {
                         "self.subscribed".to_string()
                     } else {
@@ -1023,7 +1070,7 @@ impl Cx {
                             backs.push(format!("b{i}"));
                             write!(apply, "*p{i} = b{i};").unwrap();
                         }
-                        Ty::Named(d) if types.defs[*d].lifetimes != 0 => {
+                        Ty::Named(d) if types.borrows(*d) => {
                             write!(setup, "let mut p{i}=p{i};").unwrap();
                             event_input(
                                 types,
@@ -1035,7 +1082,7 @@ impl Cx {
                                 grown,
                             );
                         }
-                        Ty::Ref(inner, mutable) if matches!(&**inner, Ty::Named(d) if types.defs[*d].lifetimes != 0) =>
+                        Ty::Ref(inner, mutable) if matches!(&**inner, Ty::Named(d) if types.borrows(*d)) =>
                         {
                             let Ty::Named(d) = &**inner else {
                                 unreachable!()
@@ -1065,6 +1112,13 @@ impl Cx {
                             for leaf in leaves {
                                 let local = format!("b_{}", leaf.local);
                                 backs.push(local.clone());
+                                if leaf.mirror {
+                                    write!(take, "let {local}: {} = r.take()?;", leaf.owned)
+                                        .unwrap();
+                                    write!(apply, "{}.__native_apply({local});", leaf.path)
+                                        .unwrap();
+                                    continue;
+                                }
                                 // A pipeline registration appends to the list it was shown.
                                 // take_back on the entire Vec would discard an older guest's
                                 // additions if even one earlier pipeline had an unseen field.
@@ -1191,7 +1245,13 @@ impl Cx {
                             } else {
                                 format!("w.put_owned(p{i});")
                             });
-                            if matches!(ty, Ty::Ref(_, true)) {
+                            if let Ty::Ref(slice, true) = ty
+                                && matches!(**slice, Ty::List(_, super::ty::List::Slice))
+                            {
+                                backs.push(format!("b{i}"));
+                                write!(take, "let b{i}: {} = r.take()?; if b{i}.len() != p{i}.len() {{ return Err(WireError::Invalid(\"a filled slice changed its length\")); }}", held(types, ty).unwrap()).unwrap();
+                                write!(apply, "p{i}.clone_from_slice(&b{i});").unwrap();
+                            } else if matches!(ty, Ty::Ref(_, true)) {
                                 backs.push(format!("b{i}"));
                                 write!(
                                     take,
@@ -1294,6 +1354,7 @@ pub fn generate_native_host(root: &std::path::Path) -> Result<(String, String), 
 }
 
 fn host_and_coverage(root: &std::path::Path, native: bool) -> Result<(String, String), String> {
+    let _mode = super::native::Mode::enter(native);
     let generated = crate::sources(root, crate::FillMode::Require)?;
     let included = [
         ("mod_api_generated.rs", generated.hooks.as_str()),
@@ -1393,7 +1454,12 @@ fn host_and_coverage(root: &std::path::Path, native: bool) -> Result<(String, St
                 imports.contains(&format!("{name:?}")) && !super::frame_accessor(m)
             };
         if native {
-            let (status, reason) = if super::WASM_DENIED
+            let permission = (super::native::PERMITTED.iter())
+                .find(|(o, n, ..)| *o == m.owner && *n == m.name)
+                .map(|(.., capability)| format!("typed call, needs capability {capability}"));
+            let (status, reason) = if let Some(reason) = &permission {
+                ("generated", reason.as_str())
+            } else if super::WASM_DENIED
                 .iter()
                 .any(|(o, n, _)| *o == m.owner && *n == m.name)
             {
@@ -1469,6 +1535,7 @@ fn host_and_coverage(root: &std::path::Path, native: bool) -> Result<(String, St
         crate::rerun_if_changed(&path.display());
     }
     if native {
+        code = super::native::renamed(&code);
         for m in &surface.unbound {
             writeln!(
                 inventory,

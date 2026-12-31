@@ -66,6 +66,24 @@ fn source_mixins_are_not_a_transport() {
 }
 
 #[test]
+fn the_clipboard_is_the_one_capability_to_ask_for() {
+    let base = include_str!("../../../horizon-mod-native-c/examples/native-c.toml");
+    assert!(!asks_clipboard(base).unwrap());
+    let with = |asked: &str| base.replace("capabilities = []", asked);
+    let clipboard = with("capabilities = [\"clipboard\"]");
+    assert_ne!(clipboard, base);
+    assert!(manifest(&clipboard).is_ok() && asks_clipboard(&clipboard).unwrap());
+    for refused in [
+        "capabilities = [\"files\"]",
+        "capabilities = [\"clipboard\", \"files\"]",
+        "capabilities = \"clipboard\"",
+        "",
+    ] {
+        assert!(manifest(&with(refused)).is_err(), "{refused}");
+    }
+}
+
+#[test]
 fn entity_writer_checks_scope_and_capacity_before_reading_the_world() {
     let host = TestHost(mod_api::HudMode::AllVisible);
     let mut rows = [abi::EntityRow::default(); 64];
