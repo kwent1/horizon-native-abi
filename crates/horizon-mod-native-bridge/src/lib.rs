@@ -1,6 +1,7 @@
 //! Experimental native transport over Horizon's generated mod API.
 //! No Rust values, references or allocators are shared between images.
-#![cfg(not(target_arch = "wasm32"))]
+// Without a side there is nothing to link, as in a build of the whole workspace.
+#![cfg(all(not(target_arch = "wasm32"), any(feature = "guest", feature = "host")))]
 use mod_api::wire;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
