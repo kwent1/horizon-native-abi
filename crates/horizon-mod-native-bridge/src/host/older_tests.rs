@@ -163,7 +163,9 @@ fn connect(descriptor: Descriptor) -> Result<Module, String> {
         vec!["old".into()],
         vec![],
     );
-    Module::connect(descriptor, b"old", package)
+    let module = Module::connect(descriptor, b"old", package.id())?;
+    module.initialize(&[package])?;
+    Ok(module)
 }
 
 struct Screen;

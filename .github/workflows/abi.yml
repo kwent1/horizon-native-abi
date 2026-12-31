@@ -9,17 +9,45 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+# A new commit on a pull request replaces its run. On main each job queues for itself (below).
 concurrency:
-  group: native-abi-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: native-abi-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 env:
   CARGO_INCREMENTAL: "0"
   CARGO_PROFILE_DEV_DEBUG: "0"
   CARGO_NET_RETRY: "5"
   HORIZON_TELEMETRY_URL: "off"
 jobs:
+  # The free Macs are few and slow. A change to nothing but the documents below skips the builds; a pull request counts
+  # with all its commits. Whatever can't be told, such as a run by hand or a very long change, is built.
+  changes:
+    name: what changed
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      build: ${{ steps.files.outputs.build }}
+    steps:
+      - id: files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RANGE: ${{ github.event.pull_request.base.sha || github.event.before }}...${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          build=true
+          if files=$(gh api "repos/$GITHUB_REPOSITORY/compare/$RANGE" --jq '.files[] | .filename, (.previous_filename // empty)') \
+              && [ -n "$files" ] && [ "$(wc -l <<< "$files")" -lt 300 ] \
+              && ! grep -qvE '^((TODO|README|AGENTS|CONTRIBUTING)\.md|docs/native-[a-z-]+\.md|prototype/[^/]+\.(md|csv))$' <<< "$files"; then
+            build=false
+          fi
+          printf '%s\n' "$files"
+          echo "build=$build" | tee -a "$GITHUB_OUTPUT"
   bridge:
     name: bridge (${{ matrix.name }})
+    needs: changes
+    if: needs.changes.outputs.build == 'true'
+    # On main the running job finishes, and saves its cache; only the newest waiting one follows.
+    concurrency:
+      group: native-abi-${{ github.event_name == 'push' && github.ref || github.run_id }}-bridge-${{ matrix.name }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
@@ -84,6 +112,11 @@ jobs:
         run: python tools/test_native_bridge.py
   loader:
     name: game loader (${{ matrix.name }})
+    needs: changes
+    if: needs.changes.outputs.build == 'true'
+    # On main the running job finishes, and saves its cache; only the newest waiting one follows.
+    concurrency:
+      group: native-abi-${{ github.event_name == 'push' && github.ref || github.run_id }}-loader-${{ matrix.name }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     strategy:

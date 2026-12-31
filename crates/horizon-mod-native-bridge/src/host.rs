@@ -7,6 +7,8 @@ mod nested_tests;
 #[cfg(test)]
 mod older_tests;
 #[cfg(test)]
+mod several_tests;
+#[cfg(test)]
 mod tests;
 use boundary::{Cx, Frame};
 use link::{Linked, Unanswered};
@@ -187,14 +189,37 @@ fn next_token() -> Result<u64, &'static str> {
 /// reads what it was given. Calls nest that way up to here, short of the stack's end.
 const MAX_DEPTH: usize = 16;
 
-fn local(key: usize) -> *mut Local {
-    LOCALS.with_borrow_mut(|locals| {
-        if let Some((_, local)) = locals.iter().find(|(k, _)| *k == key) {
-            return local.0;
+/// `None` while the thread ends: something it still drops can call a module.
+fn local(key: usize) -> Option<*mut Local> {
+    LOCALS
+        .try_with(|locals| {
+            let mut locals = locals.borrow_mut();
+            if let Some((_, local)) = locals.iter().find(|(k, _)| *k == key) {
+                return local.0;
+            }
+            let local = Box::into_raw(Box::default());
+            locals.push((key, Pinned(local)));
+            local
+        })
+        .ok()
+}
+
+/// The module with the most calls in progress on this thread, `caller` when none has more: the one
+/// that nests without end. A module it reaches on the way did nothing wrong.
+fn most_nested(caller: &Module) -> Module {
+    LOCALS.with_borrow(|locals| {
+        let calls = |local: *mut Local| {
+            // SAFETY: only this thread reaches its `Local`s, each alive in the list.
+            unsafe { (*local).cx.frames.len() }
+        };
+        let own = locals.iter().find(|(key, _)| *key == caller.key());
+        let own = own.map_or(0, |(_, local)| calls(local.0));
+        let most = locals.iter().max_by_key(|(_, local)| calls(local.0));
+        match most {
+            // SAFETY: a call in progress keeps its module borrowed.
+            Some((_, local)) if calls(local.0) > own => unsafe { (*(*local.0).cx.module).clone() },
+            _ => caller.clone(),
         }
-        let local = Box::into_raw(Box::default());
-        locals.push((key, Pinned(local)));
-        local
     })
 }
 
@@ -226,7 +251,7 @@ impl Module {
     pub unsafe fn attach(
         library: &'static libloading::Library,
         manifest: &[u8],
-        package: mod_api::PackageInfo,
+        id: &str,
     ) -> Result<Self, String> {
         type Entry = unsafe extern "C" fn(*mut Descriptor, u32) -> i32;
         // SAFETY: the caller has authenticated this module and its entry contract.
@@ -238,15 +263,11 @@ impl Module {
         if status != 0 {
             return Err(format!("native bridge entry failed ({status})"));
         }
-        Self::connect(d, manifest, package)
+        Self::connect(d, manifest, id)
     }
 
     /// Attaches the module that answered `d`.
-    fn connect(
-        d: Descriptor,
-        manifest: &[u8],
-        package: mod_api::PackageInfo,
-    ) -> Result<Self, String> {
+    fn connect(d: Descriptor, manifest: &[u8], id: &str) -> Result<Self, String> {
         let accepted = link::accept(&d, manifest_id(manifest))?;
         static NEXT_MODULE: AtomicUsize = AtomicUsize::new(1);
         let key = NEXT_MODULE
@@ -255,7 +276,7 @@ impl Module {
         let mut module = Self {
             inner: Arc::new(Instance {
                 key,
-                id: package.id().into(),
+                id: id.into(),
                 invoke: accepted.invoke,
                 revision: d.revision,
                 linked: OnceLock::new(),
@@ -277,7 +298,6 @@ impl Module {
             .linked
             .set(linked)
             .map_err(|_| "module already linked")?;
-        module.load(wire::INIT, |w| w.put(&vec![package]), |_| Ok(()))?;
         let names: wire::SubscribedAnswer =
             module.load(boundary::SUBSCRIBED, |_| {}, |r| r.take())?;
         let mut listeners = Vec::new();
@@ -292,6 +312,12 @@ impl Module {
         module.subscribed = listeners.iter().map(|l| l.hook).collect::<Vec<_>>().leak();
         module.listeners = listeners.leak();
         Ok(module)
+    }
+
+    /// Gives the module the game's packages in dispatch order, which its `mods()` answers with.
+    /// Once, before its first hook: a module keeps the first list it gets.
+    pub fn initialize(&self, packages: &[mod_api::PackageInfo]) -> Result<(), String> {
+        self.load(wire::INIT, |w| w.put(packages), |_| Ok(()))
     }
 
     fn load<R>(
@@ -362,6 +388,13 @@ impl Module {
         decode: impl FnOnce(&mut Reader<'_>) -> Result<R, WireError>,
     ) -> Option<R> {
         if self.is_stopped() {
+            self.let_go();
+            return None;
+        }
+        let local = local(self.key())?;
+        let depth = DEPTH.get();
+        if depth == MAX_DEPTH {
+            most_nested(self).stop("its calls nested too deep");
             return None;
         }
         match (self.inner.linked.get()).and_then(|linked| linked.unanswered(id)) {
@@ -380,12 +413,7 @@ impl Module {
         }
         let frame = frame.for_revision(self.inner.revision);
         let result = (|| {
-            let depth = DEPTH.get();
-            if depth == MAX_DEPTH {
-                return Err("native calls nested too deep");
-            }
             let token = next_token()?;
-            let local = local(self.key());
             let mut releases = Vec::new();
             // SAFETY: as below, for the read of one field.
             let own = unsafe { &(*local).releases };
@@ -464,15 +492,43 @@ impl Module {
                 Ok(Some(result))
             }
         })();
-        result.unwrap_or_else(|reason| {
-            self.stop(&format!("at {id:#x}: {reason}"));
-            None
-        })
+        match result {
+            Ok(value) => {
+                // A call nested in this one can have stopped the module.
+                if self.is_stopped() {
+                    self.let_go();
+                }
+                value
+            }
+            Err(reason) => {
+                self.stop(&format!("at {id:#x}: {reason}"));
+                None
+            }
+        }
     }
 
+    /// Calls the module no more. The others go on.
     fn stop(&self, why: &str) {
-        self.inner.stopped.store(true, Ordering::Release);
-        log::error!("native module {} stopped: {why}", self.mod_id());
+        if !self.inner.stopped.swap(true, Ordering::AcqRel) {
+            log::error!("native module {} stopped: {why}", self.mod_id());
+        }
+        self.let_go();
+    }
+
+    /// Drops what a stopped module held of the game's on this thread, once none of its calls runs.
+    fn let_go(&self) {
+        let Some(local) = local(self.key()) else {
+            return;
+        };
+        // SAFETY: only this thread reaches `local`, and no call of the module is in progress.
+        // What is taken drops after the borrow: a drop can come back here.
+        let held = unsafe {
+            if !(*local).cx.frames.is_empty() {
+                return;
+            }
+            std::mem::take(&mut (*local).cx.held)
+        };
+        drop(held);
     }
 }
 
@@ -583,7 +639,9 @@ impl Handler {
     /// A handler only its own thread may call or drop.
     pub(crate) fn new(module: &Module, index: Id) -> Self {
         // SAFETY: only this thread reaches its `Local`, and this reads one field of it.
-        let releases = unsafe { Arc::downgrade(&(*local(module.key())).releases) };
+        let releases = local(module.key()).map_or_else(Weak::new, |local| unsafe {
+            Arc::downgrade(&(*local).releases)
+        });
         Self::bound(module, index, Some((thread::current().id(), releases)))
     }
     /// A handler of a `Send + Sync` trait, for any thread.
@@ -687,8 +745,8 @@ impl Bound {
         decode: impl FnOnce(&mut Reader<'_>) -> Result<R, WireError>,
     ) -> Option<R> {
         if !self.current() {
-            self.instance.inner.stopped.store(true, Ordering::Release);
-            log::error!("native handler used off its owning thread");
+            self.instance
+                .stop("a handler was used off its owning thread");
             return None;
         }
         self.instance.call(class, frame, id, handler, args, decode)
@@ -727,12 +785,18 @@ impl Bound {
             },
             |r| r.take::<(u32, u32)>(),
         );
-        if answer != Some(token) {
-            self.instance.inner.stopped.store(true, Ordering::Release);
-            self.release(token.0, token.1);
-            return None;
+        if answer == Some(token) {
+            return Some(token);
         }
-        Some(token)
+        if answer.is_some() {
+            self.instance
+                .stop("it prepared another slot than it was given");
+        }
+        // The module has nothing to release: it refused, was stopped or was not reached.
+        let mut slots = self.instance.inner.slots.lock().unwrap();
+        slots.release(token.0, token.1);
+        slots.finish_release(token.0);
+        None
     }
     pub(crate) fn release(&self, slot: u32, generation: u32) {
         if self
