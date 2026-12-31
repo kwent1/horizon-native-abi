@@ -7,10 +7,12 @@ a mod builds against them with no game source and no generator run.
     python3 tools/sdk_api_source.py archive OUT ARCHIVE  # OUT as the SDK's api-source.tar.xz (its root is OUT's)
 
 `build` takes the generated files from the in-tree build scripts' own output (`cargo check` for the host, for
-wasm32 and with every feature the API source keeps) and refuses when they differ between those builds. Each crate
+wasm32 and with every feature the API source keeps) and refuses when they differ between those builds; a file that
+only a feature generates comes along. Each crate
 carries exactly the source files rustc read for its library (its dep-info), its manifest with workspace keys
 resolved and no dev- or build-dependencies, and, for a crate whose build script runs the generator, a build script
-that copies `generated/` into `OUT_DIR`. The generated files name source files by absolute path; the checkout's
+that copies `generated/` into `OUT_DIR`. The mod's half of the native bridge comes along, so a ready-made mod
+(docs/native-abi-package.md) needs nothing else of the game. The generated files name source files by absolute path; the checkout's
 root is written as ROOT_TOKEN and the build script puts the API source's own root in its place. `build` runs on a
 POSIX host (CI's Linux leg): it relocates `/`-separated paths only. `Cargo.lock` pins
 the versions the game's lockfile has. Same commit, same bytes.
@@ -42,7 +44,12 @@ else:
 
 ROOT = Path(__file__).resolve().parent.parent
 API = "horizon-mod-api"
+BRIDGE = "horizon-mod-native-bridge"
+ROOTS = (API, BRIDGE)
+# Crates that keep their own build script, which generates nothing for a mod, and the files it reads elsewhere.
+SCRIPTS = {BRIDGE: ("crates/horizon-mod-package/src/abi/platform.rs",)}
 WASM = "wasm32-unknown-unknown"
+ALL = "host, all features"
 GENERATED = "generated"
 ROOT_TOKEN = "{horizon-api-source-root}"
 TEMPLATE = ROOT / "crates/cargo-horizon-mod/template/native"
@@ -86,6 +93,7 @@ class Crate:
     name: str
     directory: str  # relative to the workspace root, `/`-separated: the same place in the API source
     generated: bool  # its build script runs the generator: the API source carries the output instead
+    script: bool = False  # it keeps its own build script (SCRIPTS)
 
 
 def run(command: list[str], **kwargs) -> str:
@@ -93,15 +101,16 @@ def run(command: list[str], **kwargs) -> str:
     return subprocess.run(command, check=True, text=True, stdout=subprocess.PIPE, **kwargs).stdout
 
 
-def closure(metadata: dict, root: str = API) -> list[Crate]:
-    """The workspace crates the API's library needs: its normal dependencies, transitively, proc macros and
+def closure(metadata: dict, roots: tuple[str, ...] = (API,)) -> list[Crate]:
+    """The workspace crates the libraries of `roots` need: their normal dependencies, transitively, proc macros and
     theirs included. Build-dependencies are not followed: a crate's build script either runs the generator, whose
-    output the API source carries, or is refused."""
+    output the API source carries, or is one of SCRIPTS, or is refused."""
     packages = {package["id"]: package for package in metadata["packages"]}
     nodes = {node["id"]: node for node in metadata["resolve"]["nodes"]}
-    start = [package["id"] for package in metadata["packages"] if package["name"] == root and package["source"] is None]
-    if len(start) != 1:
-        raise Refusal("E_API_ROOT", f"expected one workspace package named {root}")
+    start = [package["id"] for package in metadata["packages"]
+             if package["name"] in roots and package["source"] is None]
+    if len(start) != len(roots):
+        raise Refusal("E_API_ROOT", f"expected one workspace package for each of {', '.join(roots)}")
     workspace = Path(metadata["workspace_root"])
     pending, seen, crates = start, set(), []
     while pending:
@@ -112,7 +121,8 @@ def closure(metadata: dict, root: str = API) -> list[Crate]:
         package = packages[package_id]
         if package["source"] is not None:
             continue
-        build = any("custom-build" in target["kind"] for target in package["targets"])
+        script = package["name"] in SCRIPTS
+        build = not script and any("custom-build" in target["kind"] for target in package["targets"])
         directory = Path(package["manifest_path"]).parent.relative_to(workspace).as_posix()
         if build and not any(dependency["kind"] == "build" and dependency.get("path")
                              and dependency["name"] == "horizon-mod-api-gen" for dependency in package["dependencies"]):
@@ -120,7 +130,7 @@ def closure(metadata: dict, root: str = API) -> list[Crate]:
         if build and directory.count("/") != 1:
             # The build script names the workspace root as `../..` from the crate.
             raise Refusal("E_LAYOUT", f"{package['name']} is at {directory}, not two folders below the root")
-        crates.append(Crate(package["name"], directory, build))
+        crates.append(Crate(package["name"], directory, build, script))
         pending.extend(dependency["pkg"] for dependency in nodes[package_id]["deps"]
                        if any(kind["kind"] is None for kind in dependency["dep_kinds"]))
     return sorted(crates, key=lambda crate: crate.name)
@@ -140,6 +150,18 @@ def kept_features(manifests: dict[str, dict]) -> dict[str, dict[str, list[str]]]
                     del features[feature]
                     changed = True
     return kept
+
+
+def reachable(manifest: dict, features: dict[str, list[str]]) -> dict:
+    """The manifest without the optional dependencies that only dropped features turned on. One that no feature
+    names with `dep:` is a feature itself, and stays."""
+    def named(sets: dict[str, list[str]]) -> set[str]:
+        return {value[4:] for values in sets.values() for value in values if value.startswith("dep:")}
+
+    gone = named(manifest.get("features", {})) - named(features)
+    return {**manifest, "dependencies": {
+        name: spec for name, spec in manifest.get("dependencies", {}).items()
+        if name not in gone or not (isinstance(spec, dict) and spec.get("optional"))}}
 
 
 def feature_value_kept(value: str, crate: str, dependencies: dict, kept: dict, manifests: dict) -> bool:
@@ -189,7 +211,7 @@ def normalise_manifest(manifest: dict, workspace: dict, crate: Crate, crates: di
                for key in ("name", "version", "edition", "rust-version", "license", "description", "publish")
                if key in manifest["package"]}
     package.update(autobins=False, autoexamples=False, autotests=False, autobenches=False,
-                   build="build.rs" if crate.generated else False)
+                   build="build.rs" if crate.generated or crate.script else False)
     out = [table("package", package)]
     if "lib" in manifest:
         out.append(table("lib", {key: manifest["lib"][key] for key in ("name", "path", "proc-macro")
@@ -228,6 +250,12 @@ def normalise_manifest(manifest: dict, workspace: dict, crate: Crate, crates: di
     lints = manifest.get("lints", {})
     if lints.get("workspace") is True:
         lints = workspace.get("workspace", {}).get("lints", {})
+    dropped = sorted(manifest.get("features", {}).keys() - features.keys())
+    if dropped:
+        # The source still asks for them. Without this every build of the mod warns about each place.
+        known = f"cfg(feature, values({', '.join(map(json.dumps, dropped))}))"
+        lints = {**lints, "rust": {**lints.get("rust", {}),
+                                   "unexpected_cfgs": {"level": "warn", "check-cfg": [known]}}}
     for tool, levels in sorted(lints.items()):
         out.append(table(f"lints.{tool}", levels))
     return "\n".join(out)
@@ -333,10 +361,11 @@ def check_files(files: dict[str, bytes], crates: list[Crate], tracked: set[str],
     """The packing list: every path relative and in its place, every source file tracked by git, no file naming
     a local folder. Sorted, so the same files always give the same list."""
     directories = {crate.directory: crate for crate in crates}
+    read = {path for crate in crates if crate.script for path in SCRIPTS[crate.name]}
     for path, data in files.items():
         if path.startswith("/") or "\\" in path or ".." in path.split("/"):
             raise Refusal("E_PATH", f"{path} is not a plain relative path")
-        if path not in ("Cargo.toml", "Cargo.lock"):
+        if path not in ("Cargo.toml", "Cargo.lock") and not (path in read and path in tracked):
             crate = next((crate for directory, crate in directories.items()
                           if path.startswith(directory + "/")), None)
             rest = path[len(crate.directory) + 1:] if crate else ""
@@ -387,7 +416,7 @@ def collect(crates: list[Crate], features: dict[str, dict], workspace_root: Path
     the host, wasm32 and all kept features. A read outside its crate is refused."""
     by_directory = {(workspace_root / crate.directory).resolve(): crate for crate in crates}
     every = [f"{crate.name}/{feature}" for crate in crates for feature in sorted(features[crate.name])]
-    builds = {"host": [], WASM: ["--target", WASM], "host, all features": ["--features", ",".join(every)]}
+    builds = {"host": [], WASM: ["--target", WASM], ALL: ["--features", ",".join(every)]}
     files: dict[str, bytes] = {}
     generated: dict[str, tuple[str, dict[str, bytes]]] = {}
     # A target folder of its own, fresh: no build script output folder holds a file an older generator wrote.
@@ -426,7 +455,9 @@ def collect_build(messages: list[dict], label: str, by_directory: dict[Path, Cra
             outputs = {path.name: relocate(path.read_text(), root_forms([workspace_root, ROOT], crate)).encode()
                        for path in sorted(out_dir.iterdir())}
             first = generated.setdefault(crate.name, (label, outputs))
-            if first[1] != outputs:
+            if label == ALL and first[1].items() <= outputs.items():
+                generated[crate.name] = (label, outputs)
+            elif first[1] != outputs:
                 differing = sorted(name for name in first[1].keys() | outputs.keys()
                                    if first[1].get(name) != outputs.get(name))
                 raise Refusal("E_TARGET_DEPENDENT", f"{crate.name}: {', '.join(differing)} differ between "
@@ -453,24 +484,28 @@ def build(out: Path) -> dict[str, bytes]:
         raise Refusal("E_OUT_NOT_EMPTY", f"{out} is not empty")
     metadata = json.loads(run(["cargo", "metadata", "--locked", "--format-version", "1"], cwd=ROOT))
     workspace_root = Path(metadata["workspace_root"])
-    crates = closure(metadata)
+    crates = closure(metadata, ROOTS)
     by_name = {crate.name: crate for crate in crates}
     workspace = tomllib.loads((workspace_root / "Cargo.toml").read_text())
     manifests = {crate.name: tomllib.loads((workspace_root / crate.directory / "Cargo.toml").read_text())
                  for crate in crates}
     features = kept_features(manifests)
+    kept = {name: reachable(manifest, features[name]) for name, manifest in manifests.items()}
     game = game_features(workspace_root)
-    files = collect(crates, features, workspace_root)
+    # A crate with its own build script carries no generated code: its tracked source is all of it.
+    files = collect([crate for crate in crates if not crate.script], features, workspace_root)
     tracked = set(filter(None, run(["git", "ls-files", "-z"], cwd=workspace_root).split("\0")))
     # The whole source tree, so no file a build on another host or profile reads is left behind: the commit's own
     # bytes, the same on every OS whatever line endings the working tree has.
     commit = run(["git", "rev-parse", "HEAD"], cwd=workspace_root).strip()
     sources = tuple(f"{crate.directory}/src" for crate in crates)
-    files.update(prebuilt_game.tracked_blobs(workspace_root, commit, sources))
+    scripts = tuple(path for crate in crates if crate.script
+                    for path in (f"{crate.directory}/build.rs", *SCRIPTS[crate.name]))
+    files.update(prebuilt_game.tracked_blobs(workspace_root, commit, sources + scripts))
     for crate in crates:
         files[f"{crate.directory}/Cargo.toml"] = normalise_manifest(
-            manifests[crate.name], workspace, crate, by_name, features[crate.name],
-            requested_features(metadata, crate, manifests[crate.name], game)).encode()
+            kept[crate.name], workspace, crate, by_name, features[crate.name],
+            requested_features(metadata, crate, kept[crate.name], game)).encode()
         if crate.generated:
             files[f"{crate.directory}/build.rs"] = BUILD_SCRIPT.encode()
     resolver = workspace.get("workspace", {}).get("resolver", "2")
