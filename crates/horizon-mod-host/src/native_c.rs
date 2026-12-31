@@ -336,9 +336,7 @@ fn manifest(text: &str) -> Result<Manifest> {
     Ok(m)
 }
 
-fn open(folder: &Path, manifest: u64) -> Result<(abi::Item, abi::Item, abi::Callback)> {
-    let record: abi::Record = serde_json::from_slice(&fs::read(folder.join("native-c.json"))?)?;
-    record.check()?;
+fn verified_library(folder: &Path, digest: &str) -> Result<&'static libloading::Library> {
     if abi::TARGET != "x86_64-pc-windows-msvc" {
         return Err("native-c v1 currently supports Windows x64 MSVC only".into());
     }
@@ -356,7 +354,7 @@ fn open(folder: &Path, manifest: u64) -> Result<(abi::Item, abi::Item, abi::Call
     let mut file = options.open(&path)?;
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes)?;
-    if format!("{:x}", Sha256::digest(&bytes)) != record.sha256 {
+    if format!("{:x}", Sha256::digest(&bytes)) != digest {
         return Err("mod.dll SHA-256 mismatch".into());
     }
     let image = object::read::pe::PeFile64::parse(&*bytes).map_err(|_| "invalid PE64")?;
@@ -377,7 +375,45 @@ fn open(folder: &Path, manifest: u64) -> Result<(abi::Item, abi::Item, abi::Call
             libloading::Library::new(&path)?
         }
     };
-    let library = Box::leak(Box::new(library));
+    Ok(Box::leak(Box::new(library)))
+}
+
+#[cfg(feature = "generated-native")]
+fn generated(folder: &Path, text: &str, manifest: &Manifest) -> Result<Box<dyn Hooks>> {
+    use horizon_mod_native_bridge as bridge;
+
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Record {
+        version: u32,
+        target: String,
+        sha256: String,
+    }
+    if folder.join("native-c.json").try_exists()? {
+        return Err("ambiguous native package metadata".into());
+    }
+    let record: Record = serde_json::from_slice(&fs::read(folder.join("native-bridge.json"))?)?;
+    if record.version != bridge::VERSION || record.target != bridge::TARGET {
+        return Err("generated native version or target mismatch".into());
+    }
+    let library = verified_library(folder, &record.sha256)?;
+    let package = mod_api::PackageInfo::new(
+        manifest.id.clone(),
+        manifest.version.clone(),
+        mod_api::PackageKind::Code,
+        manifest.side,
+        vec![manifest.id.clone()],
+        vec![],
+    );
+    // SAFETY: explicit trusted native directory, verified and pinned DLL.
+    let module = unsafe { bridge::Module::attach(library, text.as_bytes(), package) }?;
+    Ok(Box::new(module))
+}
+
+fn open(folder: &Path, manifest: u64) -> Result<(abi::Item, abi::Item, abi::Callback)> {
+    let record: abi::Record = serde_json::from_slice(&fs::read(folder.join("native-c.json"))?)?;
+    record.check()?;
+    let library = verified_library(folder, &record.sha256)?;
     let mut descriptor = abi::Descriptor::default();
     // SAFETY: v1 promises the C entry signature and the caller supplies storage.
     let status = unsafe {
@@ -414,13 +450,25 @@ pub(super) fn install(
     if native.built().iter().any(|m| m.id == manifest.id) {
         return Err("duplicate native-c mod id".into());
     }
-    let (hook, call, callback) = open(&folder, abi::manifest_id(text.as_bytes()))?;
-    let loaded = started.elapsed();
     let built = BuiltMod {
         id: manifest.id.clone().leak(),
         version: manifest.version.clone().leak(),
         side: manifest.side,
     };
+    #[cfg(feature = "generated-native")]
+    if folder.join("native-bridge.json").try_exists()? {
+        let listener = generated(&folder, &text, &manifest)?;
+        native.push_builtin(built, manifest);
+        mods.push(ModEntry::new(built.id, listener));
+        eprintln!(
+            "generated-native id={} entry_us={}",
+            built.id,
+            started.elapsed().as_micros()
+        );
+        return Ok(Some(started));
+    }
+    let (hook, call, callback) = open(&folder, abi::manifest_id(text.as_bytes()))?;
+    let loaded = started.elapsed();
     // Same in-memory inventory as builtins, with builtin=false. No source package.
     native.push_builtin(built, manifest);
     let listener: Box<dyn Hooks> = if hook == abi::FRAME_HOOK {

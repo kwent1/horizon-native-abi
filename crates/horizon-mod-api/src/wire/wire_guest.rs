@@ -69,6 +69,38 @@ pub fn set_test_hooks(hooks: &'static dyn crate::Hooks) {
     );
 }
 
+/// Connect a native module to its own copy of the SDK once, at registration.
+#[doc(hidden)]
+#[cfg(all(not(target_arch = "wasm32"), feature = "native-guest"))]
+pub fn install_native(
+    hooks: &'static dyn crate::Hooks,
+    exchange: fn(u32, &[u8], &mut Vec<u8>),
+    scalar: fn(u32, &mut [u8]) -> usize,
+) {
+    assert!(
+        NATIVE.set((hooks, exchange, scalar)).is_ok(),
+        "native guest already installed"
+    );
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "native-guest"))]
+type NativeGuest = (
+    &'static dyn crate::Hooks,
+    fn(u32, &[u8], &mut Vec<u8>),
+    fn(u32, &mut [u8]) -> usize,
+);
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "native-guest"))]
+fn native_scalar<T: Wire>(id: u32) -> Option<T> {
+    let (_, _, read) = NATIVE.get()?;
+    let mut buf = [0u8; 16];
+    let count = read(id, &mut buf);
+    Some(Reader::decode(&buf[..count]).expect("invalid native scalar"))
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "native-guest"))]
+static NATIVE: std::sync::OnceLock<NativeGuest> = std::sync::OnceLock::new();
+
 #[cfg(not(target_arch = "wasm32"))]
 fn hooks() -> &'static dyn crate::Hooks {
     struct Empty;
@@ -78,6 +110,10 @@ fn hooks() -> &'static dyn crate::Hooks {
         }
     }
 
+    #[cfg(feature = "native-guest")]
+    if let Some((hooks, _, _)) = NATIVE.get() {
+        return *hooks;
+    }
     #[cfg(feature = "testing")]
     if let Some(hooks) = TEST_HOOKS.get() {
         return *hooks;
@@ -462,6 +498,28 @@ pub fn begin() -> Writer {
 pub struct Reply(Vec<u8>);
 
 impl Reply {
+    #[cfg(all(not(target_arch = "wasm32"), feature = "native-guest"))]
+    fn take_ids<const N: usize>(&self) -> Result<Option<(u32, [u32; N])>, WireError> {
+        let mut r = Reader::new(&self.0);
+        let answer = if let Some(n) = r.take::<Option<u32>>()? {
+            let mut ids = [0u32; N];
+            let bytes = r.take_bytes(std::mem::size_of_val(&ids))?;
+            #[cfg(target_endian = "little")]
+            bytemuck::cast_slice_mut(&mut ids).copy_from_slice(bytes);
+            #[cfg(target_endian = "big")]
+            for (id, chunk) in ids.iter_mut().zip(bytes.chunks_exact(4)) {
+                *id = u32::from_le_bytes(chunk.try_into().unwrap());
+            }
+            Some((n, ids))
+        } else {
+            None
+        };
+        if !r.rest().is_empty() {
+            return Err(WireError::Trailing);
+        }
+        Ok(answer)
+    }
+
     /// Decode a static string table reply and its scalar writebacks atomically.
     pub fn take_static<T: Wire>(&self) -> Result<(&'static str, T), WireError> {
         enum Value<'a> {
@@ -641,6 +699,11 @@ mod transport {
     }
 
     pub(super) fn try_call(id: u32, input: &[u8], out: &mut Vec<u8>) -> bool {
+        #[cfg(feature = "native-guest")]
+        if let Some((_, exchange, _)) = super::NATIVE.get() {
+            exchange(id, input, out);
+            return true;
+        }
         let transport = TRANSPORT
             .try_with(|t| t.try_borrow().ok().and_then(|t| t.clone()))
             .ok()
@@ -817,6 +880,10 @@ pub fn run(id: u32) -> (*const u8, u32) {
     static HOOK: std::sync::Once = std::sync::Once::new();
     // A trap says nothing about why: the game gets the panic's text first.
     HOOK.call_once(|| {
+        #[cfg(all(not(target_arch = "wasm32"), feature = "native-guest"))]
+        if NATIVE.get().is_some() {
+            return;
+        }
         #[cfg(target_arch = "wasm32")]
         {
             let _ = log::set_logger(&GUEST_LOG);

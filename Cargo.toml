@@ -10,6 +10,7 @@ members = [
     "crates/horizon-hooks",
     "crates/horizon-mod-host",
     "crates/horizon-mod-native-c",
+    "crates/horizon-mod-native-bridge",
     "crates/horizon-game",
     "crates/horizon-official",
     "extras/mods/inventory",

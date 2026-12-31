@@ -459,6 +459,7 @@ pub unsafe fn resource_scope(cx:*mut Cx,native_root:bool)->HostResources {{
     )
 }
 pub(super) fn generate(
+    native: bool,
     surface: &mut super::Surface<'_>,
     prepared_hooks: &[(String, String)],
     isolated_hooks: &std::collections::HashSet<String>,
@@ -720,6 +721,13 @@ impl Cx {
                 );
                 continue;
             }
+            // Synchronous calls can borrow validated UTF-8 directly from the guest's
+            // input frame. Never retain it for owned or static string parameters.
+            if native && matches!(ty, Ty::Str(super::ty::Str::Borrowed)) {
+                writeln!(body, "let len = input.take_len(1)?; let p{i} = std::str::from_utf8(input.take_bytes(len)?).map_err(|_| WireError::Utf8)?;").unwrap();
+                args.push(format!("p{i}"));
+                continue;
+            }
             if matches!(ty, Ty::Named(d) if types.defs[*d].rust == "mod_api::TicketController") {
                 write!(
                     body,
@@ -773,6 +781,8 @@ impl Cx {
             "out.put_owned(answer.map(|_| ()));".into()
         } else if m.ret == Ty::Str(super::ty::Str::Static) {
             "unsafe { (&mut *cx).put_static(out,answer,static_ack)?; }".into()
+        } else if native && counted_ids(&m.ret) {
+            "super::host::put_ids(out, answer);".into()
         } else if resource(&m.ret) {
             "out.put_owned(answer);".into()
         } else if matches!(&m.ret, Ty::Named(d) if types.defs[*d].rust == "mod_api::TicketController")
@@ -969,16 +979,16 @@ impl Cx {
                 let mut backs = vec!["answer".to_string()];
                 let mut id = id.to_string();
                 match (m.owner, m.name.as_str()) {
-                    ("Hooks", "living_breathe") => {
+                    ("Hooks", "living_breathe") if !native => {
                         write!(setup, "if self.wire_revision() < 3 {{ return crate::published_hooks::living_breathe(self, {id}, p0, p1); }}").unwrap();
                     }
-                    ("ItemPart", "use_animation") => {
+                    ("ItemPart", "use_animation") if !native => {
                         let old = super::names::export_id(m.owner, "use_animation");
                         id = format!(
                             "if self.module.wire_revision() < 3 {{ {old} }} else {{ {id} }}"
                         );
                     }
-                    ("ItemPart", "use_animation_v2") => {
+                    ("ItemPart", "use_animation_v2") if !native => {
                         // Its id belonged to the client-only hook before revision 3.
                         setup.push_str("if self.module.wire_revision() < 3 { return; }");
                     }
@@ -1267,16 +1277,23 @@ pub fn generate_host(root: &std::path::Path) -> Result<String, String> {
     // parts and the native hook sources: ask Cargo to rerun it when any of them changes, from the
     // generator's own list of what it reads (a list in the build script would drift).
     crate::build::track(root, false)?;
-    host_and_coverage(root).map(|(code, _)| code)
+    host_and_coverage(root, false).map(|(code, _)| code)
 }
 
 /// The book's wasm boundary coverage page, generated from the same surface and host gap tables
 /// as the host boundary: the book's preprocessor renders it at build time.
 pub fn generate_coverage(root: &std::path::Path) -> Result<String, String> {
-    host_and_coverage(root).map(|(_, report)| report)
+    host_and_coverage(root, false).map(|(_, report)| report)
 }
 
-fn host_and_coverage(root: &std::path::Path) -> Result<(String, String), String> {
+/// Generate both directions from the same catalog as the SDK. Native modules
+/// negotiate the current wire revision and have no historical wasm entry points.
+pub fn generate_native_host(root: &std::path::Path) -> Result<(String, String), String> {
+    crate::build::track(root, false)?;
+    host_and_coverage(root, true)
+}
+
+fn host_and_coverage(root: &std::path::Path, native: bool) -> Result<(String, String), String> {
     let generated = crate::sources(root, crate::FillMode::Require)?;
     let included = [
         ("mod_api_generated.rs", generated.hooks.as_str()),
@@ -1314,6 +1331,7 @@ fn host_and_coverage(root: &std::path::Path) -> Result<(String, String), String>
         .collect::<std::collections::HashSet<_>>();
     let access_refusals = crate::host::access_refusals::access_refusals(root)?;
     let mut code = generate(
+        native,
         &mut surface,
         &prepared_hooks,
         &isolated_hooks,
@@ -1354,11 +1372,13 @@ fn host_and_coverage(root: &std::path::Path) -> Result<(String, String), String>
     let mut report = String::from(
         "# Wire boundary coverage\n\nSurface methods excluding unbound and Not on wasm. Generated from both sides' shared surface and current host gap tables.\n\n| Method | Status | Reason |\n|---|---|---|\n",
     );
+    let mut inventory = String::from("method\tstatus\treason\n");
     for m in surface.methods.iter().chain(&surface.dropped) {
-        if surface
-            .excused
-            .iter()
-            .any(|(o, n)| *o == m.owner && *n == m.name)
+        if !native
+            && surface
+                .excused
+                .iter()
+                .any(|(o, n)| *o == m.owner && *n == m.name)
         {
             continue;
         }
@@ -1372,6 +1392,29 @@ fn host_and_coverage(root: &std::path::Path) -> Result<(String, String), String>
             } else {
                 imports.contains(&format!("{name:?}")) && !super::frame_accessor(m)
             };
+        if native {
+            let (status, reason) = if super::WASM_DENIED
+                .iter()
+                .any(|(o, n, _)| *o == m.owner && *n == m.name)
+            {
+                ("denied", "restricted on shared transport")
+            } else if super::frame_accessor(m) {
+                ("local", "scoped service accessor")
+            } else if dropped {
+                ("excluded", "no shared encoding for this native method")
+            } else if gap {
+                ("unsupported", "borrow or resource shape")
+            } else if imports.contains(&format!("{:?}", format!("held-{name}"))) {
+                (
+                    "partial",
+                    "export only, calling a held handler is unsupported",
+                )
+            } else {
+                ("generated", "typed call")
+            };
+            writeln!(inventory, "{name}\t{status}\t{reason}").unwrap();
+            continue;
+        }
         let traps = super::TRAPS_ON_WASM
             .iter()
             .find(|(o, n, _)| gap && *o == m.owner && *n == m.name);
@@ -1424,6 +1467,19 @@ fn host_and_coverage(root: &std::path::Path) -> Result<(String, String), String>
     code.push_str("_ => None } } pub fn subscriptions_of(owner: &str, names: mod_api::wire::SubscriptionAnswer) -> &'static [Option<mod_api::HookId>] { names.into_iter().filter_map(|name| { let id = hook_id(&name); if id.is_none() { log::warn!(\"wasm {owner}: unknown hook {name}\"); } id.map(Some) }).collect::<Vec<_>>().leak() }\n");
     for path in surface.types.index.read.take() {
         crate::rerun_if_changed(&path.display());
+    }
+    if native {
+        for m in &surface.unbound {
+            writeln!(
+                inventory,
+                "{}::{}\tunsupported\t{}",
+                m.owner,
+                m.name,
+                m.why.replace(['\n', '\t'], " ")
+            )
+            .unwrap();
+        }
+        report = inventory;
     }
     Ok((code, report))
 }

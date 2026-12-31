@@ -12,7 +12,7 @@ pub use names::no_wider_than;
 mod prepared;
 #[cfg(test)]
 mod prepared_tests;
-pub use host::{generate_coverage, generate_host};
+pub use host::{generate_coverage, generate_host, generate_native_host};
 mod trait_roles;
 mod ty;
 mod wrappers;

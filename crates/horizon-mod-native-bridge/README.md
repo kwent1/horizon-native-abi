@@ -1,0 +1,146 @@
+# Experimental generated native mod ABI
+
+This is an opt-in loader for trusted Windows x64 MSVC client DLLs. A mod keeps
+its ordinary `mod_api` traits, `#[mod_api::horizon_mod]` and public `hooks()`
+factory. The author builds the native library. A compatible host can load it
+without Cargo on the player's machine. The loader is separate from the
+exact-build native loader, the first C prototype and the WASM runtime.
+
+## Package an existing mod
+
+Use a library crate that exports `hooks()` and depends on this checkout's
+`horizon-mod-api`. The separate experimental manifest must describe the same
+mod, with `side = "client"` and `capabilities = []`. The included
+[manifest](examples/shared/manifest.toml) shows the format. Run from the
+Horizon workspace root in PowerShell, with fresh output directories.
+
+```powershell
+python tools/native_bridge.py wrap C:\dev\my-mod C:\dev\my-mod-client.toml C:\dev\entry
+cargo build --release --manifest-path C:\dev\entry\Cargo.toml --target-dir C:\dev\entry-target
+python tools/native_bridge.py stage C:\dev\entry-target\release\horizon_native_entry.dll C:\dev\entry\native-c.toml C:\dev\package
+```
+
+The wrapper depends on the author crate. It leaves the mod's source, license
+and manifest untouched. Staging writes the exact manifest, `mod.dll` and
+`native-bridge.json`. It creates an experimental directory, not an `.hmod`.
+A distribution can include the author's source and license separately with
+permission. The loader does not compile or execute bundled source.
+
+Build `horizon-game` with `--features generated-native`. Set
+`HORIZON_EXPERIMENTAL_NATIVE_C` to the absolute package directory for that
+process. Without that variable no experimental module loads. A directory with
+both native record types is rejected. The ordinary native build-ID, compiler,
+and integrity checks stay in their original path.
+
+## How it works
+
+* The SDK and native host use the same API catalog and type layouts. Cargo's
+  build script emits `native.rs` and `coverage.tsv`. The latter is also
+  available from `horizon_mod_native_bridge::inventory()`. It covers the
+  generator's detected methods. Rust-only helpers compiled into a mod, free
+  functions, internals and mixins do not constitute a catalog of callable
+  cross-image services.
+* The host verifies the target, DLL digest and PE image, then pins the library.
+  The native entry `horizon_native_bridge_v1` fills a versioned C descriptor.
+  Its fixed-width fields cover the target, protocol revision, core and
+  prepared layouts, and the exact manifest identity. SHA-256 detects file
+  changes when compared to a trusted record. A local record supplies no proof
+  of authorship. DLL constructors already run during loading.
+* The game resolves imports by name, direction and layout at attachment.
+  New methods may shift host indices without changing a guest's imports.
+  The prototype links the full guest catalog, so removing or changing even an
+  unused guest declaration can require a rebuild. Export IDs come from the
+  catalog. A subscribed hook must exist on both sides.
+* A synchronous call lends a pointer plus a bounded byte count. Responses
+  remain readable until the next call in the same direction on that thread.
+  Each side retains its own buffers and owns its Rust values, allocators,
+  trait objects and resource handles. The SDK reuses its dispatch machinery
+  without starting a WASM engine. A stale token, a wrong thread or recursive
+  host import is refused. An invalid reply or unwinding panic stops dispatch.
+  A panic configured to abort, an invalid pointer or a fault in trusted code
+  can still terminate the game.
+* Hot paths borrow validated string arguments, reuse thread-local buffers,
+  use a small stack buffer for parameterless primitive reads and generate a
+  contiguous little-endian encoding for `Option<(u32, [u32; N])>` results.
+  The published codec and its compatibility fingerprint remain unchanged.
+  The host still checks scope, load phase and permission before dispatch.
+* Only one client package is admitted by the experimental loader. Handler
+  callbacks currently have thread affinity. Nested generated hook dispatch is
+  refused. Registration, persistence, live reload, server operation, handler
+  lifecycles across threads, large mod packs, and all individual methods need
+  more testing before treating this path as a replacement for the existing
+  loader. A generated signature alone makes no runtime guarantee.
+
+## Reproduce the comparison
+
+Use a trusted local checkout, the same toolchain and a fresh output directory.
+These are author-side commands. The benchmark control is a Rust dylib built
+against the exact `mod_api` artifact from the executable's build graph.
+Its Rust factory is for this comparison only. The game never loads this fixture
+through its production Rust loader. The standalone harness directly calls
+the real `Hooks` methods on a deterministic test host.
+
+```powershell
+$env:RUSTC_BOOTSTRAP="1"
+$env:RUSTFLAGS="-Zthreads=2"
+$env:CARGO_TARGET_DIR="$PWD\target\bridge"
+cargo build --release --locked -p horizon-mod-native-bridge --features host,guest --example generated_probe --example compare --message-format=json-render-diagnostics > bridge.jsonl
+$bin="$env:CARGO_TARGET_DIR\release\examples"
+python tools/native_frame_bench/build_bridge_control.py bridge.jsonl "$bin\exact.dll"
+$guest="$bin\generated_probe.dll"
+$control="$bin\exact.dll"
+& "$bin\compare.exe" $guest (Get-FileHash $guest).Hash $control (Get-FileHash $control).Hash > bridge.csv
+python tools/native_frame_bench/analyze_bridge.py bridge.csv
+```
+
+For a separate build of the same probe, pass just its DLL and SHA-256 to
+`compare.exe` to verify setup, tick, missing world, duplicate IDs and a valid
+batch. This mode expects the exact probe manifest embedded in the executable.
+
+The timing run warms both implementations, then alternates AB/BA across 32
+blocks per workload. A tick checks two booleans and changes HUD state.
+A frame resolves a level and verifies 32 unique IDs in an owned 64-slot
+response. The scan variant computes the same count by testing 4,096 positions
+against a bounding box. Host and guest counters observe successful Rust
+allocation and reallocation requests during each block. Timings include
+dispatch and callback work. They exclude loading, startup, frame rendering
+and the actual engine simulation. Use the earlier game harness for live frame
+metrics. Do not infer FPS from these timings.
+
+```powershell
+cargo test --locked -p horizon-mod-native-bridge --features host,guest -p horizon-mod-api-gen -p horizon-mod-vocab --lib
+cargo check --locked -p horizon-mod-host --no-default-features --features generated-native
+python tools/test_native_bridge.py
+```
+
+## Fast edit and test loop
+
+For a new parameter or return shape, start with its generator or codec test.
+Generate the complete catalog and run the bridge library tests together.
+Rerun failures by their Cargo test names before repeating the wider suite.
+Use a stable target directory between edits. The following overrides affect
+only the build-time generator. Keep the optimized game and DLL profiles
+unchanged for timing runs.
+
+```powershell
+cargo check --locked -p horizon-mod-native-bridge --features host,guest --examples --config profile.dev.package.horizon-mod-api-gen.opt-level=0
+cargo test --locked -p horizon-mod-native-bridge --features host,guest --lib --config profile.dev.package.horizon-mod-api-gen.opt-level=0
+cargo rustc --locked -p horizon-mod-native-bridge --features host --example compare --config profile.dev.package.horizon-mod-api-gen.opt-level=0 -- "-Clink-arg=/STACK:16777216"
+python tools/native_frame_bench/replay_bridge.py --host "$env:CARGO_TARGET_DIR\debug\examples\compare.exe" --host "$bin\compare.exe" --probe $guest
+```
+
+Repeat `--probe` for each locally trusted build of the same mod. Replay stops
+on the first wrong result and records each input's SHA-256 before and after
+execution. Keep the previous DLL when changing the game to catch accidental
+compatibility breaks without recompiling the mod. The debug executable's
+larger stack accommodates the unoptimized generated dispatch code.
+
+The untimed comparison enumerates 48 states (three HUD modes, overlay,
+pause, level availability and cancellation) across 74 batch inputs. They
+include missing data, counts from empty to overflow, and a duplicate or zero
+at every used index. The two-argument verification mode uses the same probe
+compiled into the host as its Rust reference. The timing mode uses the
+exact-build Rust DLL. Both compare call order, checked arguments, HUD
+mutations, event cancellation and returned flow. These cases currently
+cover six host calls and three hooks. The combinations come from fixture
+code. Generating equivalent fixtures for other signatures remains open.

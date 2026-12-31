@@ -559,6 +559,17 @@ fn uncached_import_body(
     } else {
         prefix.to_string()
     };
+    let fast = if !name.is_empty()
+        && prefix.is_empty()
+        && m.params.is_empty()
+        && matches!(m.ret, Ty::Prim(_) | Ty::Wide(_))
+    {
+        format!(
+            "#[cfg(all(feature=\"native-guest\",not(target_arch=\"wasm32\")))] if let Some(v) = {guest}::native_scalar({id}u32) {{ return v; }}"
+        )
+    } else {
+        String::new()
+    };
     let take = if let Some(vi) = visitor_param {
         let Ty::Result(_, err) = &m.ret else {
             unreachable!("visitor_param requires Result<(), E>");
@@ -583,6 +594,10 @@ fn uncached_import_body(
         )
     } else if static_string {
         "let (answer,()):(&'static str,())=r.take_static().expect(\"the host answered with an invalid static string\"); answer".to_string()
+    } else if counted_ids(&m.ret) {
+        format!(
+            "#[cfg(all(feature=\"native-guest\",not(target_arch=\"wasm32\")))] {{ r.take_ids().expect(\"invalid ID batch\") }} #[cfg(any(not(feature=\"native-guest\"),target_arch=\"wasm32\"))] {{ r.take().expect(\"invalid ID batch\") }}"
+        )
     } else if m.ret == Ty::Unit {
         String::new()
     } else {
@@ -591,8 +606,14 @@ fn uncached_import_body(
         )
     };
     format!(
-        "{sig} {{ let mut w = {guest}::begin(); {prefix} {put} let r = host_import!({name:?}, {id}u32, w); {take} }}"
+        "{sig} {{ {fast} let mut w = {guest}::begin(); {prefix} {put} let r = host_import!({name:?}, {id}u32, w); {take} }}"
     )
+}
+
+/// A length and fixed ID array use the normal optional tuple bytes, without a Vec.
+pub(super) fn counted_ids(ty: &Ty) -> bool {
+    matches!(ty, Ty::Option(t) if matches!(&**t, Ty::Tuple(items)
+        if matches!(items.as_slice(), [Ty::Prim("u32"), Ty::Array(element, _)] if **element == Ty::Prim("u32"))))
 }
 
 /// The type a decoded argument is held as: the owned form of a borrowed one.

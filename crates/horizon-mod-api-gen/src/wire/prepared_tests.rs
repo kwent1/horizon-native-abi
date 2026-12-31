@@ -185,6 +185,7 @@ fn only_can_equip_changes_when_prepared_marker_is_removed() {
                 .collect::<std::collections::HashSet<_>>();
             let mut surface = super::surface(&root, &included).unwrap();
             let host = super::host::generate(
+                false,
                 &mut surface,
                 &markers,
                 &isolated,

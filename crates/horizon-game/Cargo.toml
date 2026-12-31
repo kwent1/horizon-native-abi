@@ -29,6 +29,7 @@ test = false
 
 [features]
 native-frame-bench = ["experimental-native-c", "horizon-mod-host/native-frame-bench", "horizon-client/native-frame-bench"]
+generated-native = ["experimental-native-c", "horizon-mod-host/generated-native"]
 experimental-native-c = ["horizon-mod-host/experimental-native-c"]
 # horizon-client/client-lib-default: one build of the game whether or not horizon-client-lib is also named.
 default = ["audio", "controllers", "horizon-extras", "horizon-client/client-lib-default"]
