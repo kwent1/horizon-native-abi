@@ -5,7 +5,7 @@
                                               and without their source, and checks the same mods compiled together
   ready_made_check.py play LAUNCHER SDK OUT   on a computer without Rust: installs those packages and starts the game
 
-SDK is a folder `tools/prebuilt_game.py build` made. The mods all change the same two
+SDK is a folder `tools/prebuilt_game.py build` made. The mods all change the same few
 functions, which the game runs before it needs any Minecraft file: it then stops at the missing prepared files, whose
 message the mods have changed.
 """
@@ -19,6 +19,7 @@ import sys
 import tempfile
 import time
 import tomllib
+import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -142,6 +143,17 @@ class Computer:
         log = self.home / "native/build.log"
         return log.read_text(encoding="utf-8", errors="replace") if log.is_file() else ""
 
+    def install(self, packages):
+        """Puts the packages in the game folder and turns each on, as the Mods page does; returns their ids."""
+        folder = self.game_home / "horizon-native-mods"
+        shutil.copytree(packages, folder)
+        ids = set()
+        for path in folder.glob("*.hmod"):
+            with zipfile.ZipFile(path) as package:
+                ids.add(tomllib.loads(package.read("horizon-mod.toml").decode("utf-8"))["id"])
+        (self.game_home / "horizon-mods.txt").write_text("".join(f"mod.{name}:true\n" for name in sorted(ids)))
+        return ids
+
     def played(self):
         """The folder of the version the launcher built, and its record."""
         found = [path.parent for path in (self.home / "versions").glob("*/native-mods.json")]
@@ -213,9 +225,7 @@ def play(launcher, sdk, out, root):
     names = {path.name for path in MODS.iterdir() if path.is_dir()}
     for kind in ("with-source", "without-source"):
         player = Computer(launcher, sdk, root / kind, rust=False)
-        packages = player.game_home / "horizon-native-mods"
-        shutil.copytree(out / kind, packages)
-        found = {path.name.rsplit("-", 1)[0] for path in packages.glob("*.hmod")}
+        found = player.install(out / kind)
         if found != names:
             sys.exit(f"{kind} has the packages {found}, not {names}")
         player.run("native-build", "--version", VERSION, "--trust-native-code")
