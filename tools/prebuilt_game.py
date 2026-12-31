@@ -204,6 +204,11 @@ def surface_tool() -> tuple[list[str], dict | None]:
 TIMINGS = "HORIZON_SDK_TIMINGS"
 
 
+# More features for the game's library, separated by spaces: a check of a game that isn't released yet
+# (tools/native_abi_routes.py). A release build never sets it.
+EXTRA_FEATURES = "HORIZON_SDK_EXTRA_FEATURES"
+
+
 def stage_command(stage_tool: Path | None) -> list[str]:
     """Select the source generator without changing the SDK compiler or its host."""
     if stage_tool is not None:
@@ -595,6 +600,8 @@ def build(out: Path, server: bool) -> None:
     if sys.platform == "darwin":
         rustflags += " -C rpath"
     features = cargo_features(server, sys.platform)
+    for feature in os.environ.get(EXTRA_FEATURES, "").split():
+        features += ["--features", f"{GAME}/{feature}"]
     # Linux's executable RUNPATH doesn't cover transitive dependencies: every shipped dylib must
     # find its sibling dylibs (e.g. horizon-mod-wasm, horizon-simd) beside it. macOS's @rpath
     # install names use the executable's rpath.

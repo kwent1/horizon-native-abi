@@ -87,6 +87,8 @@ fn load(package: &mut AbiPackage, game_dir: &Path) -> Result<Box<dyn Hooks>> {
 }
 
 #[cfg(test)]
+mod mixed_tests;
+#[cfg(test)]
 mod several_tests;
 #[cfg(test)]
 mod tests;

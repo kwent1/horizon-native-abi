@@ -1,8 +1,9 @@
 fn main() {
-    println!(
-        "cargo:rustc-env=BRIDGE_TARGET={}",
-        std::env::var("TARGET").unwrap()
-    );
+    // The two Windows toolchains share the C calls and layouts. A game with locally compiled mods is
+    // built with the GNU one, and opens the same packages as the release.
+    let target = std::env::var("TARGET").unwrap();
+    let target = target.replace("-windows-gnu", "-windows-msvc");
+    println!("cargo:rustc-env=BRIDGE_TARGET={target}");
     #[cfg(feature = "host")]
     generate();
 }
