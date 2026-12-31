@@ -45,3 +45,12 @@ required-features = ["guest"]
 name = "pinned_probe"
 crate-type = ["dylib"]
 required-features = ["guest"]
+
+[[example]]
+name = "shapes"
+required-features = ["host"]
+
+[[example]]
+name = "shapes_probe"
+crate-type = ["cdylib"]
+required-features = ["guest"]

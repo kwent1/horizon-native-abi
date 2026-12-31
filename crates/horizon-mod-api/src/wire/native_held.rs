@@ -65,6 +65,14 @@ impl Drop for Held {
 
 /// Gives back what was dropped since this thread's last call.
 pub(super) fn give_back() {
+    // Almost always nothing, which a plain read says for less than a swap.
+    if RETURNED.with(|here| here.any.load(Ordering::Relaxed)) {
+        release_returned();
+    }
+}
+#[cold]
+#[inline(never)]
+fn release_returned() {
     let ids = RETURNED.with(|here| {
         if !here.any.swap(false, Ordering::Acquire) {
             return Vec::new();
