@@ -144,6 +144,11 @@ jobs:
         env:
           FILE: ${{ matrix.file || 'horizon-launcher-linux-x86_64.tar.gz' }}
         run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            sudo apt-get update
+            sudo apt-get install -y libasound2-dev libudev-dev libxkbcommon-x11-0 libwayland-client0 libx11-xcb1 \
+              libfontconfig1 libvulkan1
+          fi
           gh release download "launcher@$LAUNCHER" -R horizon-rust/horizon -p "$FILE" -D "$RUNNER_TEMP/launcher"
           cd "$RUNNER_TEMP/launcher"
           case "$FILE" in *.zip) 7z x -y "$FILE" ;; *) tar -xzf "$FILE" ;; esac

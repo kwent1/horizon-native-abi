@@ -280,6 +280,22 @@ jobs:
           LSAN_OPTIONS="suppressions=$PWD/tools/ci/lsan-native-bridge.txt"
           cargo "+$NIGHTLY" test --locked --target "$TARGET" --lib --features host,guest
           -p horizon-mod-native-bridge
+      # Every form of argument and answer, between two libraries and a host. Without the leak check: the host keeps
+      # what it registered until it ends. The fixture itself counts what has to be dropped.
+      - name: Test every API shape with AddressSanitizer
+        if: matrix.check == 'address'
+        env:
+          RUSTFLAGS: -Zsanitizer=address
+          ASAN_OPTIONS: detect_stack_use_after_return=1:detect_leaks=0
+        run: |
+          build=("+$NIGHTLY" rustc --locked --target "$TARGET" -p horizon-mod-native-bridge)
+          cargo "${build[@]}" --features guest --example shape_probe
+          # The two libraries find the checker in the host.
+          cargo "${build[@]}" --features host,shape-fixtures --example compare --message-format=json-render-diagnostics -- -Clink-arg=-rdynamic > shape-cargo-events.jsonl
+          out="target/$TARGET/debug/examples"
+          RUSTUP_TOOLCHAIN="$NIGHTLY" python tools/native_frame_bench/build_bridge_control.py shape-cargo-events.jsonl "$out/libpinned_shape_probe.so" --shape-fixtures --rustc-arg=-Zsanitizer=address "--rustc-arg=--target=$TARGET"
+          ulimit -s 262144
+          python tools/native_frame_bench/replay_shape_fixtures.py --host "$out/compare" --abi "$out/libshape_probe.so" --rust "$out/libpinned_shape_probe.so"
       # Without the leak check: each test here installs mods on its own thread, and a game thread keeps its mods
       # until the program ends.
       - name: Test the mod API with AddressSanitizer
@@ -304,10 +320,34 @@ jobs:
           cargo "+$NIGHTLY" miri test --locked --lib --features host,guest -p horizon-mod-native-bridge
           -- nested_calls a_native_module refuses_bad a_panic_while
 
+  # What Horizon's SDK gives a mod's author, made on Linux as for a release.
+  sdk:
+    name: SDK source
+    needs: changes
+    if: needs.changes.outputs.build == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - *checkout
+      - *python
+      - *rust
+      - run: rustup target add wasm32-unknown-unknown
+      - name: Make the API source
+        env:
+          CARGO_PROFILE_DEV_BUILD_OVERRIDE_OPT_LEVEL: "0"
+        run: |
+          python tools/sdk_api_source.py build "$RUNNER_TEMP/api-source"
+          python tools/sdk_api_source.py archive "$RUNNER_TEMP/api-source" api-source.tar.xz
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: api-source
+          path: api-source.tar.xz
+          retention-days: 1
+
   # A ready-made mod in the real launcher: built here, then used on a computer without Rust.
   launcher:
     name: launcher build (${{ matrix.name }})
-    needs: changes
+    needs: [changes, sdk]
     if: needs.changes.outputs.build == 'true'
     concurrency:
       group: native-abi-${{ github.event_name == 'push' && github.ref || github.run_id }}-launcher-${{ matrix.name }}
@@ -339,8 +379,16 @@ jobs:
         run: cargo test --locked --manifest-path launcher/Cargo.toml --lib -- abi_mods github_mods native_mods::ready::tests native_mods::ready_policy native_mods::ready_runtime native_mods::tests::prebuilt_only
       - name: Test the explicit ready-only option
         run: cargo test --locked --manifest-path launcher/Cargo.toml --bin horizon-launcher -- native_build_prebuilt_only
-      - name: Build the launcher, two versions of a mod and a loader
-        run: python tools/launcher_abi_mod.py build abi-clean
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: api-source
+          path: api-source
+      - name: Build the launcher, two versions of a mod from the SDK, another mod and a loader
+        env:
+          # Optimizing the API for one mod takes an Intel Mac 50 minutes, 5 on the other systems, where the packages
+          # are optimized. What this job checks is the same either way.
+          CARGO_PROFILE_RELEASE_OPT_LEVEL: ${{ matrix.name == 'macos-intel' && '0' || '3' }}
+        run: python tools/launcher_abi_mod.py build --sdk api-source/api-source.tar.xz abi-clean
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: abi-clean-${{ matrix.name }}
@@ -384,6 +432,31 @@ jobs:
         run: |
           chmod +x abi-clean/*
           "$(command -v python3 || command -v python)" tools/launcher_abi_mod.py check abi-clean
+  # Builds the bridge for release at the commit before and after, and measures both on the same machine.
+  cost:
+    name: cost of calls
+    needs: changes
+    if: needs.changes.outputs.build == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The commit before, and the messages of those since, without every old file.
+          fetch-depth: 0
+          filter: blob:none
+      - *python
+      - *rust
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: cost
+          workspaces: ". -> target/call-cost/build"
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Install Valgrind
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends valgrind
+      - name: Compare the cost of native calls
+        run: python tools/native_call_cost.py
   rules:
     name: repository rules
     runs-on: ubuntu-24.04

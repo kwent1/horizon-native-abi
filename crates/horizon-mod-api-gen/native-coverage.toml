@@ -121,6 +121,7 @@ ids = [
     "trait:PartStateHolder",
     "trait:backend::AccessRefusal",
     "trait:backend::NoBackend",
+    "trait:native_calls::TakeNbt",
     "trait:wire::Put",
     "trait:wire::Record",
     "trait:wire::Wire",

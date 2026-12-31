@@ -1,0 +1,8 @@
+id = "several_wasm"
+name = "One of several, WebAssembly"
+version = "1.0.0"
+description = "The WebAssembly mod that runs beside ready-made native ones in mixed_tests.rs."
+api = "0.2"
+side = "client"
+license = "LGPL-3.0-or-later"
+capabilities = ["registries"]

@@ -74,6 +74,38 @@ impl<T: Fixed, const N: usize> Fixed for [T; N] {
     }
 }
 
+/// An argument of `host_text!`: a fixed value, or a lent text.
+pub trait Short {
+    /// The length of its published bytes.
+    fn size(&self) -> usize;
+    /// Writes them at the start of `out`, and returns what is left.
+    fn write_short(self, out: &mut [u8]) -> &mut [u8];
+}
+impl<T: Fixed> Short for T {
+    #[inline(always)]
+    fn size(&self) -> usize {
+        T::SIZE
+    }
+    #[inline(always)]
+    fn write_short(self, out: &mut [u8]) -> &mut [u8] {
+        Fixed::write(self, out)
+    }
+}
+impl Short for &str {
+    #[inline(always)]
+    fn size(&self) -> usize {
+        self.len().saturating_add(4)
+    }
+    #[inline(always)]
+    fn write_short(self, out: &mut [u8]) -> &mut [u8] {
+        // A text that reaches here was found to fit the stack.
+        let out = Fixed::write(self.len() as u32, out);
+        let (text, rest) = out.split_at_mut(self.len());
+        text.copy_from_slice(self.as_bytes());
+        rest
+    }
+}
+
 /// Each handle with its fields in order. The generator writes the arguments of a call this way
 /// when `FIXED_HANDLES` in `horizon-mod-api-gen/src/wire/calls.rs` names their types.
 macro_rules! handles {

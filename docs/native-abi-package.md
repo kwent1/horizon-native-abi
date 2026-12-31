@@ -5,6 +5,8 @@ player's game opens it without Rust, Cargo or a build. The libraries speak the
 [generated native bridge](../crates/horizon-mod-native-bridge/README.md), so one package works on every game build
 the bridge is compatible with.
 
+To make a mod of this kind, start with [the guide for authors](native-abi-guide.md).
+
 Only a game built with `--features generated-native` opens these packages, and only those it is told to open. The
 launcher installs them once the player allows the exact file ([Install a package](#install-a-package)). The mod
 registry and ordinary games refuse them (see [Who opens it](#who-opens-it)).
@@ -77,8 +79,22 @@ so the record names no paths.
 
 ## Make a package
 
-The mod is a library crate that exports `hooks()`, as `#[mod_api::horizon_mod]` makes it, and depends on this
-checkout's `horizon-mod-api`. A mod that already has a `[native]` manifest keeps it, and gets a second file, for example
+The mod is a library crate that exports `hooks()`, as `#[mod_api::horizon_mod]` makes it. Its `Cargo.toml` names the
+Horizon build whose SDK it uses:
+
+```toml
+[package.metadata.horizon]
+sdk = "<the build's full commit id>"
+
+[dependencies]
+mod_api = { package = "horizon-mod-api", path = ".horizon/sdk/api/crates/horizon-mod-api" }
+```
+
+`.horizon/` is made for you: keep it out of Git. The builds published so far have an SDK without the bridge, and
+`native-pack` says so. Until one with it is out, depend on `horizon-mod-api` in a checkout of this repository, by path,
+or on this repository with `git`.
+
+A mod that already has a `[native]` manifest keeps it, and gets a second file, for example
 `abi.toml`.
 
 One command compiles the mod and packs it:
@@ -93,7 +109,9 @@ horizon-launcher native-pack ../my-mod --output ../packages --trust-native-code
   compiler as well.
 - `--trust-native-code` allows the mod's code and that of its crates to run on your computer: compiling a crate runs its
   build scripts and macros.
-- The bridge comes from beside the `horizon-mod-api` the mod depends on, by path or from Git. The mod's `Cargo.lock`
+- It downloads the SDK of the build that `Cargo.toml` names, checks its signature, and puts it in `.horizon/sdk/api`. It
+  does so once for each build, and works offline after that.
+- The bridge comes from beside the `horizon-mod-api` the mod depends on: the SDK's, or one by path or from Git. The mod's `Cargo.lock`
   decides the versions of its crates.
 - The result is `<id>.hmod` with a library for your platform. For more platforms, run it on each, and give the later
   ones the earlier package: `--add ../from-linux/my_mod.hmod`. The manifest has to be the same file everywhere.
@@ -272,8 +290,8 @@ HORIZON_EXPERIMENTAL_NATIVE_C=/mods/first.hmod:/mods/second.hmod target/release/
 - **A mod that fails later**, by a panic or a wrong answer, is stopped until the game restarts, and the Mods page says so.
   The event it failed in goes on as if it hadn't heard it. What it did before stays, such as a changed setting, and what
   it registered answers with the default. The other mods go on.
-- **Switching a mod off and on** on the Mods page works as for any native mod. Its library stays loaded: replacing a
-  library takes a restart.
+- **Switching a mod off and on** works as for any mod: in the launcher, or with a line in `horizon-mods.txt`. While the
+  game runs a library stays loaded, so replacing one takes a restart.
 - **Mods don't call each other.** Each library has its own copy of the SDK and its own memory. They meet in the game's
   events, registries and capabilities.
 
@@ -352,6 +370,9 @@ python tools/test_native_bridge.py
 python tools/native_abi_package.py
 cargo test --locked --manifest-path launcher/Cargo.toml --lib abi_mods
 python tools/launcher_abi_mod.py build /tmp/abi && python tools/launcher_abi_mod.py check /tmp/abi
+# With mods that have nothing but the SDK. Its API source is made on Linux.
+python tools/sdk_api_source.py build /tmp/api && python tools/sdk_api_source.py archive /tmp/api /tmp/api-source.tar.xz
+python tools/launcher_abi_mod.py build --sdk /tmp/api-source.tar.xz /tmp/abi-sdk
 ```
 
 `native_abi_package.py` compiles six small mods to real libraries, packs them and loads the `.hmod` files with the

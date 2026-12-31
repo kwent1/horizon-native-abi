@@ -1,6 +1,11 @@
 //! Experimental native transport over Horizon's generated mod API.
 //! No Rust values, references or allocators are shared between images.
 #![cfg(not(target_arch = "wasm32"))]
+// Without a side there is nothing to link, as in a build of the whole workspace.
+#![cfg_attr(
+    not(any(feature = "guest", feature = "host")),
+    expect(dead_code, unused_imports, reason = "only a side uses them")
+)]
 use mod_api::wire;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
@@ -84,7 +89,7 @@ pub struct Descriptor {
     invoke: Option<Invoke>,
 }
 
-#[cfg(any(feature = "guest", test))]
+#[cfg(any(feature = "guest", all(feature = "host", test)))]
 impl Descriptor {
     fn new(manifest: u64, invoke: Option<Invoke>) -> Self {
         Self {
