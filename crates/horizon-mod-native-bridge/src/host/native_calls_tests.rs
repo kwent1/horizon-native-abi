@@ -150,7 +150,7 @@ impl Hooks for Probe {
     fn validate_tickets(&self, _: &mut dyn ServerHost, event: &mut ValidateTicketsEvent<'_>) {
         saw((event.controller.slot(), event.controller.id()));
     }
-    fn client_tick_post(&self, host: &mut dyn ClientHost, _: &mut ClientTickPostEvent) {
+    fn client_tick_pre(&self, host: &mut dyn ClientHost, _: &mut ClientTickPreEvent) {
         late_calls::tick(host);
     }
     fn client_setup(&self, host: &mut dyn ClientHost, _: &mut ClientSetupEvent) {

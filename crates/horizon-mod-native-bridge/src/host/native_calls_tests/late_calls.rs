@@ -323,7 +323,7 @@ pub(super) fn run(module: &Module) {
         },
     );
     let mut ticked = || {
-        module.client_tick_post(&mut hit, &mut ClientTickPostEvent {});
+        module.client_tick_pre(&mut hit, &mut ClientTickPreEvent {});
         seen()
     };
     assert_eq!(ticked(), [r#""between""#, "true"]);
