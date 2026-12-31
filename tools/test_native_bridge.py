@@ -1,11 +1,14 @@
 """Run from the repository using python tools/test_native_bridge.py."""
 import hashlib
 import json
+import os
 from pathlib import Path
 import tempfile
 import tomllib
 import unittest
+from unittest import mock
 
+import native_abi_package
 import native_bridge
 
 
@@ -91,6 +94,68 @@ class PackageTests(unittest.TestCase):
         self.assertEqual(record["sha256"], hashlib.sha256(image).hexdigest())
         self.assertEqual((self.output / "mod.dll").read_bytes(), image)
         self.assertEqual((self.output / "native-c.toml").read_bytes(), self.manifest.read_bytes())
+
+
+class SidedPackageRunnerTests(unittest.TestCase):
+    def test_pinned_control_rejects_nonmatching_host_graph(self):
+        def artifacts(host_features, client_features):
+            return [
+                {"reason": "compiler-artifact", "target": {"name": "horizon_mod_host"},
+                 "profile": {"test": True}, "executable": "host-test", "features": host_features},
+                {"reason": "compiler-artifact", "target": {"name": "horizon_client"},
+                 "features": client_features},
+                {"reason": "compiler-artifact", "target": {"name": "mod_api"},
+                 "filenames": ["libmod_api-exact.rlib"]},
+            ]
+        feature = "system-allocator"
+        for host, client in (([], []), ([feature], []), ([], [feature])):
+            with self.subTest(host=host, client=client):
+                with self.assertRaisesRegex(ValueError, "system-allocator host and client"):
+                    native_abi_package.pinned_sdk(artifacts(host, client))
+        with self.assertRaisesRegex(ValueError, "system-allocator host and client"):
+            native_abi_package.pinned_sdk([row for row in artifacts([feature], [feature])
+                                          if row["target"]["name"] != "horizon_client"])
+        _, api, host = native_abi_package.pinned_sdk(artifacts([feature], [feature]))
+        self.assertEqual(api, "libmod_api-exact.rlib")
+        self.assertEqual(host, Path("host-test"))
+
+    def test_default_behavior_and_matching_pinned_comparison_run_separately(self):
+        pkg = native_abi_package
+        libraries = {name: Path(name + ".dll") for name in pkg.PROBES}
+        trace = []
+        events = [{"reason": "compiler-artifact"}]
+
+        def cargo(*args, env):
+            trace.append(("cargo", args, env.copy()))
+
+        def event_builder(*args):
+            trace.append(("events", args))
+            return events
+
+        def pinned(rows, control):
+            self.assertIs(rows, events)
+            trace.append(("pinned", control))
+            self.assertTrue(control.parent.is_dir())
+
+        with mock.patch.multiple(pkg, cargo=cargo, events=event_builder, pinned=pinned), \
+                mock.patch.dict(os.environ, {"HORIZON_ABI_SIDED_PINNED": "stale.dll",
+                                             "HORIZON_ABI_SIDED_CHILD": "pinned-dedicated",
+                                             "HORIZON_ABI_SIDED_TRACE": "stale.json"}):
+            pkg.run_package_tests(libraries)
+        self.assertEqual([call[0] for call in trace], ["cargo", "events", "pinned", "cargo"])
+        default, build, control, matching = trace
+        self.assertIn("generated-native", default[1])
+        self.assertNotIn("generated-native,system-allocator", default[1])
+        self.assertEqual(default[1][-3:], ("native_c::package", "--", "--ignored"))
+        self.assertIn("generated-native,system-allocator", build[1])
+        self.assertIn("--no-run", build[1])
+        self.assertEqual(matching[1][:-4], build[1][:-1])
+        self.assertEqual(matching[1][-4:], (pkg.SIDED_TEST, "--", "--ignored", "--exact"))
+        for key in ("HORIZON_ABI_SIDED_PINNED", "HORIZON_ABI_SIDED_CHILD", "HORIZON_ABI_SIDED_TRACE"):
+            self.assertNotIn(key, default[2])
+        self.assertEqual(matching[2], {**default[2], "HORIZON_ABI_SIDED_PINNED": str(control[1])})
+        self.assertEqual(default[2]["HORIZON_ABI_SIDED"],
+                         os.pathsep.join(str(libraries[n]) for n in pkg.SIDED))
 
 
 if __name__ == "__main__":

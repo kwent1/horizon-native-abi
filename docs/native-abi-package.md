@@ -297,9 +297,10 @@ python tools/launcher_abi_mod.py build /tmp/abi && python tools/launcher_abi_mod
 
 `native_abi_package.py` compiles six small mods to real libraries, packs them and loads the `.hmod` files with the
 game's loader. It runs one alone, then three together, and lets one of the three fail. The two sided fixtures also
-run against the game's exact pinned Rust SDK and compare their registered network channels, replies, HUD/render
-dispatch, saved data after reopening, successful and refused reloads, and shutdown on isolated dedicated and
-integrated test hosts. The dedicated package run refuses a client-only package without stopping the other mods.
+exercise independent expected values in the ordinary game-allocator host, then compare against the game's exact pinned
+Rust SDK with both routes in a matching `system-allocator` host. This checks their registered network channels, replies,
+HUD/render dispatch, saved data after reopening, successful and refused reloads, and shutdown on isolated dedicated and
+integrated test hosts. The dedicated package runs refuse a client-only package without stopping the other mods.
 These tests do not open a full graphical game. `launcher_abi_mod.py check`
 refuses to run where Rust is on the `PATH`. It installs, updates, rolls back and removes mods with the real launcher, one
 and two at a time, and loads them with the game's loader each time. It doesn't start a whole game, which needs

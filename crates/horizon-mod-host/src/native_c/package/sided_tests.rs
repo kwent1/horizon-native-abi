@@ -1,10 +1,13 @@
 //! Real .hmod packages versus the same mods built with the exact pinned Rust SDK.
 //! Run through tools/native_abi_package.py. Separate processes preserve process-local
-//! registration and load ownership while comparing independent traces.
+//! registration and load ownership while comparing independent traces. The ordinary
+//! game allocator runs the packaged probes against their independent assertions;
+//! the exact Rust comparison runs only in a system-allocator host.
 use super::{tests::package, *};
 use mod_api::__private as api;
 use mod_api::__private::game::*;
 use mod_api::*;
+#[cfg(feature = "system-allocator")]
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, process::Command, sync::Arc};
 
@@ -92,6 +95,7 @@ impl IPayloadContext for Connection {
     }
 }
 
+#[cfg(feature = "system-allocator")]
 fn expected_built(built: &[BuiltMod]) {
     assert_eq!(
         built
@@ -102,6 +106,7 @@ fn expected_built(built: &[BuiltMod]) {
     );
 }
 
+#[cfg(feature = "system-allocator")]
 fn pinned(work: &Path) -> Vec<ModEntry> {
     let source = std::env::var_os("HORIZON_ABI_SIDED_PINNED").expect("exact SDK library");
     let source = Path::new(&source);
@@ -141,6 +146,11 @@ fn pinned(work: &Path) -> Vec<ModEntry> {
     let (built, mods) = crate::native_libraries::sided_fixture(work);
     expected_built(&built);
     mods
+}
+
+#[cfg(not(feature = "system-allocator"))]
+fn pinned(_: &Path) -> Vec<ModEntry> {
+    panic!("the pinned Rust comparison requires a system-allocator host");
 }
 
 fn packaged(work: &Path, dedicated: bool) -> Vec<ModEntry> {
@@ -433,17 +443,19 @@ fn child(work: &Path, dedicated: bool, abi: bool) -> Vec<String> {
 }
 
 #[test]
-#[ignore = "needs sided server/both compiled guests and exact pinned Rust control; run native_abi_package.py"]
-fn server_and_both_packages_match_the_pinned_mods() {
+#[ignore = "needs sided server/both compiled guests; run native_abi_package.py for the matching pinned control too"]
+fn server_and_both_packages_behave_as_expected() {
     const MODE: &str = "HORIZON_ABI_SIDED_CHILD";
     const TRACE: &str = "HORIZON_ABI_SIDED_TRACE";
     if let Ok(mode) = std::env::var(MODE) {
         let (abi, dedicated) = match mode.as_str() {
             "abi-dedicated" => (true, true),
+            #[cfg(feature = "system-allocator")]
             "pinned-dedicated" => (false, true),
             "abi-integrated" => (true, false),
+            #[cfg(feature = "system-allocator")]
             "pinned-integrated" => (false, false),
-            _ => panic!("unknown sided fixture mode {mode}"),
+            _ => panic!("unknown or allocator-incompatible sided fixture mode {mode}"),
         };
         let output = std::path::PathBuf::from(std::env::var_os(TRACE).unwrap());
         let work = output.with_extension("work");
@@ -467,7 +479,7 @@ fn server_and_both_packages_match_the_pinned_mods() {
             .args([
                 "--ignored",
                 "--exact",
-                "native_c::package::sided_tests::server_and_both_packages_match_the_pinned_mods",
+                "native_c::package::sided_tests::server_and_both_packages_behave_as_expected",
                 "--nocapture",
             ])
             .env(MODE, &mode)
@@ -485,10 +497,23 @@ fn server_and_both_packages_match_the_pinned_mods() {
         serde_json::from_slice::<Vec<String>>(&fs::read(trace).unwrap()).unwrap()
     };
     for side in ["dedicated", "integrated"] {
-        let direct = run("pinned", side);
         let abi = run("abi", side);
-        assert_eq!(abi, direct, "{side}");
-        eprintln!("{side}: {} matched observations", abi.len());
+        // Each child independently checks the expected values in child(), not
+        // just its trace. The ordinary host never loads a pinned Rust library.
+        #[cfg(not(feature = "system-allocator"))]
+        eprintln!(
+            "{side}: {} verified ABI observations (game allocator)",
+            abi.len()
+        );
+        #[cfg(feature = "system-allocator")]
+        {
+            let direct = run("pinned", side);
+            assert_eq!(abi, direct, "{side}");
+            eprintln!(
+                "{side}: {} matched observations (system allocator)",
+                abi.len()
+            );
+        }
     }
     fs::remove_dir_all(&scratch).unwrap();
 }

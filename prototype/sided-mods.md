@@ -6,8 +6,10 @@ Rust dylib compiled against the host test's exact `mod_api` artifact. The pinned
 the production native library descriptor, build-identity, and SHA-256 checks; it is not a second
 implementation of the mod or an ABI proxy.
 
-The [fixture](../crates/horizon-mod-host/src/native_c/package/sided_tests.rs) runs four isolated
-child processes: pinned and packaged, each on dedicated and integrated test hosts. The generated
+The [fixture](../crates/horizon-mod-host/src/native_c/package/sided_tests.rs) first runs two isolated
+packaged child processes, on the ordinary host with independent expected values, then four isolated
+child processes: pinned and packaged, each on matching dedicated and integrated `system-allocator`
+test hosts. The generated
 libraries are packed into real `.hmod` files and opened through the game's package loader. Test
 hosts supply only the world-independent operations exercised by the mods. They dispatch the real
 installed hook and payload tables and perform actual player-file I/O.
@@ -52,9 +54,13 @@ export CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0
 python tools/native_abi_package.py
 ```
 
-This is the regular ABI loader CI entry point. It builds the six libraries, obtains the actual
-`horizon-mod-host` test executable's SDK artifact for the pinned reference, and runs the same
-package tests. Full-host Linux/Windows CI and the Mac batch are still required. These comparisons
+This is the regular ABI loader CI entry point. It builds the six libraries and runs all package tests
+with the ordinary game allocator. It then builds an explicitly `system-allocator` host, checks the
+actual host and client Cargo feature graph, and obtains that exact test executable's SDK artifact for
+the pinned reference. Only this second configuration loads the pinned comparator; it compares the
+same independent observations from both routes. The full-host Linux CI at the original revision
+failed in the pinned comparator, so full-host Linux/Windows CI of the corrected configuration and
+the Mac batch are still required. These comparisons
 do not exercise a live GPU-rendered game, actual network sockets, or a full game server process.
 The launcher still installs client-only ready-made packages; server and both-side packages use
 the explicit experimental loader.

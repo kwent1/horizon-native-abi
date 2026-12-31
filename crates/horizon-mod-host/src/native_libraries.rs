@@ -251,7 +251,7 @@ fn load(
 }
 
 // Uses the production hash, identity and symbol checks for the exact-build ABI test control.
-#[cfg(all(test, feature = "generated-native"))]
+#[cfg(all(test, feature = "generated-native", feature = "system-allocator"))]
 pub(super) fn sided_fixture(
     folder: &Path,
 ) -> (
