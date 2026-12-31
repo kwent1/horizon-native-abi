@@ -93,8 +93,8 @@ const THEN: u32 = 7;
 
 /// A mod of revision [`THEN`], which reads and writes what that revision had.
 unsafe extern "C" fn old_mod(
-    _: u64,
-    _: Option<Serve>,
+    token: u64,
+    serve: Option<Serve>,
     id: u32,
     input: Bytes,
     out: *mut Bytes,
@@ -107,6 +107,7 @@ unsafe extern "C" fn old_mod(
         reply.clear();
         if id == wire::CALLS {
             let mut calls = table(&wire::layouts_of(THEN, native_call_layouts));
+            calls.insert(0, ("ClientHost::gone".into(), 1, false));
             for (hook, layout) in wire::layouts_of(THEN, native_prepared_layouts) {
                 calls.push((format!("{PREPARED}{hook}"), layout, true));
             }
@@ -127,6 +128,12 @@ unsafe extern "C" fn old_mod(
             assert!(models.iter().all(|model| model.tint.is_none()));
             models.push(oil("old:oil", None));
             reply.put(&models);
+        } else if id == hook("client_tick_post") {
+            // Its first import, which the game has no more.
+            let mut answer = Bytes::default();
+            // SAFETY: the game's entry and token are lent for this call.
+            let status = unsafe { serve.unwrap()(token, 0, Bytes::default(), &mut answer) };
+            assert_eq!(status, BAD_CALL);
         }
         // SAFETY: the reply stays until this thread's next call.
         unsafe { out.write_unaligned(Bytes::new(reply.bytes()).unwrap()) };
@@ -196,6 +203,10 @@ fn the_game_speaks_the_revision_a_mod_was_built_with() {
     );
     assert_eq!(models, [oil("game:oil", Some(5)), oil("old:oil", None)]);
     assert!(!module.is_stopped());
+    // Only making a call that is gone stops it.
+    module.client_tick_post(&mut Screen, &mut ClientTickPostEvent {});
+    assert!(module.is_stopped());
+    assert_eq!(draw(DrawnTextKind::TextDisplay), Text::literal("drawn"));
 }
 
 #[test]
