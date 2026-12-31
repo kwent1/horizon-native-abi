@@ -37,9 +37,9 @@ pub(super) fn accept(desc: &Descriptor, manifest: u64) -> Result<Accepted, Strin
     {
         return Err("native bridge descriptor mismatch: another bridge version".into());
     }
-    if desc.target != wire::layout_name(TARGET) {
+    if desc.target != wire::layout_name(PACKAGE_TARGET) {
         return Err(format!(
-            "native bridge descriptor mismatch: not built for {TARGET}"
+            "native bridge descriptor mismatch: not built for {PACKAGE_TARGET}"
         ));
     }
     if desc.manifest != manifest {

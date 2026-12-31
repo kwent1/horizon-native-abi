@@ -27,7 +27,10 @@ mod boundary {
 #[path = "../../horizon-mod-wasm/src/prepared.rs"]
 mod prepared;
 
+/// The compiler's actual target, kept for the experimental directory and Rust build identities.
 pub const TARGET: &str = env!("BRIDGE_TARGET");
+/// The stable generated C ABI package platform, not an exact Rust compiler identity.
+pub const PACKAGE_TARGET: &str = env!("BRIDGE_PACKAGE_TARGET");
 pub const VERSION: u32 = 1;
 const BAD_CALL: i32 = -1;
 const PANIC: i32 = -2;
@@ -87,7 +90,7 @@ impl Descriptor {
         Self {
             size: size_of::<Self>() as u32,
             version: VERSION,
-            target: wire::layout_name(TARGET),
+            target: wire::layout_name(PACKAGE_TARGET),
             core: mod_api::native_core_layout(),
             revision: wire::REVISION,
             reserved: 0,

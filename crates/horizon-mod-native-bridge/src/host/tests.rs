@@ -42,6 +42,28 @@ fn validates_header_before_invoking() {
 }
 
 #[test]
+fn generated_descriptor_names_only_its_own_c_abi_platform() {
+    let descriptor = Descriptor::new(17, Some(refuse));
+    assert_eq!(descriptor.target, wire::layout_name(PACKAGE_TARGET));
+    for foreign in [
+        "x86_64-pc-windows-msvc",
+        "aarch64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu",
+        "aarch64-unknown-linux-gnu",
+        "x86_64-apple-darwin",
+        "aarch64-apple-darwin",
+    ] {
+        if foreign != PACKAGE_TARGET {
+            let wrong = Descriptor {
+                target: wire::layout_name(foreign),
+                ..descriptor
+            };
+            assert!(link::accept(&wrong, 17).is_err(), "accepted {foreign}");
+        }
+    }
+}
+
+#[test]
 fn additive_and_reordered_imports_keep_guest_ordinals() {
     let game = vec![
         ("extra", 0, false),

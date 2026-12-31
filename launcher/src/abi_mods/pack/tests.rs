@@ -129,10 +129,15 @@ fn native_pack_takes_the_bridge_from_where_the_mod_takes_its_api() {
 
 #[test]
 fn native_pack_names_windows_platforms_as_packages_do() {
-    assert_eq!(platform("x86_64-pc-windows-gnu"), "x86_64-pc-windows-msvc");
     assert_eq!(
-        platform("aarch64-pc-windows-gnullvm"),
+        platform("x86_64-pc-windows-gnu").unwrap(),
+        "x86_64-pc-windows-msvc"
+    );
+    assert_eq!(
+        platform("aarch64-pc-windows-gnullvm").unwrap(),
         "aarch64-pc-windows-msvc"
     );
-    assert_eq!(platform(LINUX), LINUX);
+    assert_eq!(platform(LINUX).unwrap(), LINUX);
+    assert!(platform("x86_64-pc-windows-other").is_err());
+    assert!(platform("i686-pc-windows-gnu").is_err());
 }

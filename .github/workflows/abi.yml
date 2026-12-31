@@ -148,6 +148,21 @@ jobs:
           probe=target/debug/examples/libgenerated_frame_probe.so
           digest=$(sha256sum "$probe" | cut -d' ' -f1)
           cargo run --locked -p horizon-mod-native-bridge --features host --example frame_probe_check -- "$probe" "$digest"
+      # native-pack uses the managed GNU Rust on Windows. Its generated guest must
+      # also speak the actual C descriptor/callback protocol to the MSVC host above.
+      - name: Compare a Windows GNU guest with the MSVC host
+        if: matrix.name == 'windows'
+        run: |
+          compiler=stable-x86_64-pc-windows-gnu
+          rustup toolchain install "$compiler" --profile minimal --no-self-update
+          rustc -vV | grep -Fx 'host: x86_64-pc-windows-msvc'
+          rustc +"$compiler" -vV | grep -Fx 'host: x86_64-pc-windows-gnu'
+          diff <(rustc -vV | grep -E '^(release|commit-hash):') <(rustc +"$compiler" -vV | grep -E '^(release|commit-hash):')
+          cargo +"$compiler" build --locked -p horizon-mod-native-bridge --features guest --example generated_probe \
+            --target x86_64-pc-windows-gnu --target-dir target/cross-windows-gnu
+          python tools/native_frame_bench/replay_bridge.py \
+            --host target/debug/examples/compare.exe \
+            --probe target/cross-windows-gnu/x86_64-pc-windows-gnu/debug/examples/generated_probe.dll
       # Compiled mods stay the same while the game changes: one of an earlier commit here, and one of this commit in
       # a next game with a new wire revision.
       - name: Load older compiled mods in a newer game

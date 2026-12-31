@@ -27,7 +27,7 @@ pub fn register_platform() {
     let _ = horizon_pregen_runner::register();
     // Before the command line is read: `--launch-api` tells the launcher.
     #[cfg(feature = "generated-native")]
-    horizon_mod_package::abi::opens(horizon_mod_native_bridge::TARGET);
+    horizon_mod_package::abi::opens(horizon_mod_native_bridge::PACKAGE_TARGET);
 }
 
 /// Loads the packages a launcher handed over without starting the game (`examples/abi_game.rs`):
@@ -41,6 +41,11 @@ pub fn load_ready_made(game_dir: &std::path::Path) -> Result<Vec<(String, String
     let side = horizon_mod_package::manifest::Side::Client;
     let installed =
         native_c::install(side, game_dir, &mut native, &mut mods).map_err(|e| e.to_string())?;
+    // The CLI test must distinguish a package held out by the launcher from a
+    // real loader refusal. Keep the loaded-set oracle, but report why it failed.
+    for (id, reason) in &installed.refused {
+        eprintln!("refused {id}: {reason}");
+    }
     let runs = |id: &str| !installed.refused.iter().any(|(refused, _)| refused == id);
     let packages = native.packages().iter();
     let loaded = packages.filter(|p| runs(&p.manifest.id)).map(|package| {

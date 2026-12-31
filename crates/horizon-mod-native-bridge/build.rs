@@ -1,8 +1,15 @@
+// The package reader and the author packer use this exact same target map.
+#[path = "../horizon-mod-package/src/abi/platform.rs"]
+mod platform;
+
 fn main() {
+    let target = std::env::var("TARGET").unwrap();
+    println!("cargo:rustc-env=BRIDGE_TARGET={target}");
     println!(
-        "cargo:rustc-env=BRIDGE_TARGET={}",
-        std::env::var("TARGET").unwrap()
+        "cargo:rustc-env=BRIDGE_PACKAGE_TARGET={}",
+        platform::canonical_target(&target).unwrap_or(&target)
     );
+    println!("cargo:rerun-if-changed=../horizon-mod-package/src/abi/platform.rs");
     #[cfg(feature = "host")]
     generate();
 }

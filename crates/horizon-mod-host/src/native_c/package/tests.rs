@@ -54,7 +54,7 @@ impl mod_api::prelude::ClientViewClientHost for SetupHost {
 /// A `.hmod` of `library` in a new project folder.
 pub(super) fn package(folder: &Path, name: &str, manifest: &str, library: &[u8]) -> PathBuf {
     let path = folder.join(name);
-    let libraries = BTreeMap::from([(bridge::TARGET.to_owned(), library.to_vec())]);
+    let libraries = BTreeMap::from([(bridge::PACKAGE_TARGET.to_owned(), library.to_vec())]);
     pack_to(folder, manifest, &libraries, false, &path).unwrap();
     path
 }
