@@ -39,7 +39,10 @@ mod generated {
     #![allow(clippy::all, unused, dead_code, non_snake_case)]
     use crate::__private::game::{BackendMutRefOf, BackendRefOf, ClientBackendMutRefOf};
     use crate::*;
+    #[cfg(any(target_arch = "wasm32", not(feature = "native-guest")))]
     include!(concat!(env!("OUT_DIR"), "/wire_guest_generated.rs"));
+    #[cfg(all(not(target_arch = "wasm32"), feature = "native-guest"))]
+    include!(concat!(env!("OUT_DIR"), "/wire_guest_native_generated.rs"));
 }
 pub use generated::{Guest, hook, hook_name};
 
@@ -76,9 +79,10 @@ pub fn install_native(
     hooks: &'static dyn crate::Hooks,
     exchange: fn(u32, &[u8], &mut Vec<u8>),
     scalar: fn(u32, &mut [u8]) -> usize,
+    in_call: fn() -> bool,
 ) {
     assert!(
-        NATIVE.set((hooks, exchange, scalar)).is_ok(),
+        NATIVE.set((hooks, exchange, scalar, in_call)).is_ok(),
         "native guest already installed"
     );
 }
@@ -88,11 +92,12 @@ type NativeGuest = (
     &'static dyn crate::Hooks,
     fn(u32, &[u8], &mut Vec<u8>),
     fn(u32, &mut [u8]) -> usize,
+    fn() -> bool,
 );
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "native-guest"))]
 fn native_scalar<T: Wire>(id: u32) -> Option<T> {
-    let (_, _, read) = NATIVE.get()?;
+    let (_, _, read, _) = NATIVE.get()?;
     let mut buf = [0u8; 16];
     let count = read(id, &mut buf);
     Some(Reader::decode(&buf[..count]).expect("invalid native scalar"))
@@ -111,7 +116,7 @@ fn hooks() -> &'static dyn crate::Hooks {
     }
 
     #[cfg(feature = "native-guest")]
-    if let Some((hooks, _, _)) = NATIVE.get() {
+    if let Some((hooks, ..)) = NATIVE.get() {
         return *hooks;
     }
     #[cfg(feature = "testing")]
@@ -265,9 +270,10 @@ thread_local! {
     static RUNTIME: RefCell<Runtime> = RefCell::new(Runtime::default());
 }
 
+#[cfg(any(target_arch = "wasm32", not(feature = "native-guest")))]
 type Handlers = RefCell<Slots<Vec<Box<dyn Any>>>>;
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), not(feature = "native-guest")))]
 thread_local! {
     static HANDLERS: Handlers = RefCell::new(Slots::default());
 }
@@ -447,6 +453,7 @@ static ALLOCATOR: EvictingAlloc<std::alloc::System> =
 /// memory and one std, so they share one table: a handler a member gave the game is found by
 /// another member of its group when the game returns its id. The table is made by the first
 /// member to need it and lives as long as the group's memory.
+#[cfg(any(target_arch = "wasm32", not(feature = "native-guest")))]
 fn with_handlers<R>(f: impl FnOnce(&Handlers) -> R) -> R {
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -700,7 +707,7 @@ mod transport {
 
     pub(super) fn try_call(id: u32, input: &[u8], out: &mut Vec<u8>) -> bool {
         #[cfg(feature = "native-guest")]
-        if let Some((_, exchange, _)) = super::NATIVE.get() {
+        if let Some((_, exchange, ..)) = super::NATIVE.get() {
             exchange(id, input, out);
             return true;
         }
@@ -750,7 +757,89 @@ pub unsafe fn kept<'a, T>(value: T) -> &'a T {
     })
 }
 
+/// A native module's handlers, for every thread the game calls it on.
+#[cfg(all(not(target_arch = "wasm32"), feature = "native-guest"))]
+mod native_handlers {
+    use super::{Id, Slots, View, WireError};
+    use std::any::Any;
+    use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+    use std::thread::{self, ThreadId};
+
+    enum Views {
+        /// Handlers whose trait is `Send + Sync`.
+        Shared(Vec<Box<dyn Any + Send + Sync>>),
+        /// The rest stay with the thread that gave them.
+        Owned(ThreadId, Vec<Box<dyn Any>>),
+    }
+    // SAFETY: `find` and `remove` reach `Owned`'s views, to read or drop them, only on the thread
+    // that added them, and the table itself is never dropped.
+    unsafe impl Send for Views {}
+
+    static HANDLERS: Mutex<Option<Slots<Views>>> = Mutex::new(None);
+
+    fn table() -> MutexGuard<'static, Option<Slots<Views>>> {
+        // No code of a handler runs under the lock, so a panic leaves the table whole.
+        HANDLERS.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn add(views: Views) -> Id {
+        table().get_or_insert_default().insert_long(views)
+    }
+
+    /// Keeps the mod's handler `views` for the game's calls on this thread and gives its id.
+    pub fn add_handler(views: Vec<Box<dyn Any>>) -> Id {
+        add(Views::Owned(thread::current().id(), views))
+    }
+
+    /// Keeps the mod's handler `views` for the game's calls on any thread and gives its id.
+    pub fn add_shared_handler(views: Vec<Box<dyn Any + Send + Sync>>) -> Id {
+        add(Views::Shared(views))
+    }
+
+    /// `handler` as a view the game's calls through `T` find on any thread.
+    pub fn shared_view<T: ?Sized + Send + Sync + 'static>(
+        handler: Arc<T>,
+    ) -> Box<dyn Any + Send + Sync> {
+        Box::new(View::<T>(handler))
+    }
+
+    /// The handler `id` as `T`: stale when the game let it go, or on a thread it may not leave.
+    pub fn handler<T: ?Sized + 'static>(id: Id) -> Result<Arc<T>, WireError> {
+        fn of<T: ?Sized + 'static>(view: Option<&View<T>>) -> Option<Arc<T>> {
+            view.map(|view| view.0.clone())
+        }
+        let handlers = table();
+        let views = handlers
+            .as_ref()
+            .and_then(|handlers| handlers.get(id).ok())
+            .ok_or(WireError::Invalid("a handler the game no longer holds"))?;
+        match views {
+            Views::Shared(views) => of(views.iter().find_map(|v| v.downcast_ref::<View<T>>())),
+            Views::Owned(thread, views) if *thread == thread::current().id() => {
+                of(views.iter().find_map(|v| v.downcast_ref::<View<T>>()))
+            }
+            Views::Owned(..) => return Err(WireError::Invalid("a handler of another thread")),
+        }
+        .ok_or(WireError::Invalid("a handler of another kind"))
+    }
+
+    /// Takes a handler the game let go of out of the table, for the caller to drop.
+    pub(super) fn remove(id: Id) -> Option<impl Sized> {
+        let mut handlers = table();
+        let handlers = handlers.as_mut()?;
+        if let Views::Owned(thread, _) = handlers.get(id).ok()?
+            && *thread != thread::current().id()
+        {
+            return None;
+        }
+        handlers.remove(id).ok()
+    }
+}
+#[cfg(all(not(target_arch = "wasm32"), feature = "native-guest"))]
+pub use native_handlers::{add_handler, add_shared_handler, handler, shared_view};
+
 /// Keeps the mod's handler `views` for the game's calls and gives its id.
+#[cfg(any(target_arch = "wasm32", not(feature = "native-guest")))]
 pub fn add_handler(views: Vec<Box<dyn Any>>) -> Id {
     with_handlers(|h| h.borrow_mut().insert_long(views))
 }
@@ -764,6 +853,7 @@ pub fn view<T: ?Sized + 'static>(handler: Arc<T>) -> Box<dyn Any> {
 }
 
 /// The handler `id` as `T`: stale when the game let it go or never had it from this mod.
+#[cfg(any(target_arch = "wasm32", not(feature = "native-guest")))]
 pub fn handler<T: ?Sized + 'static>(id: Id) -> Result<Arc<T>, WireError> {
     with_handlers(|h| {
         let handlers = h.borrow();
@@ -788,8 +878,10 @@ pub fn unsupported(what: &str) -> ! {
 /// is released when the mod drops it.
 #[derive(Debug)]
 // no wire: owns a live resource-table lease.
+#[cfg(any(target_arch = "wasm32", not(feature = "native-guest")))]
 pub struct Held(pub Id);
 
+#[cfg(any(target_arch = "wasm32", not(feature = "native-guest")))]
 impl Drop for Held {
     fn drop(&mut self) {
         let mut args = begin();
@@ -797,6 +889,13 @@ impl Drop for Held {
         host(crate::wire::HOST_RELEASE, args);
     }
 }
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "native-guest"))]
+pub use native_held::Held;
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "native-guest"))]
+#[path = "native_held.rs"]
+mod native_held;
 
 /// The game's buffer for the call about to run, `len` bytes.
 pub fn input(len: usize) -> *mut u8 {
@@ -920,6 +1019,8 @@ pub fn run(id: u32) -> (*const u8, u32) {
         reply.clear();
         (std::mem::take(&mut rt.pending), depth, reply)
     });
+    #[cfg(all(not(target_arch = "wasm32"), feature = "native-guest"))]
+    native_held::give_back();
     let mut reader = Reader::new(&input);
     let result = match id {
         crate::wire::INIT => reader
@@ -927,7 +1028,11 @@ pub fn run(id: u32) -> (*const u8, u32) {
             .map(crate::install_guest_packages),
         crate::wire::RELEASE => reader.take::<crate::wire::ReleaseInput>().map(release),
         crate::wire::CALLS => {
-            let calls: crate::wire::CallsAnswer = crate::call_layouts()
+            #[cfg(any(target_arch = "wasm32", not(feature = "native-guest")))]
+            let calls = crate::call_layouts();
+            #[cfg(all(not(target_arch = "wasm32"), feature = "native-guest"))]
+            let calls = crate::native_call_layouts();
+            let calls: crate::wire::CallsAnswer = calls
                 .into_iter()
                 .map(|(name, layout, export)| (name.to_owned(), layout, export))
                 .collect();
@@ -965,7 +1070,10 @@ pub fn run(id: u32) -> (*const u8, u32) {
 /// Drops the handlers the game let go of. A handler's drop may call the game: not under the lock.
 fn release(ids: Vec<Id>) {
     for id in ids {
+        #[cfg(any(target_arch = "wasm32", not(feature = "native-guest")))]
         let views = with_handlers(|h| h.borrow_mut().remove(id));
+        #[cfg(all(not(target_arch = "wasm32"), feature = "native-guest"))]
+        let views = native_handlers::remove(id);
         drop(views);
     }
 }

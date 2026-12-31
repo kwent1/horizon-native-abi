@@ -4,6 +4,7 @@
 //! of `horizon-mod-api` and the vocabulary it re-exports.
 pub mod behaviours;
 mod expand;
+pub mod native_coverage;
 pub mod notes;
 mod rust;
 #[cfg(test)]

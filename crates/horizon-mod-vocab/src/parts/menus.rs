@@ -46,10 +46,9 @@ pub trait InventorySlot: Send + Sync + 'static {
     ) -> bool;
 }
 
-// no wire: native-only registration definition carrying an Arc<dyn InventorySlot> callback.
 /// Presentation and behavior of a mod's inventory slot. Position is relative to the inventory origin.
 #[non_exhaustive]
-#[derive(Clone)]
+#[derive(Clone, horizon_mod_api_macros::Wire)]
 pub struct InventorySlotDefinition {
     /// Coordinates in GUI pixels relative to the inventory origin.
     pub position: [i16; 2],
@@ -86,8 +85,7 @@ impl InventorySlotDefinition {
 pub const MAX_INVENTORY_SLOTS: usize = 64;
 
 /// Why `MenusRegistrar::inventory_slot` refused a slot.
-// no wire: only native mods register inventory slots.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, horizon_mod_api_macros::Wire)]
 #[non_exhaustive]
 pub enum InventorySlotRefusal {
     /// Only native mods register inventory slots.

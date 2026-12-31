@@ -110,6 +110,9 @@ pub struct Manifest {
     pub native: Option<Native>,
     /// A wasm mod's `mod.wasm`, its toolchain and what it was linked against.
     pub wasm: Option<Wasm>,
+    /// The mod ships compiled libraries in its package ([`crate::abi`]).
+    #[serde(default)]
+    pub abi: Option<Abi>,
     /// The linear memory, in MiB (1 to [`MAX_WASM_MEMORY_MIB`]), this wasm mod or library expects
     /// its dependency group to have. The group gets the largest any member declares, up to the
     /// instance's cap; with none declared it gets 1 GiB. Native mods are not wasm groups: they
@@ -138,6 +141,18 @@ mod legacy;
 pub use legacy::LegacyEnabledFrom;
 use legacy::{default_true, validate_builtin_fields};
 
+/// `[abi]`: the native bridge the mod's compiled libraries speak. The author writes it before
+/// compiling, because each library carries the identity of this exact manifest; what depends on the
+/// compiled files is in `abi.json`.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Abi {
+    pub bridge: u32,
+    /// The mod reads and writes the player's clipboard. Without it the game refuses both.
+    #[serde(default)]
+    pub clipboard: bool,
+}
+
 /// `ported_from = { id, version, license, url }`: the original mod as its own metadata names it.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -154,6 +169,11 @@ pub struct PortedFrom {
 /// Why a manifest that declares `[[inject]]` is refused.
 pub const INJECT_REMOVED: &str = "[[inject]] was removed (#19576): listen through a typed hook in mod_api, \
      or change the function with [[native.mixin]]; remove the [[inject]] tables";
+
+/// Why [`Package`] refuses a mod with compiled libraries.
+pub const ABI_REFUSED: &str = "this mod carries a compiled native library ([abi]), which this \
+     version of Horizon can't install; only a game built with generated-native opens it, when \
+     told to";
 
 /// One `[properties]` value: a table or array is refused.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -486,6 +506,18 @@ impl Manifest {
             }
         })?;
         Internal::check_all(&m.internals)?;
+        if m.abi.is_some()
+            && (m.native.is_some()
+                || m.wasm.is_some()
+                || m.builtin
+                || !m.internals.is_empty()
+                || !m.jar.is_empty())
+        {
+            return Err(format!(
+                "{MANIFEST}: a mod with [abi] uses the mod API only: remove [native], [wasm], \
+                 [[internals]], [[jar]] and builtin"
+            ));
+        }
         if !m.internals.is_empty() && m.native.is_none() && m.wasm.is_none() {
             return Err(format!(
                 "{MANIFEST}: internals need a [native] or [wasm] mod"
@@ -1073,6 +1105,10 @@ impl Package {
         zip: &mut zip::ZipArchive<R>,
         rules: Rules,
     ) -> Result<Self, String> {
+        // Said before the libraries are refused as executables, which would not say why.
+        if zip.index_for_name(crate::abi::RECORD).is_some() {
+            return Err(ABI_REFUSED.into());
+        }
         let mut icon = None;
         let mut has_cargo = false;
         let mut has_source = false;
@@ -1236,6 +1272,10 @@ impl Package {
         unbuilt: bool,
     ) -> Result<Self, String> {
         let manifest = Manifest::parse_with(text, rules)?;
+        // Every reader here takes a mod without [native] and [wasm] for one without code.
+        if manifest.abi.is_some() {
+            return Err(ABI_REFUSED.into());
+        }
         let package = Package {
             manifest,
             icon,

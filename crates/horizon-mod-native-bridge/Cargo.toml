@@ -9,7 +9,7 @@ description = "Experimental generated native ABI for the Horizon mod API"
 
 [features]
 guest = ["mod_api/native-guest"]
-host = ["dep:log", "dep:libloading", "dep:horizon-core", "dep:serde_json", "dep:horizon-mod-api-gen"]
+host = ["mod_api/native-bridge", "dep:log", "dep:libloading", "dep:horizon-core", "dep:serde_json", "dep:horizon-mod-api-gen"]
 
 [dependencies]
 horizon-core = { path = "../horizon-core", optional = true }
@@ -33,6 +33,11 @@ required-features = ["host"]
 
 [[example]]
 name = "generated_probe"
+crate-type = ["cdylib"]
+required-features = ["guest"]
+
+[[example]]
+name = "package_probe"
 crate-type = ["cdylib"]
 required-features = ["guest"]
 

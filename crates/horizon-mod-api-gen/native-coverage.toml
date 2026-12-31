@@ -1,0 +1,187 @@
+# What the generated native catalog does not cover, and why (src/surface/native_coverage.rs).
+#
+# The check fails on a public declaration that is neither in the catalog nor here, and on a line here
+# that the catalog has taken over. Classes:
+#   local    runs in the mod's own library and needs no call of its own
+#   missing  works in a mod built with the game, not yet in a separately built library
+#   pinned   stays on the exact-build route on purpose
+#
+# Ids are the surface's (`trait:` stands for all of the trait's methods), and three of the check's own:
+#   skipped:<Trait>::<method>  a hidden trait method with no `#[access]`, which the generator passes over
+#   guest:<file>               source that picks behaviour by `cfg(target_arch = "wasm32")`
+#   fn: of a module compiled for native targets alone
+#
+# See what everything else is: cargo run -p horizon-mod-api-gen --example native_coverage -- OUT.tsv
+
+[[declaration]]
+class = "missing"
+why = "`add_biome_mapper_type` is hidden and has no `#[access]`: a separate library runs the default body, which panics."
+ids = [
+    "trait:BiomeMapper",
+    "trait:BiomeMapperType",
+    "skipped:DimensionsRegistrar::add_biome_mapper_type",
+]
+
+[[declaration]]
+class = "missing"
+why = "`hit_host` is hidden and has no `#[access]`: in a separate library `level.hit()` and `hit_mut()` answer None, and with them everything read through a `LivingView`."
+ids = [
+    "trait:HitHost",
+    "skipped:LevelRandomHost::hit_host",
+    "skipped:LevelRandomHost::hit_host_mut",
+    "handle:LevelRandomHost::hit",
+    "handle:LevelRandomHost::hit_mut",
+    "handle:LivingView::absorption",
+    "handle:LivingView::attribute_value",
+    "handle:LivingView::effect",
+    "handle:LivingView::effects",
+    "handle:LivingView::entity",
+    "handle:LivingView::health",
+    "handle:LivingView::holder",
+    "handle:LivingView::id",
+    "handle:LivingView::kind",
+    "handle:LivingView::max_health",
+    "handle:LivingView::no_ai",
+    "handle:LivingView::potion_affected",
+    "handle:LivingView::with_hand_item",
+]
+
+[[declaration]]
+class = "missing"
+why = "The game installs the profiler's provider in its own image only: in a separate library the scope is never recorded."
+ids = [
+    "fn:profiling::guard",
+]
+
+[[declaration]]
+class = "missing"
+why = "A wasm guest takes the game's registry slots and ticket controllers as they come. A native library checks them against its own empty tables and refuses every one, so a call that carries a registry key fails."
+ids = [
+    "guest:entity/types.rs",
+    "guest:wire/wire_types.rs",
+]
+
+[[declaration]]
+class = "missing"
+why = "An attachment type without a codec cannot cross. A wasm guest refuses to query one; a native library skips that check."
+ids = [
+    "guest:entity/attachment_query.rs",
+]
+
+[[declaration]]
+class = "local"
+why = "Arithmetic, the same in either image."
+ids = [
+    "guest:java_math.rs",
+]
+
+[[declaration]]
+class = "local"
+why = "Computed in the mod's library over `Host::block_state`."
+ids = [
+    "method:LevelHost::block_states",
+]
+
+[[declaration]]
+class = "local"
+why = "The resolver stays in the mod's library, which asks it for the whole chunk and sends the answers through the hidden `__native_fill`."
+ids = [
+    "method:ChunkBiomes::fill_biomes_from_noise",
+]
+
+[[declaration]]
+class = "local"
+why = "Forwards to the registrar's `add_` method of the same name, which has its own entry."
+ids = [
+    "handle:Registrar::register_biome_mapper_type",
+    "handle:Registrar::register_holder_set_type",
+    "handle:Registrar::register_preset_spawn_center",
+]
+
+[[declaration]]
+class = "local"
+why = "Typed front of a handler trait the catalog binds: the mod's library erases it before registering."
+ids = [
+    "trait:BlockEntityPartState",
+    "trait:CraftingRecipeKind",
+    "trait:CraftingRecipeKindV2",
+    "trait:EntityPartState",
+    "trait:Extension",
+    "trait:HolderSetKind",
+    "trait:PartImplementation",
+    "trait:RecipeSerializer",
+]
+
+[[declaration]]
+class = "local"
+why = "The mod's library keeps the object, and the game calls it through the answer cells written by hand in `mod_vocab::native_calls::brain`, which the generated catalog does not list."
+ids = [
+    "trait:Behavior",
+    "trait:Goal",
+]
+
+[[declaration]]
+class = "local"
+why = "Extension methods over a host the catalog binds; their bodies run in the mod's library."
+ids = [
+    "trait:AttachmentQueries",
+    "trait:AttachmentQueriesMut",
+    "trait:HostBlockStates",
+    "trait:HostFluidStates",
+    "trait:HostTransaction",
+]
+
+[[declaration]]
+class = "local"
+why = "Implemented by the mod and called by the API's generic code in the mod's own library."
+ids = [
+    "trait:AnimationTypes",
+    "trait:DataMap",
+    "trait:PatternWorld",
+    "trait:PayloadCodec",
+    "trait:StackedResource",
+    "trait:item::item_stack::Component",
+]
+
+[[declaration]]
+class = "local"
+why = "Sealed bounds and views the API implements for its own types."
+ids = [
+    "trait:DataMapContext",
+    "trait:DataMapEntry",
+    "trait:HookSite",
+    "trait:PartStateHolder",
+    "trait:backend::AccessRefusal",
+    "trait:backend::NoBackend",
+    "trait:wire::Put",
+    "trait:wire::Record",
+    "trait:wire::Wire",
+]
+
+[[declaration]]
+class = "local"
+why = "The reader behind `DataLoadContext` or `LoopContext`: a mod is lent the context, whose calls are in the catalog, and implements the reader in its tests only."
+ids = [
+    "trait:LoadReader",
+    "trait:LoopReader",
+]
+
+[[declaration]]
+class = "local"
+why = "The generators of horizon-core, whose state is a value the mod holds."
+ids = [
+    "trait:RandomSource",
+]
+
+[[declaration]]
+class = "pinned"
+why = "horizon-mod-render's escape hatch: it lends the renderer's own wgpu objects and promises no stable API."
+ids = [
+    "hook:celestial_sky",
+    "hook:hand_drawn",
+    "hook:render_needs",
+    "hook:world_clouds",
+    "hook:world_drawn",
+    "hook:world_view_drawn",
+    "hook:world_views",
+]
