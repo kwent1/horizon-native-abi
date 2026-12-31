@@ -100,7 +100,8 @@ jobs:
   pack:
     name: pack with Rust (${{ matrix.name }})
     needs: [sdk, launcher]
-    if: ${{ !cancelled() && needs.launcher.result == 'success' && needs.sdk.result != 'failure' }}
+    # A platform whose game didn't build stops at its download, and the other one goes on.
+    if: ${{ !cancelled() && needs.launcher.result == 'success' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     strategy:
@@ -140,7 +141,7 @@ jobs:
   play:
     name: play without Rust (${{ matrix.name }})
     needs: pack
-    if: ${{ !cancelled() && needs.pack.result == 'success' }}
+    if: ${{ !cancelled() }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:

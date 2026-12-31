@@ -237,8 +237,7 @@ mod tests {
     static ROOT: AtomicUsize = AtomicUsize::new(0);
 
     fn put(enter: *mut ()) -> bool {
-        let empty = |held| (held == 0).then_some(enter as usize);
-        ROOT.fetch_update(Ordering::SeqCst, Ordering::SeqCst, empty)
+        ROOT.compare_exchange(0, enter as usize, Ordering::SeqCst, Ordering::SeqCst)
             .is_ok()
     }
 
