@@ -58,6 +58,7 @@ To play, use [the launcher](../launcher/README.md); the project site is [playhor
 - [The modding book](modding/src/introduction.md): content mods (data), WebAssembly mods and native mods (Rust), how to make, install and publish them ([entry page](mods.md)). [Native mods](modding/src/how-to/native-mods.md): how the launcher builds them ([contract & SDK notes](native-mods.md)). [Hook counterparts](https://github.com/horizon-rust/horizon/tree/main/crates/horizon-mod-vocab/src/hooks): the NeoForge and Fabric catalog conventions.
 - [Writing the modding book](modding-book.md): Diátaxis structure, preprocessors, prose rules and wasm fixture checks for contributors to `docs/modding/`.
 - [Block pick results](native-block-clone-item.md): how `BlockPart::clone_item_stack` handles creative/middle-click pick results across local and guest paths.
+- [Ready-made native mods in a `.hmod`](native-abi-package.md): the experimental package with compiled libraries for several platforms: its format, how to make and run one, and its limits.
 - [Exact-build native dylib probe](native-dylib-probe.md): developer probe checking exact-build dynamic linking against a prebuilt SDK.
 - [Shader packs](shaders.md): Horizon's own WGSL shader packs, how to make and check one (`horizon-shader`).
 - [Upgrading a 26.2 data pack](datapack-upgrade.md): `horizon-port-pack upgrade-datapack` rewrites a 26.2 worldgen pack in 26.3's formats, and how the rewrite is checked against vanilla.

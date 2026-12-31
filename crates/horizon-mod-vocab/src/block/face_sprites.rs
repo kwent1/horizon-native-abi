@@ -49,9 +49,8 @@ impl<'a> PickedFace<'a> {
 }
 
 /// What a face draws, as a [`FaceSpritePicker`] answers.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, horizon_mod_api_macros::Wire)]
 #[non_exhaustive]
-// no wire: native-only, returned on a meshing worker.
 pub enum SpritePick {
     /// The face as its model draws it.
     Keep,

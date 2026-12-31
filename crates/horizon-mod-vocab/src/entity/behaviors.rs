@@ -235,14 +235,7 @@ impl<'a> BehaviorRegistrar<'a> {
         entry: &'static [(BrainMemory, MemoryStatus)],
         behavior: P,
     ) -> Result<(), BehaviorRefusal> {
-        let span = i64::from(max_duration) + 1 - i64::from(min_duration);
-        if min_duration < 0 || !(1..=i64::from(i32::MAX)).contains(&span) {
-            return Err(BehaviorRefusal::BadDuration {
-                min: min_duration,
-                max: max_duration,
-            });
-        }
-        self.inner.add_behavior(RegisteredBehavior {
+        self.register(RegisteredBehavior {
             mod_id: self.mod_id,
             part: self.part,
             activity,
@@ -252,6 +245,25 @@ impl<'a> BehaviorRegistrar<'a> {
             entry,
             behavior: Box::new(behavior),
         })
+    }
+    /// Checks a registration and names who made it: this registrar's mod and part.
+    pub(crate) fn register(
+        &mut self,
+        registration: RegisteredBehavior,
+    ) -> Result<(), BehaviorRefusal> {
+        let (min, max) = (registration.min, registration.max);
+        let span = i64::from(max) + 1 - i64::from(min);
+        if min < 0 || !(1..=i64::from(i32::MAX)).contains(&span) {
+            return Err(BehaviorRefusal::BadDuration { min, max });
+        }
+        self.inner.add_behavior(RegisteredBehavior {
+            mod_id: self.mod_id,
+            part: self.part,
+            ..registration
+        })
+    }
+    pub(crate) fn registered_mob(&self) -> &str {
+        self.mob_id
     }
     /// The mob whose brain is being built, as far as construction goes: its
     /// entity type, the datum vanilla's brain packages branch on.
@@ -326,6 +338,12 @@ impl<'a> BehaviorCx<'a> {
     #[doc(hidden)]
     pub fn new(inner: &'a mut dyn BehaviorCxBackend) -> Self {
         Self { inner }
+    }
+    pub(crate) fn backend(&self) -> &dyn BehaviorCxBackend {
+        self.inner
+    }
+    pub(crate) fn backend_mut(&mut self) -> &mut dyn BehaviorCxBackend {
+        self.inner
     }
     /// The mob this behavior runs on, a fresh handle each call.
     pub fn mob(&self) -> MobRef {

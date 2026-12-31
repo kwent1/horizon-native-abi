@@ -1,4 +1,8 @@
 use super::*;
+
+#[cfg(panic = "abort")]
+compile_error!("a native mod must be built with panic = \"unwind\": its panics stop at the bridge");
+
 use std::cell::Cell;
 use wire::guest as sdk;
 
@@ -6,10 +10,12 @@ thread_local! {
     static ACTIVE: Cell<Option<(u64,Serve)>> = const { Cell::new(None) };
 }
 
-struct Reset;
-impl Drop for Reset {
+/// The call this one is nested in, when the game asks a handler something while it serves the
+/// module's own call.
+struct Outer(Option<(u64, Serve)>);
+impl Drop for Outer {
     fn drop(&mut self) {
-        ACTIVE.set(None);
+        ACTIVE.set(self.0);
     }
 }
 
@@ -25,7 +31,9 @@ fn scalar(id: u32, out: &mut [u8]) -> usize {
 }
 
 fn with_reply<T>(id: u32, input: &[u8], read: impl FnOnce(&[u8]) -> T) -> T {
-    let (token, serve) = ACTIVE.get().expect("native import outside hook");
+    let (token, serve) = ACTIVE
+        .get()
+        .expect("the game can be called only inside one of the mod's hooks");
     let args = Bytes::new(input).expect("native input too large");
     let mut result = Bytes::default();
     // SAFETY: the active host lends its entry and response until the next import.
@@ -43,11 +51,10 @@ unsafe extern "C" fn invoke(
     out: *mut Bytes,
 ) -> i32 {
     contain(|| {
-        if token == 0 || out.is_null() || ACTIVE.get().is_some() {
+        if token == 0 || out.is_null() {
             return Err(BAD_CALL);
         }
-        ACTIVE.set(Some((token, serve.ok_or(BAD_CALL)?)));
-        let _reset = Reset;
+        let _outer = Outer(ACTIVE.replace(Some((token, serve.ok_or(BAD_CALL)?))));
         // SAFETY: input is lent for this call. The SDK slot is guest owned and disjoint.
         let bytes = unsafe { input.read()? };
         let dst = sdk::input(bytes.len());
@@ -57,7 +64,7 @@ unsafe extern "C" fn invoke(
             return Err(REFUSED);
         }
         // SAFETY: the caller provides one output slot. The SDK holds the reply
-        // until the next call on this thread.
+        // until the next call at this depth on this thread.
         unsafe {
             out.write_unaligned(Bytes { data, len });
         }
@@ -77,7 +84,9 @@ pub unsafe fn entry(
         if out.is_null() || capacity < size_of::<Descriptor>() as u32 {
             return Err(BAD_CALL);
         }
-        sdk::install_native(Box::leak(hooks()), exchange, scalar);
+        sdk::install_native(Box::leak(hooks()), exchange, scalar, || {
+            ACTIVE.get().is_some()
+        });
         // SAFETY: the loader supplies descriptor storage of the checked size.
         unsafe { out.write_unaligned(Descriptor::new(manifest, Some(invoke))) };
         Ok(())

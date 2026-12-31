@@ -2,7 +2,7 @@
 //! encoding its arguments, crossing once and decoding the reply. Methods with a `&dyn` frame
 //! object, a handler or a borrowed return are listed apart: they need the call frame.
 use super::ty::{List, Str, Ty, Types};
-use super::{Method, exports};
+use super::{Method, exports, native};
 use std::fmt::Write;
 
 /// `ty` as Rust names it in a trait method's signature.
@@ -47,6 +47,9 @@ pub(super) fn rust_ty(types: &Types<'_>, ty: &Ty, ret: bool) -> String {
                 .collect::<Vec<_>>()
                 .join(", ")
         ),
+        Ty::Ref(slice, true) if matches!(**slice, Ty::List(_, List::Slice)) => {
+            rust_ty(types, slice, ret).replacen('&', "&mut ", 1)
+        }
         Ty::Ref(inner, true) => format!("&mut {}", rust_ty(types, inner, ret)),
         Ty::Ref(inner, false) => format!("&{}", rust_ty(types, inner, ret)),
         Ty::Boxed(inner) => format!("Box<{}>", rust_ty(types, inner, ret)),
@@ -97,6 +100,12 @@ pub(super) fn trait_path(owner: &str) -> String {
     let owner = super::imports()
         .iter()
         .copied()
+        .chain(
+            exports()
+                .iter()
+                .copied()
+                .filter(|owner| owner.starts_with("__private::")),
+        )
         .find(|candidate| candidate.rsplit("::").next() == Some(owner))
         .unwrap_or(owner);
     let mut path: syn::Path = syn::parse_str(owner).expect("an owner is a path");
@@ -177,7 +186,7 @@ fn has_static(ty: &Ty) -> bool {
 
 /// `e`, the owned value an import answered with, as the borrowed form its method returns: kept
 /// until the call in progress returns, as a borrow of the game's data is for the same time.
-fn lend_ret(ty: &Ty, e: &str) -> Option<String> {
+fn lend_ret(types: &Types<'_>, ty: &Ty, e: &str) -> Option<String> {
     let kept = "unsafe { crate::wire::guest::kept";
     let needs = |t: &Ty| borrowed_ret(t) || has_static(t);
     Some(match ty {
@@ -186,23 +195,30 @@ fn lend_ret(ty: &Ty, e: &str) -> Option<String> {
         ),
         Ty::Str(Str::Borrowed) => format!("{kept}({e}) }}.as_str()"),
         Ty::List(_, List::Slice) => format!("{kept}({e}) }}.as_slice()"),
-        Ty::Ref(..) => format!("{kept}({e}) }}"),
-        Ty::Option(t) if needs(t) => format!("{e}.map(|x| {})", lend_ret(t, "x")?),
+        Ty::Ref(inner, _) => {
+            let view = if path_def(types, inner) {
+                ".as_path()"
+            } else {
+                ""
+            };
+            format!("{kept}({e}) }}{view}")
+        }
+        Ty::Option(t) if needs(t) => format!("{e}.map(|x| {})", lend_ret(types, t, "x")?),
         Ty::Tuple(items) if needs(ty) => format!(
             "({},)",
             items
                 .iter()
                 .enumerate()
-                .map(|(i, t)| lend_ret(t, &format!("({e}).{i}")))
+                .map(|(i, t)| lend_ret(types, t, &format!("({e}).{i}")))
                 .collect::<Option<Vec<_>>>()?
                 .join(",")
         ),
-        Ty::Array(t, _) if needs(t) => format!("{e}.map(|x| {})", lend_ret(t, "x")?),
+        Ty::Array(t, _) if needs(t) => format!("{e}.map(|x| {})", lend_ret(types, t, "x")?),
         Ty::Result(a, b) if needs(a) || needs(b) => {
             format!(
                 "{e}.map(|x| {}).map_err(|x| {})",
-                lend_ret(a, "x")?,
-                lend_ret(b, "x")?
+                lend_ret(types, a, "x")?,
+                lend_ret(types, b, "x")?
             )
         }
         ty if !needs(ty) => e.to_string(),
@@ -238,7 +254,7 @@ pub(super) fn guest(
             "ServerHost" => "fn backend_mut(&mut self) -> Option<crate::BackendMutRef<'_>> { Some(crate::BackendMutRef::of(self)) }\n",
             "ClientHost" => "fn client_backend_mut(&mut self) -> Option<crate::ClientBackendMutRef<'_>> { Some(crate::ClientBackendMutRef::of(self)) }\n",
             "LevelHost" => "fn block_states(&self) -> crate::BlockStates<'_> { crate::BlockStates::of(self) }\n",
-            _ => "",
+            owner => native::computed_in(owner),
         });
         for (id, m) in all
             .iter()
@@ -302,7 +318,7 @@ pub(super) fn guest(
                 m,
                 all.len() + id,
                 &name,
-                "w.put(&self.0);",
+                native::held_id(),
             ));
         }
         out.push_str("}\n");
@@ -325,22 +341,35 @@ fn resource_codec(types: &Types<'_>) -> String {
         return Ok(Box::new(value));
     }"#,
     );
+    // On the native boundary a `Send + Sync` handler is found from any thread.
+    let shared = |owner: &str| {
+        if types.shared.contains(owner) {
+            "shared_"
+        } else {
+            ""
+        }
+    };
+    let prefix = shared(super::ERASED);
+    store = store
+        .replace("guest::add_handler", &format!("guest::add_{prefix}handler"))
+        .replace("guest::view", &format!("guest::{prefix}view"));
     for (owner, views) in &types.views {
         let path = trait_path(owner);
         let views = views
             .iter()
             .map(|v| {
                 format!(
-                    "crate::wire::guest::view::<dyn {}>(value.clone())",
+                    "crate::wire::guest::{}view::<dyn {}>(value.clone())",
+                    shared(owner),
                     trait_path(v)
                 )
             })
             .collect::<Vec<_>>()
             .join(",");
-        writeln!(store,"if value.is::<std::sync::Arc<dyn {path}>>() {{ let value=*value.downcast::<std::sync::Arc<dyn {path}>>().map_err(|_|crate::wire::WireError::Invalid(\"wrong handler\"))?; return Ok(crate::wire::guest::add_handler(vec![{views}])); }}").unwrap();
+        writeln!(store,"if value.is::<std::sync::Arc<dyn {path}>>() {{ let value=*value.downcast::<std::sync::Arc<dyn {path}>>().map_err(|_|crate::wire::WireError::Invalid(\"wrong handler\"))?; return Ok(crate::wire::guest::add_{}handler(vec![{views}])); }}", shared(owner)).unwrap();
         if super::held(owner) {
             for container in ["Box", "std::sync::Arc"] {
-                writeln!(load,"if view == std::any::TypeId::of::<{container}<dyn {path}>>() {{ return Ok(Box::new({container}::new(crate::wire::guest::Held(id)) as {container}<dyn {path}>)); }}").unwrap();
+                writeln!(load,"if view == std::any::TypeId::of::<{container}<dyn {path}>>() {{ return Ok(Box::new({container}::new({}) as {container}<dyn {path}>)); }}", native::held_value()).unwrap();
             }
         }
     }
@@ -349,10 +378,14 @@ fn resource_codec(types: &Types<'_>) -> String {
     )
 }
 
+fn path_def(types: &Types<'_>, ty: &Ty) -> bool {
+    matches!(ty, Ty::Named(def) if types.defs[*def].rust == "std::path::Path")
+}
+
 /// Whether `ty` names a type that borrows (`CubeFace<'_>`), which has no owned wire form.
 pub(super) fn lifetime_def(types: &Types<'_>, ty: &Ty) -> bool {
     match ty {
-        Ty::Named(d) => types.defs[*d].lifetimes != 0,
+        Ty::Named(d) => types.borrows(*d),
         Ty::Ref(t, _)
         | Ty::Option(t)
         | Ty::Array(t, _)
@@ -409,7 +442,10 @@ pub(super) fn is_storage_page_ref(types: &Types<'_>, ty: &Ty) -> bool {
 
 /// Mutable inputs that cross by value and return in the checked reply writebacks.
 pub(super) fn mutable_writeback(types: &Types<'_>, ty: &Ty) -> bool {
-    mutable_scalar(ty) || is_storage_page_ref(types, ty)
+    mutable_scalar(ty)
+        || is_storage_page_ref(types, ty)
+        || native::active()
+            && matches!(ty, Ty::Ref(inner, true) if matches!(**inner, Ty::Named(def) if !types.borrows(def)))
 }
 
 /// Mutable scalar inputs cross by value and return in the checked reply writebacks.
@@ -536,8 +572,8 @@ fn uncached_import_body(
             _ => put.push_str(&format!("w.put_owned(p{i});")),
         }
     }
-    let lent =
-        held_in(types, &m.ret, true).and_then(|owned| Some((owned, lend_ret(&m.ret, "answer")?)));
+    let lent = held_in(types, &m.ret, true)
+        .and_then(|owned| Some((owned, lend_ret(types, &m.ret, "answer")?)));
     let (Some((owned, lent)), false) = (lent, has_frame(&m.ret)) else {
         return format!(
             "{sig} {{ {guest}::unsupported(\"{}::{}\") }}",
@@ -595,9 +631,7 @@ fn uncached_import_body(
     } else if static_string {
         "let (answer,()):(&'static str,())=r.take_static().expect(\"the host answered with an invalid static string\"); answer".to_string()
     } else if counted_ids(&m.ret) {
-        format!(
-            "#[cfg(all(feature=\"native-guest\",not(target_arch=\"wasm32\")))] {{ r.take_ids().expect(\"invalid ID batch\") }} #[cfg(any(not(feature=\"native-guest\"),target_arch=\"wasm32\"))] {{ r.take().expect(\"invalid ID batch\") }}"
-        )
+        "#[cfg(all(feature=\"native-guest\",not(target_arch=\"wasm32\")))] { r.take_ids().expect(\"invalid ID batch\") } #[cfg(any(not(feature=\"native-guest\"),target_arch=\"wasm32\"))] { r.take().expect(\"invalid ID batch\") }".to_string()
     } else if m.ret == Ty::Unit {
         String::new()
     } else {
@@ -634,6 +668,7 @@ fn held_in(types: &Types<'_>, ty: &Ty, statics: bool) -> Option<String> {
                     .join(",")
             )
         }
+        Ty::Named(def) => super::ty::owned_path(&types.defs[*def].rust).into(),
         Ty::Dyn(..) | Ty::StrPairVisitor => return None,
         Ty::Handler(..) => rust_ty(types, ty, false),
         Ty::Tuple(items) => format!(
@@ -692,6 +727,9 @@ fn reborrow(types: &Types<'_>, ty: &Ty, place: &str) -> Option<String> {
             )
         }
         Ty::Ref(_, false) if !lifetime_def(types, ty) => format!("&({place})"),
+        Ty::Ref(inner, false) if native::active() => {
+            format!("&{}", reborrow(types, inner, place)?)
+        }
         Ty::Array(t, _) => format!(
             "std::array::from_fn(|i| {})",
             reborrow(types, t, &format!("({place})[i]"))?
@@ -782,6 +820,8 @@ pub(super) struct Writeback {
     pub(super) optional: bool,
     pub(super) view: bool,
     pub(super) append: bool,
+    /// Copied out of a live borrow and applied to it (`native::Lent::Mirror`).
+    pub(super) mirror: bool,
 }
 /// Writable leaves in wire order, shared by the guest's reply and host's atomic apply.
 pub(super) fn writeback_fields(
@@ -790,6 +830,22 @@ pub(super) fn writeback_fields(
     name: &str,
     mutable: bool,
 ) -> Option<Vec<Writeback>> {
+    match &types.defs[def].native {
+        Some(native::Lent::Frame(_)) => return Some(Vec::new()),
+        Some(native::Lent::Mirror(owned)) => {
+            return Some(vec![Writeback {
+                local: name.to_owned(),
+                path: name.to_owned(),
+                owned: rust_ty(types, owned, false),
+                reference: false,
+                optional: false,
+                view: false,
+                append: false,
+                mirror: true,
+            }]);
+        }
+        None => {}
+    }
     if frame_cases(types, def).is_some() || types.defs[def].projection.is_some() {
         return Some(Vec::new());
     }
@@ -822,6 +878,7 @@ pub(super) fn writeback_fields(
                     optional: false,
                     view: true,
                     append: false,
+                    mirror: false,
                 });
             }
             continue;
@@ -839,12 +896,13 @@ pub(super) fn writeback_fields(
                     optional: true,
                     view: true,
                     append: false,
+                    mirror: false,
                 });
             }
             continue;
         }
         if let Ty::Named(d) = inner
-            && types.defs[*d].lifetimes != 0
+            && types.borrows(*d)
         {
             for mut leaf in writeback_fields(types, *d, &local, mutable && m)? {
                 leaf.path = leaf.path.replacen(&local, &format!("{name}.{}", f.rust), 1);
@@ -870,6 +928,7 @@ pub(super) fn writeback_fields(
                     .append
                     .as_ref()
                     .is_some_and(|a| a.field == i),
+                mirror: false,
             };
             if by_ref {
                 refs.push(leaf);
@@ -901,6 +960,27 @@ fn borrowed_prepared(
     prepared: Option<(&str, &str)>,
 ) -> Option<(String, String, String)> {
     let d = &types.defs[def];
+    match &d.native {
+        Some(native::Lent::Frame(_)) => {
+            return Some((
+                native::frame_in_guest(&d.rust, name),
+                name.into(),
+                String::new(),
+            ));
+        }
+        Some(native::Lent::Mirror(owned)) => {
+            let owned = rust_ty(types, owned, false);
+            return Some((
+                format!(
+                    "let mut {name}_held: {owned} = input.take()?; let mut {name} = {}::__native_lend(&mut {name}_held);",
+                    d.rust
+                ),
+                name.into(),
+                format!("out.put(&{name}.__native_owned());"),
+            ));
+        }
+        None => {}
+    }
     if let Some(cases) = frame_cases(types, def) {
         let mut arms = String::new();
         for (i, case) in cases.iter().enumerate() {
@@ -974,7 +1054,7 @@ fn borrowed_prepared(
             ty => Some((ty, mutable, false)),
         };
         if let Some((Ty::Named(d), m, by_ref)) = nested
-            && types.defs[*d].lifetimes != 0
+            && types.borrows(*d)
         {
             let (inner, expr, send) = borrowed(types, *d, &local, m)?;
             read.push_str(&inner);
@@ -1032,6 +1112,8 @@ fn borrowed_prepared(
     for leaf in writeback_fields(types, def, name, mutable)? {
         if leaf.append {
             write!(back, "out.put({name}.__wire_changes());").unwrap();
+        } else if leaf.mirror {
+            write!(back, "out.put(&{}.__native_owned());", leaf.path).unwrap();
         } else if leaf.view {
             if leaf.optional {
                 write!(back, "out.put_opt({}.as_ref());", leaf.path).unwrap();
@@ -1088,9 +1170,7 @@ fn borrowed_prepared(
 /// The export a mod answers with the hooks it listens to: they cross as names, which stay
 /// the same across builds, and the game maps them to its own ids.
 fn is_subscription(m: &Method) -> bool {
-    super::SUBSCRIBED
-        .iter()
-        .any(|(owner, name)| *owner == m.owner && *name == m.name)
+    super::subscribed(m.owner, &m.name)
 }
 
 /// `hook_name`: a hook's name by its id, as a mod sends its subscriptions.
@@ -1111,14 +1191,10 @@ pub(super) fn dispatchable(types: &Types<'_>, m: &Method) -> bool {
             && m.params.iter().all(|(_, ty)| match ty {
                 Ty::Dyn(..) => true,
                 Ty::Ref(inner, m) => match &**inner {
-                    Ty::Named(d) if types.defs[*d].lifetimes != 0 => {
-                        borrowed(types, *d, "e", *m).is_some()
-                    }
+                    Ty::Named(d) if types.borrows(*d) => borrowed(types, *d, "e", *m).is_some(),
                     _ => held(types, ty).is_some(),
                 },
-                Ty::Named(d) if types.defs[*d].lifetimes != 0 => {
-                    borrowed(types, *d, "e", false).is_some()
-                }
+                Ty::Named(d) if types.borrows(*d) => borrowed(types, *d, "e", false).is_some(),
                 _ => held(types, ty).is_some(),
             })
 }
@@ -1177,13 +1253,12 @@ pub(super) fn dispatch(
                 }
                 Ty::Dyn(_, true) => args.push("&mut host".to_string()),
                 Ty::Dyn(..) => args.push("&host".to_string()),
-                Ty::Named(d) if types.defs[*d].lifetimes != 0 => {
+                Ty::Named(d) if types.borrows(*d) => {
                     let (read, name, _) = borrowed(types, *d, &format!("p{i}"), false).unwrap();
                     body.push_str(&read);
                     args.push(name);
                 }
-                Ty::Ref(inner, m) if matches!(&**inner, Ty::Named(d) if types.defs[*d].lifetimes != 0) =>
-                {
+                Ty::Ref(inner, m) if matches!(&**inner, Ty::Named(d) if types.borrows(*d)) => {
                     let Ty::Named(d) = &**inner else {
                         unreachable!()
                     };

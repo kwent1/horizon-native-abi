@@ -42,13 +42,15 @@ The generated path was slower in all three fixtures. The catalog measures emitte
 
 ## Phase 2 — Complete public API coverage
 
+**Status on 31 December** — The generator now binds all 37 methods that were partial, unsupported, excluded or denied: 3,492 generated, 31 local, none left over. Those items stay open until each has the tests it names. The audit reports 34 public declarations that still do not cross to a separate library. They come from five causes, listed as `missing` in [native-coverage.toml](crates/horizon-mod-api-gen/native-coverage.toml).
+
 Use [coverage.tsv](prototype/coverage.tsv) as the work queue. Start with the [guest generator](crates/horizon-mod-api-gen/src/wire/calls.rs), [host generator](crates/horizon-mod-api-gen/src/wire/host.rs) and [bridge tests](crates/horizon-mod-native-bridge/src/host/tests.rs). Fix the shared cause for each group. Regenerate the inventory and explain every status change.
 
 - [ ] **4 partial methods** — Test calling a held handler in the reverse direction. Cover `EntityRenderStateModifier::modify` and the three `ClientItemExtensions` armor methods. Verify mutations, return values, owner-thread checks and stale handles.
 - [ ] **7 unsupported methods** — Handle the six path-related signatures and `ServerHost::enchantment_level_for`. Test ownership, platform path round trips and invalid inputs.
 - [ ] **24 excluded methods** — Group the 13 registrar methods, 3 client requests, 7 hooks and 1 block-entity callback by shared type or lifetime requirements. Implement and test each group.
 - [ ] **2 denied methods** — Resolve clipboard reads and writes through an explicit permission decision. Test the denied path. Keep restrictions in force unless approved.
-- [ ] Audit the entire public Rust API against the catalog. Identify missing callable methods, local helpers and intentionally pinned internals. Flag new unclassified declarations in checks.
+- [x] Audit the entire public Rust API against the catalog. Identify missing callable methods, local helpers and intentionally pinned internals. Flag new unclassified declarations in checks.
 - [ ] Support registration, persistence, resource ownership, handler teardown, thread transitions and nested dispatch. Test failures and cleanup during reload and shutdown.
 
 ## Phase 3 — Reach native performance
@@ -67,12 +69,12 @@ Use [coverage.tsv](prototype/coverage.tsv) as the work queue. Start with the [gu
 - [ ] Test Dreams Menu's Horizon port with its original Rust source. Record the exact version, APIs used, missing capabilities and behavioral comparison. Respect its ARR license and keep third-party source and binaries out of this repo unless permitted.
 - [ ] Test complex client and server mods, including registration, rendering, persistence, networking and lifecycle hooks.
 - [ ] Load multiple simultaneous mods. Check handler ownership, isolation, event order, cancellation and failure containment.
-- [ ] Support backward-compatible API evolution. Keep earlier DLLs as fixtures. Accept additive changes and reject incompatible required calls with useful errors. Address the current full-catalog check for unused methods.
+- [ ] Support backward-compatible API evolution. Check first whether a newer SDK revision makes the game refuse older mods, as a reading of the code suggests. Keep earlier DLLs as fixtures. Accept additive changes and reject incompatible required calls with useful errors. Address the current full-catalog check for unused methods.
 
 ## Phase 5 — Distribution
 
 - [ ] Integrate automatic native ABI generation and compilation into Horizon's SDK. Keep the existing Rust modding API and remove manual wrapper steps for authors.
-- [ ] Support precompiled `.hmod` packages with per-platform binaries, manifest identity, integrity checks and clear compatibility errors.
+- [ ] Support precompiled `.hmod` packages with per-platform binaries, manifest identity, integrity checks and clear compatibility errors. The [format and game loader](docs/native-abi-package.md) exist. A full game run on Windows and macOS is open.
 - [ ] Preserve optional viewable source and author license files, including ARR packages. Never compile bundled source on a player's machine.
 - [ ] Integrate automatic package selection and loading into the launcher. Test installation, upgrades and rollback on a clean machine without Rust or Cargo.
 - [ ] Build and test Windows, Linux and macOS targets independently. Verify platform-specific loader checks and reject wrong-platform artifacts.
@@ -81,7 +83,7 @@ Use [coverage.tsv](prototype/coverage.tsv) as the work queue. Start with the [gu
 ## Phase 6 — Production readiness
 
 - [ ] Review every unsafe boundary for pointer lifetimes, aliasing, allocator ownership, panic containment, invalid descriptors, malformed buffers and thread safety. Native code runs with the player's privileges.
-- [ ] Add automated compatibility replay and performance regression checks. GitHub Actions was disabled on the private snapshot. Review inherited workflows before enabling automation.
+- [ ] Add automated compatibility replay and performance regression checks. [abi.yml](.github/workflows/abi.yml) builds, tests and loads a compiled mod on Linux, Windows and macOS. The inherited workflows stay off. Performance checks and replay of older DLLs are still missing.
 - [ ] Test existing mod packs and record compatibility, crashes, memory growth and performance across long sessions.
 - [ ] Document author migration, supported APIs, packaging, licensing, diagnostics, fallback behavior and developer workflows.
 - [ ] Prepare a focused upstream PR when authorized. Include the compatibility matrix, reproducible results and unresolved limits.

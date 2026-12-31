@@ -1,0 +1,120 @@
+name: native ABI
+# Builds and tests the experimental native ABI (crates/horizon-mod-native-bridge) on GitHub's free runners. It holds
+# no secrets, has a read-only token and publishes nothing. The other workflows here came with the Horizon snapshot
+# and are disabled in this repository's Actions settings, not in their files; `gh workflow enable <file>` turns one on.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: native-abi-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_NET_RETRY: "5"
+  HORIZON_TELEMETRY_URL: "off"
+jobs:
+  bridge:
+    name: bridge (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix: &systems
+        include:
+          - { name: linux, os: ubuntu-24.04 }
+          - { name: macos-arm64, os: macos-26 }
+          - { name: macos-intel, os: macos-26-intel }
+          - { name: windows, os: windows-2025 }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - &python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - &rust
+        name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          rustc -vV
+          # The generator runs for seconds here; optimizing it takes minutes.
+          mkdir -p "${CARGO_HOME:-$HOME/.cargo}"
+          printf '[profile.dev.package.horizon-mod-api-gen]\nopt-level = 0\n' >> "${CARGO_HOME:-$HOME/.cargo}/config.toml"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Test the bridge, its generator and the API vocabulary
+        run: >-
+          cargo test --locked --lib --features host,guest
+          -p horizon-mod-native-bridge -p horizon-mod-api-gen -p horizon-mod-vocab
+      # The mod is a real .dll, .so or .dylib, loaded through the C entry point and compared with the same mod
+      # compiled into the host: 3,552 cases.
+      - name: Load a compiled mod and compare it with direct Rust
+        run: |
+          build=(--locked -p horizon-mod-native-bridge)
+          cargo build "${build[@]}" --features guest --example generated_probe
+          case "$RUNNER_OS" in
+            # The unoptimized dispatch needs more than Windows' 1 MB main-thread stack.
+            Windows) probe=generated_probe.dll exe=.exe link=(-- -Clink-arg=/STACK:16777216) ;;
+            macOS) probe=libgenerated_probe.dylib exe= link=() ;;
+            *) probe=libgenerated_probe.so exe= link=() ;;
+          esac
+          # Built after the mod and with other features, as a separate host would be.
+          cargo rustc "${build[@]}" --features host --example compare ${link[@]+"${link[@]}"}
+          out=target/debug/examples
+          python tools/native_frame_bench/replay_bridge.py --host "$out/compare$exe" --probe "$out/$probe"
+      - name: Test the packaging helper
+        run: python tools/test_native_bridge.py
+  loader:
+    name: game loader (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix: *systems
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - *checkout
+      - *python
+      - *rust
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # Loading a package through HORIZON_EXPERIMENTAL_NATIVE_C works on Windows x64 only, so on the other systems
+      # this shows that the loader compiles and that its checks hold, not that a game there loads a mod.
+      - name: Test the game's mod loader with the generated ABI
+        run: >-
+          cargo test --locked --lib --no-default-features --features horizon-mod-host/generated-native
+          -p horizon-mod-host -p horizon-mod-native-c native_c
+      - name: Test the first C prototype
+        run: cargo test --locked -p horizon-mod-native-c --lib
+      # Arrives with the .hmod package work; until then these steps are skipped.
+      - name: Pack a compiled mod into a .hmod and load it
+        if: hashFiles('tools/native_abi_package.py') != ''
+        run: |
+          cargo test --locked -p horizon-mod-package --lib abi
+          cargo test --locked -p cargo-horizon-mod --bin cargo-horizon-mod abi
+          python tools/native_abi_package.py
+  rules:
+    name: repository rules
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - *checkout
+      - *python
+      - run: python tools/check_layers.py
+      - run: python tools/check_public_tree.py
+      - run: python tools/ci/check_repository_hygiene.py

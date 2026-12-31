@@ -94,6 +94,11 @@
     "category": "set-once socket",
     "reason": "Set-once platform callback registration; mutable platform storage lives above the engine."
   },
+  "native_calls/brain.rs::entry::LISTS": {
+    "type": "Mutex<Vec<&'static[(BrainMemory,MemoryStatus)]>>",
+    "category": "immutable lookup cache",
+    "reason": "Interned memory requirement lists let a native module answer a behavior trait that returns a static slice; each distinct list is leaked once and never changes."
+  },
   "parts/block_entities.rs::resolved_block_entity_types::EMPTY": {
     "type": "OnceLock<horizon_mod_runtime::registry_keys::Names>",
     "category": "immutable cache",

@@ -33,6 +33,15 @@ class PackageTests(unittest.TestCase):
         with self.assertRaises(FileExistsError):
             native_bridge.wrap(self.mod, self.manifest, self.output)
 
+    def test_clipboard_is_the_one_capability(self):
+        for asked, allowed in [('["clipboard"]', True), ('["files"]', False), ('["clipboard", "files"]', False)]:
+            self.manifest.write_text(f'side="client"\ncapabilities={asked}\n', encoding="utf-8")
+            if allowed:
+                self.assertEqual(native_bridge.manifest_bytes(self.manifest), self.manifest.read_bytes())
+            else:
+                with self.assertRaises(ValueError):
+                    native_bridge.manifest_bytes(self.manifest)
+
     def test_disallow_internal_and_server_mods(self):
         for data in [b'[native]\n', b'internals=["engine"]', b'builtin=true']:
             self.manifest.write_bytes(b'side="client"\ncapabilities=[]\n' + data)
@@ -42,6 +51,16 @@ class PackageTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             native_bridge.wrap(self.mod, self.manifest, self.output)
         self.assertFalse(self.output.exists())
+
+    def test_a_package_manifest_is_wrapped_but_not_staged(self):
+        self.manifest.write_bytes(b'side="client"\ncapabilities=["registries"]\n[abi]\nbridge=1\n')
+        native_bridge.wrap(self.mod, self.manifest, self.output)
+        self.assertEqual((self.output / "native-c.toml").read_bytes(), self.manifest.read_bytes())
+        with self.assertRaisesRegex(ValueError, "pack-abi"):
+            native_bridge.stage(self.manifest, self.manifest, self.root / "staged")
+        self.manifest.write_bytes(b'side="client"\ncapabilities=[]\n[abi]\nbridge=1\n')
+        with self.assertRaises(ValueError):
+            native_bridge.wrap(self.mod, self.manifest, self.root / "bare")
 
     def test_staging_validates_header_and_binds_digest(self):
         dll = self.root / "probe.dll"

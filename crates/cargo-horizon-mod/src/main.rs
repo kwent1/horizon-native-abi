@@ -10,6 +10,8 @@
 //! - `internals add <path>… [--kind <kind>]`: declare internals from the prebuilt catalog.
 //! - `build`: the `.hmod` in `target/horizon-mod/`, with the mod's `assets/`
 //!   and `data/`; with `--wasm`, a Rust mod built to `mod.wasm` first (`wasm.rs`).
+//! - `pack-abi <platform>=<library>...`: the `.hmod` of a mod whose native libraries are already
+//!   compiled (`abi.rs`).
 //! - `wasm-std <out.wasm>`: the standard library member the game ships for wasm mods.
 //! - `run [--game <horizon-client>] [-- <game args>]`: build, then play with
 //!   the mod.
@@ -25,6 +27,7 @@
 //! - `use-jar <path> [--take <prefix>]...`: list an exact original Java jar as a passive asset/data
 //!   source, optionally layering only the `assets/` and `data/` prefixes it takes.
 use horizon_mod_package::{Content, Manifest, Package, manifest::MANIFEST, sdk::Index};
+mod abi;
 mod bounded;
 mod check;
 mod cli;
@@ -55,6 +58,7 @@ usage: cargo horizon-mod <command>
 
   new <path> [--name \"Name\"] [--template content|native|wasm [--horizon <build>]]
   build [--wasm [--with <path>]...]
+  pack-abi <platform>=<library>... [--manifest <file>] [--with-source]
   run [--game <horizon-client>] [-- <game args>]
   check [--uses]
   check <file> [--kind <kind>] [--key <public key> --signature <file.minisig>] [--json]
@@ -127,6 +131,7 @@ fn main() -> ExitCode {
             None => Ok(()),
         }),
         Some("build") => build_command(entry, &args[1..]),
+        Some("pack-abi") => abi::pack_command(&args[1..]),
         Some("wasm-std") => wasm::wasm_std(&args[1..]),
         Some("run") => run(&args[1..]).map_err(|e| e.to_string()),
         Some("check") => check_command(
