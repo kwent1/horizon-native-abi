@@ -120,6 +120,8 @@ READERS = {
     ],
     "horizon-server-launch": ["docs/hosting.md"],
     "horizon-shader-api": ["docs/api/shaders-reference-0.2.md", "tools/fixtures/shaderpacks"],
+    # The lower-trait staging test copies the vocabulary line-up source into its fixture.
+    "horizon-stage": ["crates/horizon-mod-vocab/src/line_up.rs"],
     # The preset-pack catalog test reads the packs under tools/fixtures.
     "horizon-world": ["tools/fixtures/worldgen_preset_packs"],
     # Commands (tokens, icons, package), not tests: listed so the scan finds nothing unexplained.
