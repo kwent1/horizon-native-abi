@@ -173,12 +173,16 @@ pub fn main_with(
         }
     }
     #[cfg(feature = "experimental-native-c")]
-    let experimental =
-        crate::native_c::install(startup.launch().installation_side(), &mut native, &mut mods)
-            .unwrap_or_else(|error| {
-                eprintln!("Horizon: refusing native-c startup: {error}");
-                std::process::exit(1);
-            });
+    let experimental = crate::native_c::install(
+        startup.launch().installation_side(),
+        &startup.launch().context.game_dir,
+        &mut native,
+        &mut mods,
+    )
+    .unwrap_or_else(|error| {
+        eprintln!("Horizon: refusing native-c startup: {error}");
+        std::process::exit(1);
+    });
     #[cfg(feature = "native-frame-bench")]
     crate::frame_bench::install(&mut native, &mut mods);
     mod_render::render::install();

@@ -6,6 +6,10 @@ factory. The author builds the native library. A compatible host can load it
 without Cargo on the player's machine. The loader is separate from the
 exact-build native loader, the first C prototype and the WASM runtime.
 
+To ship a mod to players, put its libraries in a `.hmod`: see
+[Ready-made native mods](../../docs/native-abi-package.md). The next section
+makes the older local test folder.
+
 ## Package an existing mod
 
 Use a library crate that exports `hooks()` and depends on this checkout's
@@ -27,8 +31,8 @@ A distribution can include the author's source and license separately with
 permission. The loader does not compile or execute bundled source.
 
 Build `horizon-game` with `--features generated-native`. Set
-`HORIZON_EXPERIMENTAL_NATIVE_C` to the absolute package directory for that
-process. Without that variable no experimental module loads. A directory with
+`HORIZON_EXPERIMENTAL_NATIVE_C` to the absolute package directory, or to a
+`.hmod`, for that process. Without that variable no experimental module loads. A directory with
 both native record types is rejected. The ordinary native build-ID, compiler,
 and integrity checks stay in their original path.
 

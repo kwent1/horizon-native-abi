@@ -43,6 +43,16 @@ class PackageTests(unittest.TestCase):
             native_bridge.wrap(self.mod, self.manifest, self.output)
         self.assertFalse(self.output.exists())
 
+    def test_a_package_manifest_is_wrapped_but_not_staged(self):
+        self.manifest.write_bytes(b'side="client"\ncapabilities=["registries"]\n[abi]\nbridge=1\n')
+        native_bridge.wrap(self.mod, self.manifest, self.output)
+        self.assertEqual((self.output / "native-c.toml").read_bytes(), self.manifest.read_bytes())
+        with self.assertRaisesRegex(ValueError, "pack-abi"):
+            native_bridge.stage(self.manifest, self.manifest, self.root / "staged")
+        self.manifest.write_bytes(b'side="client"\ncapabilities=[]\n[abi]\nbridge=1\n')
+        with self.assertRaises(ValueError):
+            native_bridge.wrap(self.mod, self.manifest, self.root / "bare")
+
     def test_staging_validates_header_and_binds_digest(self):
         dll = self.root / "probe.dll"
         dll.write_bytes(b"wrong")

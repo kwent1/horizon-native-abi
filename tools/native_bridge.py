@@ -1,4 +1,7 @@
-"""Generate a Cargo wrapper for an existing Horizon mod or stage its trusted x64 DLL."""
+"""Generate a Cargo wrapper for an existing Horizon mod or stage its trusted x64 DLL.
+
+A manifest with an [abi] table makes a library for a .hmod (docs/native-abi-package.md), which
+`cargo horizon-mod pack-abi` packs. `stage` makes the older local test folder instead."""
 import argparse
 import hashlib
 import json
@@ -12,10 +15,12 @@ TARGET = "x86_64-pc-windows-msvc"
 def manifest_bytes(path: Path) -> bytes:
     data = path.read_bytes()
     manifest = tomllib.loads(data.decode("utf-8"))
-    if (manifest.get("side") != "client" or manifest.get("capabilities") != []
+    # A .hmod's manifest is an ordinary one, so it has the marker every API 0.2 manifest needs.
+    capabilities = ["registries"] if "abi" in manifest else []
+    if (manifest.get("side") != "client" or manifest.get("capabilities") != capabilities
             or any(field in manifest for field in ("native", "wasm", "internals", "jar"))
             or manifest.get("builtin")):
-        raise ValueError("expected an API-only client manifest with capabilities = []")
+        raise ValueError(f"expected an API-only client manifest with capabilities = {capabilities}")
     return data
 
 
@@ -53,6 +58,8 @@ codegen-units = 1
 def stage(dll: Path, manifest: Path, output: Path) -> None:
     """Keep the manifest byte-for-byte identical to the input embedded in the DLL."""
     data = manifest_bytes(manifest)
+    if "abi" in tomllib.loads(data.decode("utf-8")):
+        raise ValueError("a manifest with [abi] goes into a .hmod: use cargo horizon-mod pack-abi")
     image = dll.read_bytes()
     offset = int.from_bytes(image[60:64], "little")
     if (image[:2] != b"MZ" or image[offset:offset + 6] != b"PE\0\0\x64\x86"

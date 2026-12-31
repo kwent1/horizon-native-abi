@@ -16,6 +16,8 @@ use std::{
     time::Instant,
 };
 
+#[cfg(feature = "generated-native")]
+mod package;
 #[cfg(feature = "native-frame-bench")]
 mod profile;
 
@@ -340,9 +342,13 @@ fn verified_library(folder: &Path, digest: &str) -> Result<&'static libloading::
     if abi::TARGET != "x86_64-pc-windows-msvc" {
         return Err("native-c v1 currently supports Windows x64 MSVC only".into());
     }
-    let path = folder.join("mod.dll");
-    if !fs::symlink_metadata(&path)?.is_file() {
-        return Err("expected regular mod.dll".into());
+    load_library(&folder.join("mod.dll"), digest)
+}
+
+/// Loads the library at `path` for the rest of the process, once its bytes match `digest`.
+fn load_library(path: &Path, digest: &str) -> Result<&'static libloading::Library> {
+    if !fs::symlink_metadata(path)?.is_file() {
+        return Err(format!("expected a regular file: {}", path.display()).into());
     }
     let mut options = fs::File::options();
     options.read(true);
@@ -351,28 +357,34 @@ fn verified_library(folder: &Path, digest: &str) -> Result<&'static libloading::
         use std::os::windows::fs::OpenOptionsExt;
         options.share_mode(1); // FILE_SHARE_READ only, through LoadLibraryExW.
     }
-    let mut file = options.open(&path)?;
+    let mut file = options.open(path)?;
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes)?;
     if format!("{:x}", Sha256::digest(&bytes)) != digest {
-        return Err("mod.dll SHA-256 mismatch".into());
+        return Err(format!("{} SHA-256 mismatch", path.display()).into());
     }
-    let image = object::read::pe::PeFile64::parse(&*bytes).map_err(|_| "invalid PE64")?;
-    if image.architecture() != object::Architecture::X86_64
-        || image.kind() != object::ObjectKind::Dynamic
-    {
-        return Err("expected AMD64 DLL".into());
+    if abi::TARGET == "x86_64-pc-windows-msvc" {
+        let image = object::read::pe::PeFile64::parse(&*bytes).map_err(|_| "invalid PE64")?;
+        if image.architecture() != object::Architecture::X86_64
+            || image.kind() != object::ObjectKind::Dynamic
+        {
+            return Err("expected AMD64 DLL".into());
+        }
     }
-    // SAFETY: the explicit directory opts into trusted native code. Constructors
+    // SAFETY: the explicit directory or package opts into trusted native code. Constructors
     // can already run here. Retain even rejected modules for process lifetime.
     let library: libloading::Library = unsafe {
         #[cfg(windows)]
         {
-            libloading::os::windows::Library::load_with_flags(&path, 0x100 | 0x1000)?.into()
+            // LOAD_LIBRARY_SEARCH_DEFAULT_DIRS, without the library's own folder: a DLL beside it
+            // was not checked.
+            libloading::os::windows::Library::load_with_flags(path, 0x1000)?.into()
         }
         #[cfg(not(windows))]
         {
-            libloading::Library::new(&path)?
+            // Unlike on Windows, the file could be replaced after the check. Whoever can do that
+            // already has the player's account.
+            libloading::Library::new(path)?
         }
     };
     Ok(Box::leak(Box::new(library)))
@@ -397,6 +409,18 @@ fn generated(folder: &Path, text: &str, manifest: &Manifest) -> Result<Box<dyn H
         return Err("generated native version or target mismatch".into());
     }
     let library = verified_library(folder, &record.sha256)?;
+    attach(library, text, manifest)
+}
+
+/// The generated bridge's listener for a loaded library, made with exactly this manifest `text`.
+#[cfg(feature = "generated-native")]
+fn attach(
+    library: &'static libloading::Library,
+    text: &str,
+    manifest: &Manifest,
+) -> Result<Box<dyn Hooks>> {
+    use horizon_mod_native_bridge as bridge;
+
     let package = mod_api::PackageInfo::new(
         manifest.id.clone(),
         manifest.version.clone(),
@@ -434,6 +458,7 @@ fn open(folder: &Path, manifest: u64) -> Result<(abi::Item, abi::Item, abi::Call
 
 pub(super) fn install(
     side: Side,
+    #[cfg_attr(not(feature = "generated-native"), allow(unused_variables))] game_dir: &Path,
     native: &mut Runtime,
     mods: &mut Vec<ModEntry>,
 ) -> Result<Option<Instant>> {
@@ -441,10 +466,15 @@ pub(super) fn install(
         return Ok(None);
     };
     if side != Side::Client || !Path::new(&folder).is_absolute() {
-        return Err("expected a client launch and an absolute native-c package directory".into());
+        return Err("expected a client launch and an absolute native-c package path".into());
     }
     let started = Instant::now();
     let folder = fs::canonicalize(folder)?;
+    #[cfg(feature = "generated-native")]
+    if folder.is_file() {
+        package::install(&folder, game_dir, native, mods)?;
+        return Ok(Some(started));
+    }
     let text = fs::read_to_string(folder.join("native-c.toml"))?;
     let manifest = manifest(&text)?;
     if native.built().iter().any(|m| m.id == manifest.id) {

@@ -1,6 +1,8 @@
 //! Horizon's mod files (`docs/modding/src/how-to/content-mods.md`): content mods (`.hmod`: blocks, items, data and
 //! assets, no code), modpacks and, with `index`, the mod registry's index. Code mods are
 //! native (docs/modding/src/how-to/native-mods.md).
+#[cfg(not(target_arch = "wasm32"))]
+pub mod abi;
 pub mod content;
 pub mod dependencies;
 pub mod enabled;
