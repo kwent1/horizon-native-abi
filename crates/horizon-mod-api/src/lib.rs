@@ -73,6 +73,7 @@ pub mod wire {
     #[doc(hidden)]
     pub use resources::{
         ResourceCodec, ResourceScope, ScopeError, ScopeLease, ScopeToken, borrow_token, is_current,
+        take_array,
     };
     /// The mod side of the WebAssembly boundary.
     #[cfg(any(target_arch = "wasm32", feature = "wasm-guest"))]

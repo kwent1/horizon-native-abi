@@ -14,6 +14,7 @@
 mod baking;
 mod biomes;
 mod brain;
+mod fixed;
 mod handlers;
 mod profiler;
 mod values;
@@ -38,4 +39,5 @@ pub use brain::{
     BehaviorCalls, BehaviorCxCalls, GoalCalls, GoalCxCalls, RemoteBehaviorCx,
     RemoteBehaviorRegistrar, RemoteGoalCx,
 };
+pub use fixed::Fixed;
 pub use profiler::ProfilerCalls;

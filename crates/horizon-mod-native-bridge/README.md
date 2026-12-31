@@ -174,26 +174,60 @@ cargo build --release --locked -p horizon-mod-native-bridge --features host,gues
 & "$bin\shapes.exe" "$bin\shapes_probe.dll"
 ```
 
-Medians of three runs on a 4-core Linux cloud machine, in nanoseconds. They
-show direction only: the numbers to publish come from a Windows PC.
+Medians of three runs, in nanoseconds. The cloud columns come from one 4-core
+Linux machine whose speed changed between the two sessions, so compare
+only within a pair. The first pair is [pull request 13][13], which reads answers
+in place and lends arrays and numbers without the codec. The second adds fixed
+bytes for handles and arrays answered in place. The Windows column is an Intel
+Core i7-13620H at pull request 13; the second pair isn't measured there yet.
 
-| Stage or call | Before | After |
+| Stage or call | Before 13 | At 13 | At 13, again | Now | Windows, at 13 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Enter and leave an empty hook | 182 | 54 | 65 | 70 | 45 |
+| Open and close one resource scope | 39 | 11 | 12 | 12 | 9 |
+| `() -> bool` | 53 | 24 | 29 | 28 | 19 |
+| `() -> enum` | 67 | 24 | 31 | 31 | 19 |
+| `(enum) -> ()` | 66 | 28 | 36 | 33 | 20 |
+| `([f32; 2]) -> bool` | 70 | 25 | 31 | 29 | 19 |
+| `([f64; 3]) -> Option<[f32; 3]>` | 98 | 47 | 54 | 42 | 55 |
+| `(EntityRef) -> bool` | 80 | 37 | 45 | 33 | 28 |
+| `(&str) -> Option<LevelRef>` | 104 | 59 | 78 | 76 | 45 |
+| `(&str) -> Option<String>` | 112 | 75 | 95 | 93 | 96 |
+| `(LevelRef, box) -> 64 ids` | 156 | 137 | 140 | 138 | 79 |
+
+The empty hook now also takes the profiler's mark, which came with the missing
+calls. The same calls take 1 to 34 ns in a Rust build of the probe, and 1 to
+25 ns on Windows. There, writing the arguments and answer takes 3 to 69 ns,
+reading them 1 to 76 ns, copying them 2 to 3 ns and the phase check 1.3 ns.
+
+In the paired comparison above, pull request 13 cut the extra cost from 355 to
+130 ns for a tick, from 431 to 233 ns for a batch and from 521 to 283 ns for a
+scan. Later changes left the tick as it is (162 and 163 ns in the second
+session): it calls the game only with values that were already fixed.
+
+### Startup and memory
+
+`compare startup` takes the same four arguments after the word `startup`. It
+starts 21 new processes for each library, in turn, and prints one row for each.
+The library's file is in the disk cache, so this is a cold process, not a cold
+disk. `private_kib` is what the process wrote and shares with no other.
+
+| Median of 21 processes, cloud | Rust dylib | Native ABI |
 | --- | ---: | ---: |
-| Enter and leave an empty hook | 182 | 54 |
-| Open and close one resource scope | 39 | 11 |
-| `() -> bool` | 53 | 24 |
-| `() -> enum` | 67 | 24 |
-| `(enum) -> ()` | 66 | 28 |
-| `([f32; 2]) -> bool` | 70 | 25 |
-| `([f64; 3]) -> Option<[f32; 3]>` | 98 | 47 |
-| `(EntityRef) -> bool` | 80 | 37 |
-| `(&str) -> Option<LevelRef>` | 104 | 59 |
-| `(&str) -> Option<String>` | 112 | 75 |
-| `(LevelRef, box) -> 64 ids` | 156 | 137 |
+| Map the library | 1,989 us | 277 us |
+| Attach: match every call by name and layout | 5 us | 4,045 us |
+| Setup hook | 2.2 us | 25.5 us |
+| First and second tick | 0.20, 0.08 us | 7.0, 0.7 us |
+| Heap the game keeps | 0 | 371 KiB |
+| Heap the mod's library keeps | 0 | 1.1 KiB |
+| Private memory | 3.8 MiB | 1.6 MiB |
 
-The same calls take 1 to 29 ns in a Rust build of the probe. In the paired
-comparison above, the extra cost fell from 355 to 130 ns for a tick, from 431
-to 233 ns for a batch and from 521 to 283 ns for a scan.
+Most of what the game keeps is its own list of calls, made once for each wire
+revision and shared by all mods. Before the last change the two heaps kept 452
+and 257 KiB: the game held each mod's call names, and the mod held its longest
+reply.
+
+[13]: https://github.com/kwent1/horizon-native-abi/pull/13
 
 ## Fast edit and test loop
 

@@ -152,6 +152,8 @@ impl Game {
         prepared_apart: bool,
     ) -> Result<Linked, String> {
         let mut linked = Linked::default();
+        // The exports the module answers as the game asks them.
+        let mut exports = HashSet::new();
         let mut seen = HashSet::new();
         let mut prepared = HashMap::new();
         // The module's exports the game calls otherwise or no more.
@@ -176,7 +178,7 @@ impl Game {
                     linked.imports.push(STALE);
                 }
                 (Some(_), true) => {
-                    linked.exports.insert(key.clone());
+                    exports.insert(key.as_str());
                 }
                 (None, true) => {
                     changed.insert(key.clone());
@@ -186,25 +188,26 @@ impl Game {
         if prepared_apart {
             for hook in self.prepared.keys().chain(prepared.keys()) {
                 let export = format!("{PREPARED_OWNER}::{hook}");
-                if self.prepared.get(hook) != prepared.get(hook) && linked.exports.remove(&export) {
+                if self.prepared.get(hook) != prepared.get(hook) && exports.remove(export.as_str())
+                {
                     changed.insert(export);
                 }
             }
         }
         // Without the answer every callback of its handlers would be silently off.
         for (owner, query) in boundary::SUBSCRIPTION_QUERIES {
-            let has = |key: &String| key.split_once("::").is_some_and(|(of, _)| of == *owner);
-            if !linked.exports.contains(*query) && linked.exports.iter().any(has) {
+            let has = |key: &&str| key.split_once("::").is_some_and(|(of, _)| of == *owner);
+            if !exports.contains(*query) && exports.iter().any(has) {
                 changed.insert((*query).to_owned());
             }
         }
-        if !linked.exports.contains("Hooks::subscribed") {
+        if !exports.contains("Hooks::subscribed") {
             return Err(super::changed("Hooks::subscribed"));
         }
         for &(id, name) in self.ids {
             if changed.contains(name) {
                 linked.unanswered.push((id, Unanswered::Changed(name)));
-            } else if !linked.exports.contains(name) {
+            } else if !exports.contains(name) {
                 linked.unanswered.push((id, Unanswered::Missing));
             }
         }
@@ -235,9 +238,7 @@ pub(super) struct Linked {
     pub(super) imports: Vec<u32>,
     /// The imports the game changed or removed since, by their place in `imports`.
     pub(super) stale: HashMap<u32, String>,
-    /// The exports the module answers as the game asks them.
-    pub(super) exports: HashSet<String>,
-    /// The ids of the exports it doesn't, sorted.
+    /// The ids of the exports the module doesn't answer as the game asks them, sorted.
     pub(super) unanswered: Vec<(u32, Unanswered)>,
     pub(super) changed: BTreeSet<String>,
 }
