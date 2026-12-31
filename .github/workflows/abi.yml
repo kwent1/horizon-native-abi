@@ -74,6 +74,12 @@ jobs:
           cargo rustc "${build[@]}" --features host --example compare ${link[@]+"${link[@]}"}
           out=target/debug/examples
           python tools/native_frame_bench/replay_bridge.py --host "$out/compare$exe" --probe "$out/$probe"
+      # Compiled mods stay the same while the game changes: one of an earlier commit here, and one of this commit in
+      # a next game with a new wire revision.
+      - name: Load older compiled mods in a newer game
+        run: |
+          git fetch --no-tags --depth=1 origin $(python -c 'import sys; sys.path.insert(0, "tools"); import native_older_mods as m; print(*m.KEPT)')
+          python tools/native_older_mods.py
       - name: Test the packaging helper
         run: python tools/test_native_bridge.py
   loader:

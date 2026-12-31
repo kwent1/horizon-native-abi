@@ -78,13 +78,14 @@ pub struct Descriptor {
     invoke: Option<Invoke>,
 }
 
+#[cfg(any(feature = "guest", test))]
 impl Descriptor {
     fn new(manifest: u64, invoke: Option<Invoke>) -> Self {
         Self {
             size: size_of::<Self>() as u32,
             version: VERSION,
             target: wire::layout_name(TARGET),
-            core: *mod_api::WIRE_LAYOUT,
+            core: mod_api::native_core_layout(),
             revision: wire::REVISION,
             reserved: 0,
             manifest,

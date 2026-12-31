@@ -8,7 +8,7 @@ unsafe extern "C" fn refuse(_: u64, _: Option<Serve>, _: u32, _: Bytes, _: *mut 
 #[test]
 fn validates_header_before_invoking() {
     let good = Descriptor::new(17, Some(refuse));
-    assert!(validate(good, 17).is_ok());
+    assert!(link::accept(&good, 17).is_ok());
     for bad in [
         Descriptor { size: 0, ..good },
         Descriptor { version: 0, ..good },
@@ -37,7 +37,7 @@ fn validates_header_before_invoking() {
             ..good
         },
     ] {
-        assert!(validate(bad, 17).is_err());
+        assert!(link::accept(&bad, 17).is_err());
     }
 }
 
@@ -49,23 +49,17 @@ fn additive_and_reordered_imports_keep_guest_ordinals() {
         ("Hooks::subscribed", 3, true),
         ("a", 1, false),
     ];
+    let game = link::Game::new(game, &[], &[], &[]);
     let guest = vec![
         ("a".into(), 1, false),
         ("b".into(), 2, false),
         ("Hooks::subscribed".into(), 3, true),
     ];
-    assert_eq!(link(game.clone(), guest.clone()).unwrap().imports, [2, 1]);
-    for wrong in [
-        ("a".into(), 2, false),
-        ("missing".into(), 1, false),
-        ("a".into(), 1, true),
-        guest[1].clone(),
-    ] {
-        let mut broken = guest.clone();
-        broken[0] = wrong;
-        assert!(link(game.clone(), broken).is_err());
-    }
-    assert!(link(game, vec![]).is_err());
+    assert_eq!(game.link(guest.clone(), true).unwrap().imports, [2, 1]);
+    let mut twice = guest.clone();
+    twice[0] = guest[1].clone();
+    assert!(game.link(twice, true).is_err());
+    assert!(game.link(vec![], true).is_err());
 }
 
 #[test]
@@ -86,7 +80,10 @@ fn refuses_bad_lifetimes_and_contains_panics() {
         assert_eq!(serve(7, 0, Bytes::default(), &mut out), BAD_CALL);
     }
     let mut local = Local::default();
-    let mut buffers = Buffers::default();
+    let mut buffers = Buffers {
+        args: Writer::new(),
+        reply: Writer::new(),
+    };
     let mut call = Call {
         local: &mut local,
         buffers: &mut buffers,
@@ -113,7 +110,8 @@ fn catalog_agrees_with_generated_ordinals_and_coverage() {
         .iter()
         .map(|(name, hash, export)| (name.to_string(), *hash, *export))
         .collect();
-    let linked = link(catalog.clone(), guest).unwrap();
+    let accepted = link::accept(&Descriptor::new(17, Some(refuse)), 17).unwrap();
+    let linked = accepted.game.link(guest, false).unwrap();
     let mut rows = HashMap::new();
     for row in inventory().lines().skip(1) {
         let fields = row.split('\t').collect::<Vec<_>>();

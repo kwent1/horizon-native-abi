@@ -1110,10 +1110,17 @@ fn run_reserved(id: u32, reader: &mut Reader<'_>, reply: &mut Writer) -> Result<
             let calls = crate::call_layouts();
             #[cfg(all(not(target_arch = "wasm32"), feature = "native-guest"))]
             let calls = crate::native_call_layouts();
-            let calls: crate::wire::CallsAnswer = calls
+            #[allow(unused_mut, reason = "only a native module adds to it")]
+            let mut calls: crate::wire::CallsAnswer = calls
                 .into_iter()
                 .map(|(name, layout, export)| (name.to_owned(), layout, export))
                 .collect();
+            #[cfg(all(not(target_arch = "wasm32"), feature = "native-guest"))]
+            calls.extend(
+                crate::native_prepared_layouts()
+                    .into_iter()
+                    .map(|(hook, layout)| (format!("prepared::{hook}"), layout, true)),
+            );
             reply.put(&calls);
             Ok(())
         }

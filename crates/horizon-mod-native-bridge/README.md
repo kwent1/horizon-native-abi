@@ -46,15 +46,22 @@ and integrity checks stay in their original path.
   cross-image services.
 * The host verifies the target, DLL digest and PE image, then pins the library.
   The native entry `horizon_native_bridge_v1` fills a versioned C descriptor.
-  Its fixed-width fields cover the target, protocol revision, core and
-  prepared layouts, and the exact manifest identity. SHA-256 detects file
+  Its fixed-width fields cover the target, protocol revision, core
+  layout, and the exact manifest identity. SHA-256 detects file
   changes when compared to a trusted record. A local record supplies no proof
   of authorship. DLL constructors already run during loading.
 * The game resolves imports by name, direction and layout at attachment.
   New methods may shift host indices without changing a guest's imports.
-  The prototype links the full guest catalog, so removing or changing even an
-  unused guest declaration can require a rebuild. Export IDs come from the
-  catalog. A subscribed hook must exist on both sides.
+  Export IDs come from the catalog. A subscribed hook must exist on both sides.
+* A mod compiled against an earlier API keeps working. The descriptor names its
+  wire revision, and the game reads and writes values as that revision had them.
+  A mod newer than the game is refused. Every mod carries its whole SDK's calls,
+  so the game doesn't refuse one for a call that changed or is gone: it logs
+  those names when the mod loads, and stops the mod with the name if it makes
+  that call. A mod that answers a hook that changed is refused when it loads, or
+  stopped when it registers the handler. The layouts of a prepared hook
+  (`ItemPart::can_equip`) count only for mods with that hook. The core layout,
+  which all calls share, still has to match.
 * A synchronous call lends a pointer plus a bounded byte count. Responses
   remain readable until the next call in the same direction on that thread.
   Each side retains its own buffers and owns its Rust values, allocators,
@@ -84,6 +91,22 @@ and integrity checks stay in their original path.
   lifecycles across threads, large mod packs, and all individual methods need
   more testing before treating this path as a replacement for the existing
   loader. A generated signature alone makes no runtime guarantee.
+
+## Change the API without breaking compiled mods
+
+* A new method or hook needs nothing.
+* A new field or enum case takes `#[wire(since = N, absent = ...)]` with the next
+  `wire::REVISION`. A mod that doesn't know a case isn't called with it, and gets
+  lists without it.
+* Any other change to a method breaks the mods that use it, and only those.
+* A change to the shared codecs changes the core layout and refuses every mod.
+  If the bytes stayed the same, add the old hash to `SAME_TRANSPORT` in
+  `src/host/link.rs`.
+
+`python tools/native_older_mods.py` checks this with real libraries. It loads
+mods compiled from earlier commits in this checkout's host, and this checkout's
+mod in the host of a changed next game. Add a commit to `KEPT` in it with each
+new revision.
 
 ## Reproduce the comparison
 
