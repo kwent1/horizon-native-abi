@@ -5,7 +5,7 @@ name: ready-made mods
 on:
   push:
     branches: [claude/project-thread-ep0v72]
-    paths: [.github/workflows/ready-made-mods.yml]
+    paths: [.github/workflows/ready-made-mods.yml, 'tools/ci/ready*', 'launcher/src/native_mods/**', 'crates/horizon-mod-api-gen/**']
   workflow_dispatch:
     inputs:
       sdk_run:
@@ -24,14 +24,13 @@ env:
   CARGO_NET_RETRY: "5"
   HORIZON_TELEMETRY_URL: "off"
   PYTHONUTF8: "1"
-  SDK_RUN: ${{ inputs.sdk_run }}
 defaults:
   run:
     shell: bash
 jobs:
   sdk:
     name: game build (${{ matrix.name }})
-    if: ${{ !inputs.sdk_run }}
+    if: ${{ github.event_name == 'workflow_dispatch' && !inputs.sdk_run }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 350
     strategy:
@@ -119,7 +118,7 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: sdk-${{ matrix.name }}
-          run-id: ${{ inputs.sdk_run || github.run_id }}
+          run-id: ${{ inputs.sdk_run || (github.event_name == 'push' && '52952544055') || github.run_id }}
           github-token: ${{ github.token }}
       - &unpack
         name: Unpack the game build and what the launcher loads
@@ -131,6 +130,9 @@ jobs:
             sudo apt-get install -y --no-install-recommends libxkbcommon-x11-0 libwayland-client0 libx11-xcb1 \
               libfontconfig1 libvulkan1 libasound2t64 libudev1
           fi
+      - name: What an author's Linux needs
+        if: runner.os == 'Linux'
+        run: sudo apt-get install -y --no-install-recommends build-essential pkg-config libasound2-dev libudev-dev
       - run: python tools/ci/ready_made_check.py pack bin/horizon-launcher* prebuilt packages
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

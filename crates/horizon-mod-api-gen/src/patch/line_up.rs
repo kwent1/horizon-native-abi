@@ -178,6 +178,11 @@ pub(super) fn items(
         (true, None) => quote!(Self::#forward(#(#arguments),*)),
         (false, _) => quote!(#forward(#(#arguments),*)),
     };
+    // The call is over before a `RETURN` row's helper borrows what it was given.
+    let call = quote! {
+        let __fnr_value = #call;
+        __fnr_value
+    };
     let forwarded = quote! {
         let next = #cell_name.load(::core::sync::atomic::Ordering::Acquire);
         if next.is_null() {
