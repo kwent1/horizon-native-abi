@@ -207,7 +207,7 @@ fn a_package_for_the_other_cpu_is_refused_before_loading() {
     pack_to(&project, MANIFEST, &other_only, false, &output).unwrap();
     let mut native = Runtime::default();
     let mut mods = Vec::new();
-    let (id, why) = install(&output, &game, &mut native, &mut mods)
+    let (id, why) = install(&output, Side::Client, &game, &mut native, &mut mods)
         .unwrap()
         .unwrap();
     assert_eq!(id, "bridge_package");
