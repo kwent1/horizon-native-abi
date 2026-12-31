@@ -81,6 +81,27 @@ The mod is a library crate that exports `hooks()`, as `#[mod_api::horizon_mod]` 
 checkout's `horizon-mod-api`. A mod that already has a `[native]` manifest keeps it, and gets a second file, for example
 `abi.toml`.
 
+One command compiles the mod and packs it:
+
+```sh
+horizon-launcher native-pack ../my-mod --output ../packages --trust-native-code
+```
+
+- It takes a mod's folder, a folder of mods, or a manifest file, such as `../my-mod/abi.toml`. Mods with `[native]` are
+  made by the same command.
+- It uses the launcher's own Rust, which it downloads the first time. On Linux and macOS it needs the system's C
+  compiler as well.
+- `--trust-native-code` allows the mod's code and that of its crates to run on your computer: compiling a crate runs its
+  build scripts and macros.
+- The bridge comes from beside the `horizon-mod-api` the mod depends on, by path or from Git. The mod's `Cargo.lock`
+  decides the versions of its crates.
+- The result is `<id>.hmod` with a library for your platform. For more platforms, run it on each, and give the later
+  ones the earlier package: `--add ../from-linux/my_mod.hmod`. The manifest has to be the same file everywhere.
+- The source goes in, for players to read, unless you add `--without-source`.
+- Your own folders' names stay out of the library.
+
+### Compile and pack by hand
+
 1. On each platform, from the root of this checkout, make the entry crate and compile it:
 
    ```sh
@@ -104,6 +125,8 @@ checkout's `horizon-mod-api`. A mod that already has a `[native]` manifest keeps
 
 `cargo horizon-mod` here is the one of this checkout: `cargo run -p cargo-horizon-mod --manifest-path <checkout>/Cargo.toml -- pack-abi ...`
 runs it without installing.
+
+### Linux
 
 A Linux library needs at least the glibc of the computer it was compiled on, so compile on an old distribution.
 
@@ -161,10 +184,11 @@ game binaries, prepared resources, saves, screenshots or raw logs.
 Files at the top of the project whose names start with `README`, `LICENSE`, `LICENCE`, `COPYING` or `NOTICE` always go
 in. That covers an All Rights Reserved mod: its licence travels with it, and its source stays out.
 
-`--with-source` adds `Cargo.toml`, `Cargo.lock`, `build.rs` and the `.rs` and `.toml` files in `src/`, for players to
-read. Nothing compiles it on the player's computer. Without the option no source is packed. A compiled library still holds names
-and text from its source, such as panic messages with file paths. Compile with `--remap-path-prefix` if the paths of
-your computer should stay private.
+`native-pack`, and `pack-abi` with `--with-source`, add `Cargo.toml`, `Cargo.lock`, `build.rs` and the `.rs` and `.toml`
+files in `src/`, for players to read. Nothing compiles it on the player's computer. `native-pack --without-source`
+leaves it out: use that for a mod whose source you don't publish. A compiled library still holds names and text from
+its source, such as panic messages with file paths. If you compile by hand, use `--remap-path-prefix` to keep the paths
+of your computer private.
 
 ## Install a package
 
@@ -317,6 +341,7 @@ There is no silent fallback. The game doesn't try another package or build the s
 | --- | --- |
 | Reading, packing, unpacking | `crates/horizon-mod-package/src/abi.rs` |
 | Loading in the game | `crates/horizon-mod-host/src/native_c/package.rs` |
+| `native-pack` | `launcher/src/abi_mods/pack.rs` |
 | `pack-abi` | `crates/cargo-horizon-mod/src/abi.rs` |
 | Installing, permission, choosing the library | `launcher/src/abi_mods.rs`, its window in `launcher/src/ready_mods.rs` |
 

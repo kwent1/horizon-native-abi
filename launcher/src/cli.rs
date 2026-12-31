@@ -862,6 +862,35 @@ enum Cmd {
         #[arg(long)]
         update_lock: bool,
     },
+    /// Make ready-made native mods: compile each one for this computer's platform and put the
+    /// result into its .hmod, so that players install it without Rust and without compiling. A mod
+    /// with `[abi]` in its manifest runs on every compatible version of the game, one with
+    /// `[native]` on the version it is made for
+    NativePack {
+        /// A mod folder, a folder of them, or a .hmod; for a mod with `[abi]`, also its manifest
+        folder: PathBuf,
+        /// Where the finished .hmod files go
+        #[arg(long, value_name = "DIR")]
+        output: PathBuf,
+        /// The installed version to make the mods for (default: the newest installed one). Not for
+        /// mods with `[abi]`, which aren't made for one version
+        #[arg(long)]
+        version: Option<String>,
+        /// Also take the ready-made builds of this .hmod of the same mod, made on another
+        /// platform or for another version of the game. Can be given more than once
+        #[arg(long, value_name = "FILE")]
+        add: Vec<PathBuf>,
+        /// Leave the source out: a mod with `[native]` then plays only on the versions it has
+        /// builds for
+        #[arg(long)]
+        without_source: bool,
+        /// Approve compiling these mods and the crates they use, this once
+        #[arg(long)]
+        trust_native_code: bool,
+        /// Print each command and its full output
+        #[arg(long)]
+        verbose: bool,
+    },
     /// Native mods (docs/modding/src/how-to/native-mods.md): compile flat Rust mod projects against the instance's exact
     /// Horizon source revision with the launcher's own Rust, as the version the instance then
     /// plays. Not sandboxed: the mods' code runs with your rights
@@ -1546,6 +1575,60 @@ fn execute(command: Cmd, as_json: bool) -> Result<i32, String> {
             folder,
             update_lock,
         } => native_mods::registry_lock(&folder, update_lock)?,
+        Cmd::NativePack {
+            folder,
+            output,
+            version,
+            add,
+            without_source,
+            trust_native_code,
+            verbose,
+        } => {
+            native_permission(trust_native_code)?;
+            let _lists = native_mods::Operation::start();
+            let ready = abi_mods::pack::manifests(&folder)?;
+            if !ready.is_empty() {
+                if version.is_some() {
+                    return Err("A mod with [abi] isn't made for one version of the game: leave --version out.".into());
+                }
+                pack_abi(&ready, &output, &add, !without_source)?;
+                return Ok(0);
+            }
+            if trust_native_code {
+                native_mods::trust_native_code();
+            }
+            let base = match &version {
+                Some(version) => backend::resolve_version(Some(version))?,
+                None => native_mods::base_for(None, &backend::installed(), true)
+                    .ok_or_else(backend::no_version_installed)?,
+            };
+            let progress = native_progress(std::io::stderr().is_terminal());
+            let packed = native_mods::pack(
+                &base,
+                &folder,
+                &native_mods::Pack {
+                    output,
+                    source: !without_source,
+                    add,
+                },
+                native_mods::Diagnostics {
+                    verbose,
+                    ..Default::default()
+                },
+                |step| {
+                    if let Some(label) = progress(step) {
+                        eprintln!("{label}");
+                    }
+                },
+                registry_consent,
+            )?;
+            for package in packed {
+                println!("{}", package.path.display());
+                for (horizon, target) in package.builds {
+                    println!("  {} {target}", &horizon[..7]);
+                }
+            }
+        }
         Cmd::NativeBuild {
             sync_internals,
             catalog,
@@ -5177,7 +5260,7 @@ mod catalog_tests;
 #[path = "cli_native_permission.rs"]
 mod native_permission_impl;
 use native_permission_impl::{
-    github_native, native_permission, ready_json, ready_native, registry_consent, said,
+    github_native, native_permission, pack_abi, ready_json, ready_native, registry_consent, said,
 };
 
 mod developer_builds;

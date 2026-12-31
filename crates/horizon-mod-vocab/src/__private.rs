@@ -32,6 +32,8 @@ pub fn set_item_stack_provenance(stack: &mut ItemStack, nested: Vec<StackId>, fl
 /// them against the packages beside its executable (`horizon_mod_package::runtime`).
 /// These types live in the shared API closure so every library uses the same Rust ABI.
 pub mod native {
+    pub use crate::line_up;
+
     /// A point listener a library registered. None exists since the injection points were removed
     /// (#19576): `NativeMod::slots` returns an empty list of it.
     pub enum SlotListener {}

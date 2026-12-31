@@ -293,6 +293,7 @@ pub fn main() {
             horizon_client::spans::startup::tick("mods.installs");
             installs.extend((library.installs)());
         }
+        installs.extend(mod_api::__private::native::line_up::finish());
         horizon_client::entry::installed(&installs);
         for library in libraries {
             horizon_client::spans::startup::tick("mods.entries");
