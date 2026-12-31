@@ -105,7 +105,7 @@ A Linux library needs at least the glibc of the computer it was compiled on, so 
 
 ### macOS (experimental)
 
-macOS packages use the same format and loader, but no Mac has run one yet. Please report what happens on yours, with
+macOS packages use the same format and loader. GitHub's Macs load a test package, but no full game on a Mac has run one yet. Please report what happens on yours, with
 the game's log.
 
 - Apple Silicon and Intel are two platforms, `aarch64-apple-darwin` and `x86_64-apple-darwin`. Compile the library once
@@ -226,7 +226,7 @@ There is no silent fallback. The game doesn't try another package or build the s
 
 - Packages come through the environment variable only. The launcher doesn't install or update these mods yet.
 - Client mods only.
-- macOS is experimental until it has run on a real Mac.
+- macOS is experimental until a full game there has run a package.
 - The older test folder with `native-bridge.json` still works on Windows and is unchanged.
 
 ## Working on the format
