@@ -494,6 +494,19 @@ pub unsafe fn resource_scope(cx:*mut Cx,native_root:bool)->HostResources {{
     let scope=if native_root {{unsafe {{mod_api::wire::ResourceScope::native_root(codec)}}}} else {{mod_api::wire::ResourceScope::new(codec)}};
     HostResources {{_scope:scope,_context:context}}
 }}
+/// The list a mod gives back for `held`. One built before the entries grew was sent them without
+/// what it doesn't know: `held` stays, and what the mod added after it is kept.
+fn take_back_list<T: mod_api::wire::Wire>(r: &mut Reader<'_>, held: &[T]) -> Result<Vec<T>, WireError> {{
+    let mut list: Vec<T> = r.take()?;
+    let Some(known) = r.known_of(held)? else {{ return Ok(list); }};
+    let bytes = |list: &[T]| {{ let mut w = Writer::new(); w.put(list); w.into_bytes() }};
+    let whole = bytes(held);
+    if bytes(&known) == whole {{ return Ok(list); }}
+    let kept = list.get(..known.len()).is_some_and(|sent| bytes(sent) == bytes(&known));
+    let mut held: Vec<T> = Reader::new(&whole).take()?;
+    if kept {{ held.extend(list.drain(known.len()..)); }}
+    Ok(held)
+}}
 "#
     )
 }
@@ -1162,19 +1175,24 @@ impl Cx {
                                         continue;
                                     }
                                     let answer = if !leaf.owned.contains("mod_api") {
-                                        "take()".to_owned()
+                                        "r.take()".to_owned()
                                     } else if leaf.append {
                                         // The entries it was sent come back first; the check below
                                         // compares them as it was sent them.
-                                        "take()".to_owned()
+                                        "r.take()".to_owned()
                                     } else if leaf.optional {
                                         let held = if leaf.view { "as_ref" } else { "as_deref" };
-                                        format!("take_back_opt({}.{held}())", leaf.path)
+                                        format!("r.take_back_opt({}.{held}())", leaf.path)
                                     } else if leaf.view {
-                                        format!("take_back_as(&{})", leaf.path)
+                                        format!("r.take_back_as(&{})", leaf.path)
+                                    } else if leaf.owned.starts_with("Vec<") {
+                                        // Its own additions stay though it was not sent all of
+                                        // the entries before them.
+                                        let place = if leaf.reference { "*" } else { "" };
+                                        format!("take_back_list(r, &{place}{})", leaf.path)
                                     } else {
                                         let place = if leaf.reference { "*" } else { "" };
-                                        format!("take_back(&{place}{})", leaf.path)
+                                        format!("r.take_back(&{place}{})", leaf.path)
                                     };
                                     let added = (leaf.path.rsplit_once('.'))
                                         .zip(grown)
@@ -1183,7 +1201,7 @@ impl Cx {
                                         // What an older mod was not sent stays as it is.
                                         let (owned, path, since) =
                                             (&leaf.owned, &leaf.path, grown.since);
-                                        write!(take, "let {local}: Option<{owned}> = if r.knows({since}) {{ Some(r.{answer}?) }} else {{ None }};").unwrap();
+                                        write!(take, "let {local}: Option<{owned}> = if r.knows({since}) {{ Some({answer}?) }} else {{ None }};").unwrap();
                                         write!(
                                             apply,
                                             "if let Some(value) = {local} {{ {path} = value; }}"
@@ -1191,7 +1209,7 @@ impl Cx {
                                         .unwrap();
                                         continue;
                                     }
-                                    write!(take, "let {local}: {} = r.{answer}?;", leaf.owned)
+                                    write!(take, "let {local}: {} = {answer}?;", leaf.owned)
                                         .unwrap();
                                 }
                                 let path = leaf.path;
@@ -1304,7 +1322,7 @@ impl Cx {
                     );
                     let slots = super::prepared::SLOTS;
                     let ask = method.replacen(&sig, &ask_sig, 1).replacen("let mut frame = Frame::default();", &format!("let Some(slot_id)={slots:?}.iter().position(|slot| *slot==p{event}.slot).map(|i|i as u32) else {{ p{event}.can_equip=false;return; }}; let Some(kind_id)=prepared.kinds.iter().position(|kind| kind==p{event}.kind).map(|i|i as u32) else {{ p{event}.can_equip=false;return; }}; if !self.module.check(prepared.slot,prepared.generation) {{ p{event}.can_equip=false; return; }} let mut frame = Frame::default();"), 1);
-                    writeln!(prepared_impls, "impl crate::WasmHandler {{ pub fn prepare_{name}(&self,stack:&mod_api::ItemStack,kinds:&[&str])->Option<Prepared<'static>> {{ self.prepare_{name}_with_reads(stack,kinds,&[]) }} pub fn prepare_{name}_with_reads(&self,stack:&mod_api::ItemStack,kinds:&[&str],reads:&[mod_api::EquipReadRow])->Option<Prepared<'static>> {{ let mut bytes=Writer::new(); bytes.put(stack); let kinds:Vec<String>=kinds.iter().map(|s|s.to_string()).collect(); bytes.put(&kinds); bytes.put(reads); if bytes.error().is_some() {{ return None; }} let (slot,generation)=self.module.prepare(bytes.bytes())?; let module=self.module.clone(); Some(Prepared {{ slot,generation,kinds,release:Some(Box::new(move || module.release(slot,generation))) }}) }} {ask} }}").unwrap();
+                    writeln!(prepared_impls, "impl crate::WasmHandler {{ pub fn prepare_{name}(&self,stack:&mod_api::ItemStack,kinds:&[&str])->Option<Prepared<'static>> {{ self.prepare_{name}_with_reads(stack,kinds,&[]) }} pub fn prepare_{name}_with_reads(&self,stack:&mod_api::ItemStack,kinds:&[&str],reads:&[mod_api::EquipReadRow])->Option<Prepared<'static>> {{ let mut bytes=Writer::for_revision(self.module.wire_revision()); bytes.put(stack); let kinds:Vec<String>=kinds.iter().map(|s|s.to_string()).collect(); bytes.put(&kinds); bytes.put(reads); if bytes.error().is_some() {{ return None; }} let (slot,generation)=self.module.prepare(bytes.bytes())?; let module=self.module.clone(); Some(Prepared {{ slot,generation,kinds,release:Some(Box::new(move || module.release(slot,generation))) }}) }} {ask} }}").unwrap();
                 } else {
                     code.push_str(&method);
                 }

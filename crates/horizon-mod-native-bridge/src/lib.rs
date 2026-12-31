@@ -84,7 +84,7 @@ impl Descriptor {
             size: size_of::<Self>() as u32,
             version: VERSION,
             target: wire::layout_name(TARGET),
-            core: *mod_api::WIRE_LAYOUT,
+            core: mod_api::native_core_layout(),
             revision: wire::REVISION,
             reserved: 0,
             manifest,
