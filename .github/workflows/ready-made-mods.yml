@@ -3,15 +3,16 @@ name: ready-made mods
 # launcher and game: one computer with Rust packs the mods of tools/ci/ready-made-check/, and another one without Rust
 # installs and starts them. On GitHub's free runners; it holds no secrets, has a read-only token and publishes nothing.
 on:
-  push:
-    branches: [claude/project-thread-ep0v72]
-    paths: [.github/workflows/ready-made-mods.yml, 'tools/ci/ready*', 'launcher/src/native_mods/**', 'crates/horizon-mod-api-gen/**']
   workflow_dispatch:
     inputs:
       sdk_run:
         description: An earlier run of this workflow whose game build to use again, when only the launcher has changed
         type: string
         default: ''
+      macos:
+        description: On an Apple Silicon Mac instead of Linux and Windows
+        type: boolean
+        default: false
 permissions:
   contents: read
   actions: read
@@ -36,9 +37,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix: &systems
-        include:
-          - { name: linux, os: ubuntu-24.04, target: x86_64-unknown-linux-gnu }
-          - { name: windows, os: windows-2025, target: x86_64-pc-windows-gnu }
+        include: >-
+          ${{ fromJSON(inputs.macos
+          && '[{"name":"macos","os":"macos-26","target":"aarch64-apple-darwin"}]'
+          || '[{"name":"linux","os":"ubuntu-24.04","target":"x86_64-unknown-linux-gnu"},
+          {"name":"windows","os":"windows-2025","target":"x86_64-pc-windows-gnu"}]') }}
     steps:
       - &checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -64,7 +67,10 @@ jobs:
           sudo fallocate -l 16G /mnt/more-swap && sudo chmod 600 /mnt/more-swap
           sudo mkswap /mnt/more-swap && sudo swapon /mnt/more-swap
       - name: Build the game
-        run: python tools/prebuilt_game.py build prebuilt
+        run: |
+          # The free Macs have 7 GB of memory.
+          if [ "$RUNNER_OS" = macOS ]; then export CARGO_BUILD_JOBS=1; fi
+          python tools/prebuilt_game.py build prebuilt
       - run: tar -cf - prebuilt | zstd -T0 -3 -o sdk.tar.zst && ls -l sdk.tar.zst
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -164,10 +170,15 @@ jobs:
           rm -rf "${CARGO_HOME:-$HOME/.cargo}" "${RUSTUP_HOME:-$HOME/.rustup}"
           if [ "$RUNNER_OS" = Linux ]; then
             sudo rm -f /usr/bin/{cc,gcc,g++,c++,clang,ld}* /usr/bin/x86_64-linux-gnu-{gcc,g++,ld}*
-          else
+          elif [ "$RUNNER_OS" = Windows ]; then
             rm -rf /c/mingw64 /c/msys64 /c/Strawberry '/c/Program Files/LLVM'
+          else
+            # What is left in /usr/bin only starts Xcode's tools.
+            sudo mkdir /private/var/no-compilers
+            sudo mv /Applications/Xcode*.app /Library/Developer/CommandLineTools /private/var/no-compilers/
           fi
           for tool in rustc cargo gcc cc clang; do
+            if [ "$RUNNER_OS" = macOS ] && ! "$tool" --version; then continue; fi
             if command -v "$tool"; then echo "$tool is still here"; exit 1; fi
           done
       - run: python tools/ci/ready_made_check.py play bin/horizon-launcher* prebuilt packages

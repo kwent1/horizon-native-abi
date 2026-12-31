@@ -280,6 +280,22 @@ jobs:
           LSAN_OPTIONS="suppressions=$PWD/tools/ci/lsan-native-bridge.txt"
           cargo "+$NIGHTLY" test --locked --target "$TARGET" --lib --features host,guest
           -p horizon-mod-native-bridge
+      # Every form of argument and answer, between two libraries and a host. Without the leak check: the host keeps
+      # what it registered until it ends. The fixture itself counts what has to be dropped.
+      - name: Test every API shape with AddressSanitizer
+        if: matrix.check == 'address'
+        env:
+          RUSTFLAGS: -Zsanitizer=address
+          ASAN_OPTIONS: detect_stack_use_after_return=1:detect_leaks=0
+        run: |
+          build=("+$NIGHTLY" rustc --locked --target "$TARGET" -p horizon-mod-native-bridge)
+          cargo "${build[@]}" --features guest --example shape_probe
+          # The two libraries find the checker in the host.
+          cargo "${build[@]}" --features host,shape-fixtures --example compare --message-format=json-render-diagnostics -- -Clink-arg=-rdynamic > shape-cargo-events.jsonl
+          out="target/$TARGET/debug/examples"
+          RUSTUP_TOOLCHAIN="$NIGHTLY" python tools/native_frame_bench/build_bridge_control.py shape-cargo-events.jsonl "$out/libpinned_shape_probe.so" --shape-fixtures --rustc-arg=-Zsanitizer=address "--rustc-arg=--target=$TARGET"
+          ulimit -s 262144
+          python tools/native_frame_bench/replay_shape_fixtures.py --host "$out/compare" --abi "$out/libshape_probe.so" --rust "$out/libpinned_shape_probe.so"
       # Without the leak check: each test here installs mods on its own thread, and a game thread keeps its mods
       # until the program ends.
       - name: Test the mod API with AddressSanitizer

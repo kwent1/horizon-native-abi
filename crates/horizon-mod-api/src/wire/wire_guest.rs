@@ -628,6 +628,7 @@ impl Answer<'_> {
     }
 
     /// `take` of an item or NBT.
+    #[cfg(all(not(target_arch = "wasm32"), feature = "native-guest"))]
     fn take_nbt<T: crate::native_calls::TakeNbt>(self) -> Result<T, WireError> {
         self.whole(crate::native_calls::take_nbt)
     }
