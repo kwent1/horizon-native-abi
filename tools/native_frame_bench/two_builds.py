@@ -24,6 +24,8 @@ FRAME = "Hooks::render_frame"
 OVERLAY = "ClientHost::debug_overlay_visible"
 SET_HUD = "ClientHost::set_hud_mode"
 BATCH = "ClientHost::client_entity_batch"
+# The loader asks a mod for its list of calls before it can compare their signatures.
+CALL_LIST = "0xffffff04"
 
 
 def callbacks(log):
@@ -103,7 +105,7 @@ def session(base, series, name, game, package):
 
 
 def refusal(base, series, name, game, package, reason):
-    """The game must exit before any callback, with the reason on stderr."""
+    """The game must exit before any mod code but its call list runs, with the reason on stderr."""
     folder = series / name
     scene(base, folder / "game", source=base / "herd/game")
     env = {"HORIZON_EXPERIMENTAL_NATIVE_C": str(package)}
@@ -114,7 +116,10 @@ def refusal(base, series, name, game, package, reason):
     log = (folder / "client.log").read_text(encoding="utf-8", errors="replace")
     line = next((text for text in log.splitlines() if "refusing native-c startup" in text), "")
     require(reason in line, f"{name}: expected {reason!r}, got {line!r}")
-    require("native-trace" not in log, f"{name}: a callback ran before the refusal")
+    found, imports = callbacks(log)
+    early = [hook for hook, _, _ in found if hook != CALL_LIST]
+    require(not early and not imports, f"{name}: {early} ran before the refusal")
+    require(log.count("native-trace") == len(found), f"{name}: an unread trace line")
     return dict(case=name, refusal=line.split("startup: ", 1)[1])
 
 
