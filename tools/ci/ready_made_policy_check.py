@@ -369,6 +369,11 @@ class Expected:
     excluded: frozenset[str]
     reason: tuple[str, ...] = ()
     collision: frozenset[str] = frozenset()
+    # The launcher may preserve a detailed validation failure in its log only,
+    # and record a generic no-build refusal for the specific mod. In that
+    # case both pieces of evidence must agree; never let a log line substitute
+    # for the refusal stored in native-mods.json.
+    diagnostic: tuple[str, ...] = ()
 
 
 def verify_result(code, records, output, expected, requests, cache_entries, trace=""):
@@ -398,9 +403,18 @@ def verify_result(code, records, output, expected, requests, cache_entries, trac
     require(refused - expected.collision == expected.excluded,
             f"unexpected/missing refused packages: {sorted(refused)}")
     for identifier in refused:
-        lower += " " + str(left_out[identifier].get("with", "")).casefold()
-    require(all(reason.casefold() in lower for reason in expected.reason),
-            "the actionable refusal reason is missing")
+        row = left_out[identifier]
+        require(row.get("why") == "did-not-build",
+                f"unexpected refusal category for {identifier}")
+        why = str(row.get("with") or "").casefold()
+        require(all(reason.casefold() in why for reason in expected.reason),
+                f"the actionable refusal reason is missing for {identifier}")
+    if expected.diagnostic:
+        prefix, *fragments = expected.diagnostic
+        require(any(line.casefold().startswith(prefix.casefold())
+                    and all(fragment.casefold() in line.casefold() for fragment in fragments)
+                    for line in output.splitlines()),
+                "the detailed admission diagnostic is missing")
     return {"installed": sorted(installed), "excluded": sorted(refused),
             "route": "ready", "witness_connections": requests,
             "tool_cache_entries": cache_entries, "traced": bool(trace),
@@ -435,6 +449,45 @@ def run_case(name, launcher, sdk, selected, expected, *, strace=None):
         return proof
 
 
+def collision_project(source, project):
+    """Clone the body edit but give the mod and its Rust library unique names."""
+    shutil.copytree(source, project)
+    path = project / MANIFEST
+    manifest, count = re.subn(r'(?m)^id = "line_first"$', f'id = "{COLLISION}"',
+                              path.read_text(encoding="utf-8"))
+    require(count == 1, "collision source must be the first fixture")
+    manifest = re.sub(r"(?m)^load_before = .*\n", "", manifest)
+    path.write_text(manifest, encoding="utf-8")
+
+    # Native-pack names the mod dylib from the Cargo package (or [lib].name),
+    # not the .hmod ID. Copying line_first unchanged would create two
+    # identically named libraries: rejection might then be for a duplicate
+    # filename rather than conflicting body edits.
+    cargo = project / "Cargo.toml"
+    text, count = re.subn(r'(?m)^name = "line-first"$', 'name = "line-collision"',
+                          cargo.read_text(encoding="utf-8"))
+    require(count == 1, "collision source must have a unique Cargo package")
+    parsed = tomllib.loads(text)
+    require(parsed["package"]["name"] == "line-collision"
+            and parsed.get("lib", {}).get("name", "line_collision") == "line_collision",
+            "collision source must produce its own distinct library name")
+    cargo.write_text(text, encoding="utf-8")
+
+
+def check_collision_pair(first, other, revision, target):
+    first_record = read_record(first, revision, target)
+    other_record = read_record(other, revision, target)
+    require(bool(set(first_record["patches"]) & set(other_record["patches"])),
+            "collision fixtures do not change a common function body")
+
+    def names(record):
+        return {row["file"].casefold() for row in record["libraries"]
+                if row["role"] != "support"}
+
+    require(not (names(first_record) & names(other_record)),
+            "collision fixtures have duplicate mod/patch library filenames")
+
+
 def pack_collision(launcher, sdk, output):
     """Compile a second real body replacement on an author's computer only."""
     output = Path(output).resolve()
@@ -444,12 +497,7 @@ def pack_collision(launcher, sdk, output):
         author = positive.Computer(launcher, sdk, work / "author", rust=True)
         sources = positive.sources(work / "sources", author.revision)
         project = work / COLLISION
-        shutil.copytree(sources / FIRST, project)
-        path = project / MANIFEST
-        manifest = path.read_text(encoding="utf-8")
-        manifest = manifest.replace(f'id = "{FIRST}"', f'id = "{COLLISION}"', 1)
-        manifest = re.sub(r"(?m)^load_before = .*\n", "", manifest)
-        path.write_text(manifest, encoding="utf-8")
+        collision_project(sources / FIRST, project)
         author.run("native-pack", project, "--output", output, "--version", positive.VERSION,
                    "--without-source", "--trust-native-code")
     files = list(output.glob(f"{COLLISION}-*.hmod"))
@@ -469,27 +517,33 @@ def play(launcher, sdk, local_dir, foreign_dir, collision, *, strace=None):
     other_target = next(iter(other))
     collision = Path(collision)
     require(package_id(collision) == COLLISION, "wrong collision package")
-    local_body = read_record(selected[FIRST], revision, target)["patches"]
-    collision_body = read_record(collision, revision, target)["patches"]
-    require(bool(set(local_body) & set(collision_body)), "collision fixtures do not change a common function body")
+    check_collision_pair(selected[FIRST], collision, revision, target)
 
     # Positive control: the same authentic packages and clean-player
     # environment must be accepted before any mutant is tried.
     run_case("matching-control", launcher, sdk, selected, Expected(IDS, frozenset()), strace=strace)
     with tempfile.TemporaryDirectory(prefix="ready-policy-mutants-", ignore_cleanup_errors=True) as scratch:
         work = Path(scratch)
-        for name, victim, mutation, reason in (
-            ("wrong-revision-record", FIRST, wrong_revision, ("is of another build",)),
-            ("no-matching-revision", FIRST, no_revision, ("has no ready-made build",)),
-            ("sdk-mismatch", FIRST, sdk_mismatch, ("made with another compile of this game",)),
-            ("library-digest", FIRST, digest_mismatch, ("doesn't match its sha-256",)),
+        missing = ("has no ready-made build",)
+        unusable = f"{FIRST}: its ready-made build isn't used:"
+        for name, victim, mutation, reason, diagnostic in (
+            ("wrong-revision-record", FIRST, wrong_revision, missing,
+             (unusable, "is of another build")),
+            ("no-matching-revision", FIRST, no_revision, missing, ()),
+            # The SDK comparison reports a global diagnostic, then stores a
+            # no-build refusal for the exact mod whose digest was changed.
+            ("sdk-mismatch", FIRST, sdk_mismatch, missing,
+             ("Some ready-made builds were made with another compile of this game",)),
+            ("library-digest", FIRST, digest_mismatch, missing,
+             (unusable, "doesn't match its sha-256")),
             ("dependency-build-mismatch", DEPENDENT, dependency_mismatch,
-             ("was made with another build of", DEPENDENCY)),
+             ("was made with another build of", DEPENDENCY), ()),
         ):
             mutant = work / f"{name}.hmod"
             mutation(selected[victim], mutant, revision, target)
             run_case(name, launcher, sdk, {**selected, victim: mutant},
-                     Expected(IDS - {victim}, frozenset({victim}), reason), strace=strace)
+                     Expected(IDS - {victim}, frozenset({victim}), reason,
+                              diagnostic=diagnostic), strace=strace)
             mutant.unlink()
 
         run_case("wrong-target", launcher, sdk, {**selected, FIRST: foreign[FIRST]},
@@ -497,7 +551,8 @@ def play(launcher, sdk, local_dir, foreign_dir, collision, *, strace=None):
         wrong_image = work / "wrong-cpu.hmod"
         wrong_cpu(selected[FIRST], foreign[FIRST], wrong_image, revision, target, other_target)
         run_case("wrong-platform-image", launcher, sdk, {**selected, FIRST: wrong_image},
-                 Expected(IDS - {FIRST}, frozenset({FIRST}), ("is not a", "library")), strace=strace)
+                 Expected(IDS - {FIRST}, frozenset({FIRST}), missing,
+                          diagnostic=(unusable, "is not a", "library")), strace=strace)
 
     run_case("body-collision", launcher, sdk, {**selected, COLLISION: collision},
              Expected(IDS | {COLLISION}, frozenset(), ("both change the inside", FIRST, COLLISION),

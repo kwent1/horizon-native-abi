@@ -8,6 +8,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import tomllib
 from types import SimpleNamespace
 import unittest
 import zipfile
@@ -20,18 +21,20 @@ LOCAL = "x86_64-unknown-linux-gnu"
 FOREIGN = "x86_64-pc-windows-gnu"
 
 
-def fixture(path, target=LOCAL, identifier=policy.FIRST, *, source=False, link=None):
+def fixture(path, target=LOCAL, identifier=policy.FIRST, *, source=False, link=None,
+            library=None, patches=()):
     # These deliberately non-executable test bytes exercise ZIP mutations,
     # NOT the library parser nor product's launcher. Actual play requires
     # artifacts produced by native-pack on the two target platforms.
     image = (f"test image ({target})").encode()
     prefix = f"prebuilt/{REVISION}/{target}/"
-    file = "library.dll" if target == FOREIGN else "liblibrary.so"
+    file = library or ("library.dll" if target == FOREIGN else "liblibrary.so")
     record = {
         "horizon": REVISION, "target": target, "mod": identifier,
         "sdk_sha256": "2" * 64,
         "libraries": [{"role": "mod", "file": file, "sha256": hashlib.sha256(image).hexdigest()}],
         "links": {} if link is None else {policy.DEPENDENCY: link},
+        "patches": list(patches),
     }
     with zipfile.ZipFile(path, "x") as archive:
         archive.writestr("horizon-mod.toml", f'id = "{identifier}"\n')
@@ -118,6 +121,35 @@ class Mutations(unittest.TestCase):
         with self.assertRaisesRegex(policy.ContractError, "overwriting"):
             policy.digest_mismatch(self.local, self.foreign, REVISION, LOCAL)
 
+    def test_collision_project_renames_mod_and_rust_library_not_body(self):
+        source = policy.positive.MODS / policy.FIRST
+        project = self.work / policy.COLLISION
+        policy.collision_project(source, project)
+        manifest = tomllib.loads((project / policy.MANIFEST).read_text(encoding="utf-8"))
+        cargo = tomllib.loads((project / "Cargo.toml").read_text(encoding="utf-8"))
+        self.assertEqual(manifest["id"], policy.COLLISION)
+        self.assertNotIn("load_before", manifest)
+        self.assertEqual(cargo["package"]["name"], "line-collision")
+        original = tomllib.loads((source / policy.MANIFEST).read_text(encoding="utf-8"))
+        self.assertEqual(manifest["native"], original["native"])
+        self.assertEqual((project / "src/mixins/shown.rs").read_bytes(),
+                         (source / "src/mixins/shown.rs").read_bytes())
+
+    def test_collision_pair_rejects_duplicate_library_instead_of_testing_two_causes(self):
+        first = self.work / "first.hmod"
+        second = self.work / "second.hmod"
+        repeat = self.work / "duplicate.hmod"
+        other = self.work / "noncollision.hmod"
+        fixture(first, library="libfirst.so", patches=["game::body"])
+        fixture(second, identifier=policy.COLLISION, library="libsecond.so", patches=["game::body"])
+        fixture(repeat, identifier=policy.COLLISION, library="LIBFIRST.SO", patches=["game::body"])
+        fixture(other, identifier=policy.COLLISION, library="libother.so", patches=["game::other"])
+        policy.check_collision_pair(first, second, REVISION, LOCAL)
+        with self.assertRaisesRegex(policy.ContractError, "duplicate mod/patch library"):
+            policy.check_collision_pair(first, repeat, REVISION, LOCAL)
+        with self.assertRaisesRegex(policy.ContractError, "common function body"):
+            policy.check_collision_pair(first, other, REVISION, LOCAL)
+
     def test_dependency_mutation_refuses_fixture_without_dependency(self):
         independent = self.work / "independent.hmod"
         fixture(independent)
@@ -130,7 +162,7 @@ class Observations(unittest.TestCase):
         self.expected = policy.Expected(frozenset({"good"}), frozenset({"bad"}),
                                         ("no ready-made build",))
         self.record = {"route": "ready", "mods": [{"id": "good"}],
-                       "left_out": [{"id": "bad", "with": "no ready-made build"}]}
+                       "left_out": [{"id": "bad", "why": "did-not-build", "with": "no ready-made build"}]}
 
     def verify(self, **changes):
         args = {"code": 0, "records": [deepcopy(self.record)], "output": "",
@@ -146,10 +178,37 @@ class Observations(unittest.TestCase):
             ({"records": [{**self.record, "route": "compiled"}]}, "ready-only"),
             ({"records": [{**self.record, "mods": [{"id": "bad"}]}]}, "also appears installed"),
             ({"records": [{**self.record, "left_out": [{"id": "unrelated"}]}]}, "unexpected/missing"),
-            ({"records": [{**self.record, "left_out": [{"id": "bad", "with": ""}]}]}, "reason is missing"),
+            ({"records": [{**self.record, "left_out": [{"id": "bad", "why": "did-not-build", "with": ""}]}]}, "reason is missing"),
         ):
             with self.subTest(reason=reason), self.assertRaisesRegex(policy.ContractError, reason):
                 self.verify(**change)
+
+    def test_reason_must_belong_to_refused_mod_not_an_unrelated_log(self):
+        wrong = deepcopy(self.record)
+        wrong["left_out"][0]["with"] = "some unrelated refusal"
+        with self.assertRaisesRegex(policy.ContractError, "reason is missing for bad"):
+            self.verify(records=[wrong], output="unrelated_mod: no ready-made build")
+        wrong["left_out"][0]["with"] = "no ready-made build"
+        wrong["left_out"][0]["why"] = "clash"
+        with self.assertRaisesRegex(policy.ContractError, "unexpected refusal category"):
+            self.verify(records=[wrong])
+
+    def test_detailed_diagnostic_requires_same_mod_and_same_line(self):
+        expected = policy.Expected(self.expected.installed, self.expected.excluded,
+                                  self.expected.reason,
+                                  diagnostic=("bad: its ready-made build isn't used:",
+                                              "doesn't match its sha-256"))
+        correct = "bad: its ready-made build isn't used: prebuilt/file doesn't match its SHA-256"
+        self.verify(expected=expected, output=correct)
+        for output in (
+            "wrong_mod: its ready-made build isn't used: prebuilt/file doesn't match its SHA-256",
+            "not_bad: its ready-made build isn't used: prebuilt/file doesn't match its SHA-256",
+            "bad: its ready-made build isn't used: other validation failure\n"
+            "wrong_mod: prebuilt/file doesn't match its SHA-256",
+            "",
+        ):
+            with self.subTest(output=output), self.assertRaisesRegex(policy.ContractError, "diagnostic is missing"):
+                self.verify(expected=expected, output=output)
 
     def test_detects_network_and_compile_even_when_launcher_claims_ready(self):
         for change, reason in (
@@ -174,8 +233,13 @@ class Observations(unittest.TestCase):
                                    ("both change the inside", "first", "second"),
                                    frozenset({"first", "second"}))
         good = {"route": "ready", "mods": [{"id": "first"}, {"id": "good"}],
-                "left_out": [{"id": "second", "with": "first and second both change the inside"}]}
+                "left_out": [{"id": "second", "why": "did-not-build", "with": "first and second both change the inside"}]}
         self.verify(records=[good], expected=expected)
+        wrong = deepcopy(good)
+        wrong["left_out"][0]["with"] = "duplicate library filename"
+        with self.assertRaisesRegex(policy.ContractError, "reason is missing for second"):
+            self.verify(records=[wrong], expected=expected,
+                        output="first and second both change the inside")
         for mods in ([{"id": "first"}, {"id": "second"}, {"id": "good"}], [{"id": "good"}]):
             bad = {**good, "mods": mods, "left_out": []}
             with self.assertRaisesRegex(policy.ContractError, "body-conflicting"):
