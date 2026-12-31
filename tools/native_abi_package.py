@@ -124,7 +124,7 @@ def run_package_tests(libraries: dict[str, Path], game: list[str] | None = None)
     # allocator independently exercises every packaged behavior assertion.
     for key in ("HORIZON_ABI_SIDED_PINNED", "HORIZON_ABI_SIDED_CHILD", "HORIZON_ABI_SIDED_TRACE"):
         env.pop(key, None)
-    cargo(*in_game(game or []), "native_c::package", "--", "--ignored", "--skip", MIXED, env=env)
+    cargo(*in_game(game or []), "native_c::package", "--", "--include-ignored", "--skip", MIXED, env=env)
     if game:
         return  # the Rust control below has to come from the same toolchain as the game
 

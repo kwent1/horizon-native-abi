@@ -146,7 +146,7 @@ class SidedPackageRunnerTests(unittest.TestCase):
         default, build, control, matching = trace
         self.assertIn("generated-native", default[1])
         self.assertNotIn("generated-native,system-allocator", default[1])
-        self.assertEqual(default[1][-5:], ("native_c::package", "--", "--ignored", "--skip", pkg.MIXED))
+        self.assertEqual(default[1][-5:], ("native_c::package", "--", "--include-ignored", "--skip", pkg.MIXED))
         self.assertIn("generated-native,system-allocator", build[1])
         self.assertIn("--no-run", build[1])
         self.assertEqual(matching[1][:-4], build[1][:-1])

@@ -1,5 +1,5 @@
 # horizon-mod-host's ignored tests that never run in the daily shards, and who runs them (README.md: `manual`).
+horizon-mod-host native_c::package::mixed_tests::ready_made_mods_leave_every_other_kind_as_it_was subprocess manual # tools/native_abi_package.py --wasm compiles the mods and runs it, in abi-other-mods.yml
 horizon-mod-host native_c::package::several_tests::several_mods_share_a_game_and_one_that_fails_leaves_the_others subprocess manual # tools/native_abi_package.py compiles the three mods and runs it, in abi.yml
 horizon-mod-host native_c::package::sided_tests::server_and_both_packages_behave_as_expected subprocess manual # tools/native_abi_package.py runs default-allocator packaged behavior and system-allocator differential fixtures, in abi.yml
 horizon-mod-host native_c::package::tests::a_packaged_library_runs_and_other_packages_are_refused subprocess manual # tools/native_abi_package.py compiles the mod and runs it, in abi.yml
-horizon-mod-host native_c::package::tests::a_package_for_the_other_cpu_is_refused_before_loading subprocess manual # tools/native_abi_package.py compiles the mod and runs it, in abi.yml
