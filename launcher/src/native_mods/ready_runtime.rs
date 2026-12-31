@@ -25,10 +25,22 @@ pub(super) fn verify<'a>(
     identity: &Path,
     identity_digest: &str,
     images: impl IntoIterator<Item = &'a Path>,
+    linked: impl Fn(&fs::Metadata) -> bool,
     file_digest: impl Fn(&Path) -> Result<String, String>,
 ) -> Result<(), Error> {
-    if !fs::symlink_metadata(identity).is_ok_and(|metadata| metadata.is_file()) {
-        return Err(Error::Record("not a regular file".into()));
+    // `symlink_metadata` on a child cannot detect a linked runtime directory.
+    // The launcher also checks the ancestry of this managed cache directory.
+    if !fs::symlink_metadata(runtime).is_ok_and(|metadata| metadata.is_dir() && !linked(&metadata))
+    {
+        return Err(Error::UnsafePath("runtime".into()));
+    }
+    if identity.parent() != Some(runtime)
+        || !fs::symlink_metadata(identity)
+            .is_ok_and(|metadata| metadata.is_file() && !linked(&metadata))
+    {
+        return Err(Error::Record(
+            "not a regular file in the runtime directory".into(),
+        ));
     }
     let body = fs::read(identity).map_err(|e| Error::Record(e.to_string()))?;
     if format!("{:x}", Sha256::digest(&body)) != identity_digest {
@@ -55,7 +67,8 @@ pub(super) fn verify<'a>(
         // Do not hash a file through an unexpected parent or symlink.
         let mut pieces = Vec::new();
         let mut checked = runtime.to_owned();
-        for component in relative.components() {
+        let mut components = relative.components().peekable();
+        while let Some(component) = components.next() {
             let Component::Normal(name) = component else {
                 return Err(unsafe_path());
             };
@@ -65,13 +78,17 @@ pub(super) fn verify<'a>(
                 file: pieces.join("/"),
                 why: e.to_string(),
             })?;
-            if meta.file_type().is_symlink() {
+            let expected_kind = if components.peek().is_some() {
+                meta.is_dir()
+            } else {
+                meta.is_file()
+            };
+            if linked(&meta) || !expected_kind {
                 return Err(unsafe_path());
             }
         }
         let name = pieces.join("/");
-        if name.is_empty() || !fs::symlink_metadata(image).is_ok_and(|metadata| metadata.is_file())
-        {
+        if name.is_empty() {
             return Err(unsafe_path());
         }
         let expected = files
@@ -93,6 +110,20 @@ pub(super) fn verify<'a>(
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    // Match native_cache::linked in the isolated verifier tests. Production supplies
+    // that shared predicate, which rejects Windows junctions and other reparse points.
+    fn linked(metadata: &fs::Metadata) -> bool {
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            metadata.file_attributes() & 0x400 != 0
+        }
+        #[cfg(not(windows))]
+        {
+            metadata.file_type().is_symlink()
+        }
+    }
 
     fn sha256(path: &Path) -> Result<String, String> {
         let bytes = fs::read(path).map_err(|e| e.to_string())?;
@@ -147,6 +178,7 @@ mod tests {
                 &self.identity,
                 &self.digest,
                 [&*self.executable, &*self.library],
+                linked,
                 sha256,
             )
         }
@@ -181,11 +213,67 @@ mod tests {
         let f = Fixture::new();
         let image = f.runtime.join("../outside");
         assert!(matches!(
-            verify(&f.runtime, &f.identity, &f.digest, [&*image], |_| {
-                panic!("an escaping path must not be hashed")
-            }),
+            verify(
+                &f.runtime,
+                &f.identity,
+                &f.digest,
+                [&*image],
+                linked,
+                |_| { panic!("an escaping path must not be hashed") }
+            ),
             Err(Error::UnsafePath(_))
         ));
+    }
+
+    #[test]
+    fn a_record_outside_the_runtime_directory_cannot_be_used() {
+        let f = Fixture::new();
+        let other = tempfile::tempdir().unwrap();
+        let identity = other.path().join("horizon-prebuilt.json");
+        fs::copy(&f.identity, &identity).unwrap();
+        assert!(matches!(
+            verify(
+                &f.runtime,
+                &identity,
+                &f.digest,
+                [&*f.executable],
+                linked,
+                |_| { panic!("an external record must not be accepted") }
+            ),
+            Err(Error::Record(_))
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_runtime_root_is_refused_even_with_matching_bytes() {
+        let f = Fixture::new();
+        let other = tempfile::tempdir().unwrap();
+        let runtime = other.path().join("runtime");
+        std::os::unix::fs::symlink(&f.runtime, &runtime).unwrap();
+        let identity = runtime.join("horizon-prebuilt.json");
+        let executable = runtime.join("bin/horizon-client");
+        assert_eq!(
+            verify(
+                &runtime,
+                &identity,
+                &f.digest,
+                [&*executable],
+                linked,
+                |_| { panic!("a linked runtime root must not be hashed") }
+            ),
+            Err(Error::UnsafePath("runtime".into()))
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_intermediate_directory_is_refused_even_with_matching_bytes() {
+        let f = Fixture::new();
+        let other = f.runtime.join("other");
+        fs::rename(f.runtime.join("deps"), &other).unwrap();
+        std::os::unix::fs::symlink(other, f.runtime.join("deps")).unwrap();
+        assert!(matches!(f.verify(), Err(Error::UnsafePath(_))));
     }
 
     #[cfg(unix)]

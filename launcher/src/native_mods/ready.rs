@@ -345,6 +345,28 @@ pub(super) fn sdk_digest(package: &prebuilt::Package) -> Result<String, String> 
     library_record::sha256(&package.runtime.join(prebuilt::IDENTITY))
 }
 
+/// Refuse links anywhere in the managed runtime path before reading the SDK
+/// identity, and require that the identity is an ordinary file in that directory.
+pub(super) fn check_sdk_runtime_path(game: &prebuilt::Package) -> Result<(), String> {
+    let build_dir = crate::backend::build_dir();
+    if !game.runtime.starts_with(build_dir.join("native")) {
+        return Err(tr(
+            "The prebuilt game's runtime is outside the native cache. Reinstall a correct SDK.",
+        )
+        .into());
+    }
+    // Validate the whole managed cache path, including the runtime directory itself,
+    // without following symlinks or junctions before checking its actual bytes.
+    crate::native_cache::checked_tree(&build_dir, &game.runtime).map_err(super::cache_error)?;
+    if crate::native_cache::checked(&game.runtime.join(prebuilt::IDENTITY), false)
+        .map_err(super::cache_error)?
+        .is_none()
+    {
+        return Err(tr("The prebuilt game has no runtime record. Reinstall a correct SDK.").into());
+    }
+    Ok(())
+}
+
 /// The strict route must not reuse stale bytes from an SDK extraction even when
 /// the record and the SDK's length stamp look unchanged.
 pub(super) fn check_sdk_runtime(
@@ -353,11 +375,13 @@ pub(super) fn check_sdk_runtime(
     executable: &Path,
     libraries: &[PathBuf],
 ) -> Result<(), String> {
+    check_sdk_runtime_path(game)?;
     ready_runtime::verify(
         &game.runtime,
         &game.runtime.join(prebuilt::IDENTITY),
         sdk_digest,
         std::iter::once(executable).chain(libraries.iter().map(PathBuf::as_path)),
+        crate::native_cache::linked,
         library_record::sha256,
     )
     .map_err(|error| {

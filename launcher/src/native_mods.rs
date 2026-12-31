@@ -3622,6 +3622,9 @@ fn pipeline(
     let (mut game, mut sdk_index_sha256) = fetch(prebuilt::Route::of(&compiling.projects))?;
     // A ready-made build plays beside the very libraries it was linked to. A game compiled again
     // from the same commit, as a developer's is, has others.
+    if options.prebuilt_only {
+        ready::check_sdk_runtime_path(&game)?;
+    }
     let sdk_digest = ready::sdk_digest(&game)?;
     if ready.values().any(|build| build.sdk_sha256 != sdk_digest) {
         append_log(tr(
