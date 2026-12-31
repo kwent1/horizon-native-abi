@@ -376,10 +376,14 @@ fn load_library(path: &Path, digest: &str) -> Result<&'static libloading::Librar
     let library: libloading::Library = unsafe {
         #[cfg(windows)]
         {
-            libloading::os::windows::Library::load_with_flags(path, 0x100 | 0x1000)?.into()
+            // LOAD_LIBRARY_SEARCH_DEFAULT_DIRS, without the library's own folder: a DLL beside it
+            // was not checked.
+            libloading::os::windows::Library::load_with_flags(path, 0x1000)?.into()
         }
         #[cfg(not(windows))]
         {
+            // Unlike on Windows, the file could be replaced after the check. Whoever can do that
+            // already has the player's account.
             libloading::Library::new(path)?
         }
     };

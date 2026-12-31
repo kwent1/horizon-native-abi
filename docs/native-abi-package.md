@@ -134,6 +134,8 @@ cargo build --release -p horizon-game --features generated-native
 HORIZON_EXPERIMENTAL_NATIVE_C=/path/to/my_mod.hmod target/release/horizon-client ...
 ```
 
+The game's data has to be prepared first. `horizon-prepare --prepare` needs a full JDK 25, not only a Java runtime.
+
 **Only open packages you trust.** A library runs with all your rights from the moment it loads, before any
 compatibility check. SHA-256 shows that a file is damaged or changed. It doesn't show who made it.
 
