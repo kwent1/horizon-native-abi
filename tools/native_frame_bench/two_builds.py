@@ -1,0 +1,172 @@
+"""Replay one generated native package, unchanged, in two different full game builds.
+
+The root holds `resources/26.4.1` and the `herd` scene that `entities.py --populate` makes.
+Each game folder holds `horizon-client.exe`, built with `generated-native-trace` and
+`native-frame-bench`, and `revision.txt`. The package comes from `tools/native_bridge.py stage`.
+"""
+
+import argparse
+import json
+from pathlib import Path
+import re
+import shutil
+import time
+
+from entities import PATH, herd, verify
+from run import play, scene, sha
+
+IMPORT = re.compile(r" ([\w:]+)#(\d+)=(\w*)")
+SETTLE_SECONDS = 2
+FAULTS = ("panicked at", "stopped at", "refusing native", "stopped its group")
+SETUP = "Hooks::client_setup"
+TICK = "Hooks::client_tick_post"
+FRAME = "Hooks::render_frame"
+OVERLAY = "ClientHost::debug_overlay_visible"
+SET_HUD = "ClientHost::set_hud_mode"
+BATCH = "ClientHost::client_entity_batch"
+
+
+def callbacks(log):
+    """Each traced callback as (hook, reply, calls), and the host index of every import."""
+    found, indices = [], {}
+    for line in log.splitlines():
+        match = re.search(r"native-trace module=\S+ hook=(\S+) reply=(\w*) calls:(.*)", line)
+        if match:
+            calls = IMPORT.findall(match[3])
+            indices.update({name: int(index) for name, index, _ in calls})
+            found.append((match[1], match[2], [(name, reply) for name, _, reply in calls]))
+    return found, indices
+
+
+def exercise(folder, result):
+    def commands(call, _status):
+        for lap in range(3):
+            flight = call(PATH)
+            ids = herd(call)
+        verify(flight, 8, ids, reuse=True)
+        result["valid_batch"] = dict(frames=flight["frames"], cancelled=0, entities=len(ids))
+        call(f"screenshot {(folder / 'hud-visible.png').as_posix()}")
+        call("key f3 tap")
+        time.sleep(SETTLE_SECONDS)
+        call("key f3 tap")
+        time.sleep(SETTLE_SECONDS)
+        call(f"screenshot {(folder / 'hud-hidden.png').as_posix()}")
+        call("chat /tp @e[type=minecraft:cow,limit=1] 0 200 0")
+        time.sleep(SETTLE_SECONDS)
+        rows = call(PATH)["native_frame"]["hooks"]
+        cancelled = sum(row[3] for row in rows)
+        if not rows or cancelled != len(rows):
+            raise ValueError(f"{cancelled} of {len(rows)} frames cancelled for a missing entity")
+        result["missing_entity"] = dict(frames=len(rows), cancelled=cancelled)
+
+    return commands
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def check_trace(found):
+    setup = [c for hook, _, c in found if hook == SETUP]
+    require(setup and setup[0][0][0] == "ClientHost::hud_mode", "setup did not read the HUD")
+    ticks = [dict(calls) for hook, _, calls in found if hook == TICK]
+    require(any(t.get(OVERLAY) == "00" and SET_HUD not in t for t in ticks), "no idle tick")
+    require(any(t.get(OVERLAY) == "01" and SET_HUD in t for t in ticks), "tick never wrote the HUD")
+    frames = [dict(calls) for hook, _, calls in found if hook == FRAME]
+    require(any(f.get(BATCH) == "0120000000" for f in frames), "no 32-entity batch")
+    require(any(f.get(BATCH) == "011f000000" for f in frames), "no 31-entity batch")
+
+
+def session(base, series, name, game, package):
+    folder = series / name
+    scene(base, folder / "game", source=base / "herd/game")
+    dll = package / "mod.dll"
+    result = dict(
+        game=name,
+        build=(game / "revision.txt").read_text().strip(),
+        client_sha256=sha(game / "horizon-client.exe"),
+        dll_sha256_before=sha(dll),
+    )
+    env = {"HORIZON_EXPERIMENTAL_NATIVE_C": str(package)}
+    play(base, game / "horizon-client.exe", folder, env, exercise(folder, result))
+    log = (folder / "client.log").read_text(encoding="utf-8", errors="replace")
+    faults = [fault for fault in FAULTS if fault in log]
+    require(not faults, f"client fault: {faults}")
+    require("generated-native id=bridge_probe" in log, "the package did not load")
+    found, result["host_indices"] = callbacks(log)
+    check_trace(found)
+    result["dll_sha256_after"] = sha(dll)
+    require(result["dll_sha256_after"] == result["dll_sha256_before"], "the DLL changed")
+    result["callbacks"] = sorted({json.dumps(callback) for callback in found})
+    return result
+
+
+def refusal(base, series, name, game, package, reason):
+    """The game must exit before any callback, with the reason on stderr."""
+    folder = series / name
+    scene(base, folder / "game", source=base / "herd/game")
+    env = {"HORIZON_EXPERIMENTAL_NATIVE_C": str(package)}
+    try:
+        play(base, game / "horizon-client.exe", folder, env, lambda *_: None)
+    except RuntimeError:
+        pass
+    log = (folder / "client.log").read_text(encoding="utf-8", errors="replace")
+    line = next((text for text in log.splitlines() if "refusing native-c startup" in text), "")
+    require(reason in line, f"{name}: expected {reason!r}, got {line!r}")
+    require("native-trace" not in log, f"{name}: a callback ran before the refusal")
+    return dict(case=name, refusal=line.split("startup: ", 1)[1])
+
+
+def altered(series, package, name, **fields):
+    copy = series / f"package-{name}"
+    shutil.copytree(package, copy)
+    record = json.loads((copy / "native-bridge.json").read_text())
+    (copy / "native-bridge.json").write_text(json.dumps(record | fields))
+    return copy
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("root", type=Path)
+    parser.add_argument("package", type=Path)
+    parser.add_argument("game_a", type=Path)
+    parser.add_argument("game_b", type=Path)
+    parser.add_argument("--series", default="two-builds")
+    parser.add_argument(
+        "--incompatible",
+        nargs=2,
+        action="append",
+        default=[],
+        metavar=("PACKAGE", "REASON"),
+        help="another package both games must refuse, with a part of the reason",
+    )
+    args = parser.parse_args()
+    base = args.root.resolve()
+    package = args.package.resolve()
+    series = base / args.series
+    series.mkdir()
+    games = {"A": args.game_a.resolve(), "B": args.game_b.resolve()}
+    runs = [session(base, series, name, game, package) for name, game in games.items()]
+    a, b = runs
+    require(a["build"] != b["build"], "both games have the same build")
+    require(a["host_indices"] != b["host_indices"], "the import order did not shift")
+    require(a["host_indices"].keys() == b["host_indices"].keys(), "different imports ran")
+    require(a["callbacks"] == b["callbacks"], "the two games ran different callbacks")
+    cases = [
+        ("digest", altered(series, package, "digest", sha256="0" * 64), "SHA-256 mismatch"),
+        ("target", altered(series, package, "target", target="aarch64-pc-windows-msvc"), "target"),
+    ]
+    cases += [(Path(p).name, Path(p).resolve(), reason) for p, reason in args.incompatible]
+    refusals = [
+        refusal(base, series, f"{game_name}-{name}", game, bad, reason)
+        for game_name, game in games.items()
+        for name, bad, reason in cases
+    ]
+    report = dict(runs=runs, refusals=refusals)
+    (series / "report.json").write_text(json.dumps(report, indent=2) + "\n")
+    print(json.dumps(report, indent=2))
+
+
+if __name__ == "__main__":
+    main()
