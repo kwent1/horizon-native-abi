@@ -4,7 +4,7 @@
 
 **Current status** — The prototype builds the mod as native machine code, loads it through a versioned C entry point and forwards ordinary `mod_api` hooks to it. The opt-in `generated-native` game host compiles. The generated backend has passed standalone DLL tests. Full public API support, real-mod compatibility and native performance parity remain open.
 
-[Private source](https://github.com/kwent1/horizon-native-abi) · [Build and test guide](https://github.com/kwent1/horizon-native-abi/blob/main/crates/horizon-mod-native-bridge/README.md) · [Method inventory](coverage.tsv)
+[Source](https://github.com/kwent1/horizon-native-abi) · [Build and test guide](https://github.com/kwent1/horizon-native-abi/blob/main/crates/horizon-mod-native-bridge/README.md) · [Method inventory](coverage.tsv)
 
 ### What changed
 
@@ -32,7 +32,7 @@ The probe exercises setup, post-tick and render callbacks, two HUD operations, o
 
 The independent wrapper build used a separate Cargo mod library and a copied, unchanged probe source. Its staged DLL and the release probe were each replayed unchanged through debug and release builds of the standalone host. The [replay matrix](replay.csv) records the four file-hash pairs. The direct Rust comparison uses the mod compiled into each executable. Timing runs also compare the separately linked pinned Rust DLL. These two executables exercise the actual generated host dispatch. Running the new bridge inside two full games and testing a real end-user mod remain outstanding. The earlier full-game results cover the earlier specialized prototype only.
 
-Checks passed for the game host with the opt-in feature, 218 generator tests, five native bridge tests, 606 vocabulary tests and three packaging tests. The project marked 57 Rust tests ignored. The cumulative patch applied cleanly to upstream `8df07107417dc421e7f26d5c4461ecc5914e46b4` and reproduced the implementation tree `70708ac2d6ed81b616020ed898cfddca7ec53577`. The private checkout also includes a brief introduction and the inventory.
+Checks passed for the game host with the opt-in feature, 218 generator tests, five native bridge tests, 606 vocabulary tests and three packaging tests. The project marked 57 Rust tests ignored. The cumulative patch applied cleanly to upstream `8df07107417dc421e7f26d5c4461ecc5914e46b4` and reproduced the implementation tree `70708ac2d6ed81b616020ed898cfddca7ec53577`. The checkout also includes a brief introduction and the inventory.
 
 ### Performance of the generated backend
 
@@ -48,7 +48,7 @@ Checks passed for the game host with the opt-in feature, 218 generator tests, fi
 
 Three separate process launches ran 32 alternating AB/BA blocks per workload each. Both sides received the same host data. The scan checks a 64 × 64 grid with 32 matching positions. Each timed iteration checked its result. The harness checked the number of queries after each block and recorded successful Rust allocations and reallocations separately in each image. The ranges above are block averages, not individual-call percentiles. The paired difference is the median of within-block differences. The 95% intervals use 10,000 bootstrap resamples of adjacent order-balanced block pairs. Variation across these three launches was substantial. The intervals describe this machine and workload, with no guarantee for other hardware or mods.
 
-[Run 1](run-1.csv) · [Run 2](run-2.csv) · [Run 3](run-3.csv) · [DLL replay results](replay.csv). The raw run files in the private repository can also be passed to `tools/native_frame_bench/analyze_bridge.py`.
+[Run 1](run-1.csv) · [Run 2](run-2.csv) · [Run 3](run-3.csv) · [DLL replay results](replay.csv). The raw run files in the repository can also be passed to `tools/native_frame_bench/analyze_bridge.py`.
 
 **Release decision.** Keep the new backend opt-in. The next performance experiments should isolate dispatch, token and phase checks, encoding and copying. Measure grouped reads against the same Rust implementation without changing mod-visible behavior. The full-game FPS, frame times and MSPT from earlier experiments predate this generated transport and cannot be applied to it.
 
