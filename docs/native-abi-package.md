@@ -187,10 +187,18 @@ HORIZON_EXPERIMENTAL_NATIVE_C=/mods/first.hmod:/mods/second.hmod target/release/
 | `horizon-mod.toml changed after the package was made` | Compile and pack again with the new manifest |
 | `the library for ... is not a ... library` | The author gave the file under the wrong platform |
 | `the library for ... has no code signature` | The author has to sign it ([macOS](#macos-experimental)) and pack again |
+| `the mod is newer than this game (ABI revision ...)` | Update the game |
+| `the native transport changed since the mod was built`, `the mod is too old for this game` | Compile the mod again with this game's SDK |
 | `the mod is made for native bridge N; this Horizon has 1` | The mod and the game are of different bridge revisions: update the older one |
-| `native bridge descriptor mismatch` | The library was compiled with another manifest or an incompatible SDK: compile it again |
-| `changed native signature: ...`, `missing native call: ...` | This game's API changed incompatibly: compile the mod against its SDK |
+| `native bridge descriptor mismatch: ...` | The library was compiled with another manifest, or for another platform or bridge: compile it again |
+| `this game changed or removed ... since the mod was built` | The mod uses a call that is different now: compile it against this game's SDK |
 | `the native bridge runs side = "client" mods only` | Server and two-sided mods need the pinned native route or WebAssembly |
+
+### Older mods
+
+A newer game loads a library compiled against an earlier version of the mod API, without compiling it again. It works
+as long as the calls the mod uses are the same. If some of the API's calls changed or are gone, the game's log names them
+when the mod loads. The mod runs, and is stopped only if it makes one of them. A mod newer than the game is refused.
 
 ## Who opens it
 

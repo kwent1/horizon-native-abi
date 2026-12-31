@@ -10,14 +10,16 @@ fn module(id: &str, invoke: Invoke, import: &str) -> Module {
     let linked = OnceLock::new();
     let _ = linked.set(Linked {
         imports: vec![boundary::import_id("ClientHost", import).unwrap()],
-        exports: HashSet::new(),
+        ..Linked::default()
     });
     Module {
         inner: Arc::new(Instance {
             key: KEY.fetch_add(1, Ordering::Relaxed),
             id: id.into(),
             invoke,
+            revision: wire::REVISION,
             linked,
+            left_out: Mutex::default(),
             stopped: AtomicBool::new(false),
             clipboard: AtomicBool::new(false),
             clipboard_refused: AtomicBool::new(false),
