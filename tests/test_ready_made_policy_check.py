@@ -10,6 +10,7 @@ import sys
 import tempfile
 import tomllib
 from types import SimpleNamespace
+from unittest import mock
 import unittest
 import zipfile
 
@@ -136,6 +137,19 @@ class Mutations(unittest.TestCase):
             return {file.name: file.read_bytes() for file in (mod / "src/mixins").iterdir()}
         self.assertTrue(bodies(source))
         self.assertEqual(bodies(project), bodies(source))
+        original_cargo = tomllib.loads((source / "Cargo.toml").read_text(encoding="utf-8"))
+        self.assertNotEqual(original["id"], manifest["id"])
+        self.assertNotEqual(original_cargo["package"]["name"], cargo["package"]["name"])
+        # The exact body target and helper are owned by the positive fixture.
+        # A rename is fine; an empty list or different body must not pass.
+        body = [row for row in original["native"]["mixin"] if row["kind"] == "MODIFY_EXPRESSION_VALUE"]
+        self.assertTrue(body, "line_first must change a function body")
+        for row in body:
+            with self.subTest(target=row["target"], helper=row["helper"]):
+                self.assertTrue(row["target"] and row["selector"] and row["require"] >= 1)
+                original_helper = (source / row["helper"]).read_bytes()
+                self.assertTrue(original_helper.strip())
+                self.assertEqual((project / row["helper"]).read_bytes(), original_helper)
 
     def test_collision_pair_rejects_duplicate_library_instead_of_testing_two_causes(self):
         first = self.work / "first.hmod"
@@ -157,6 +171,154 @@ class Mutations(unittest.TestCase):
         fixture(independent)
         with self.assertRaisesRegex(policy.ContractError, "dependency link is missing"):
             policy.dependency_mismatch(independent, self.work / "bad.hmod", REVISION, LOCAL)
+
+
+class SelectedPackages(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.sdk = self.root / "sdk"
+        self.sdk.mkdir()
+        (self.sdk / "horizon-prebuilt.json").write_text(json.dumps({"commit": REVISION, "target": LOCAL}))
+        self.launcher = self.root / "launcher-bin"
+
+    def package_set(self, target):
+        folder = self.root / target
+        folder.mkdir()
+        paths = {}
+        for identifier in sorted(policy.IDS):
+            path = folder / f"{identifier}-0.1.0.hmod"
+            fixture(path, target, identifier, library=f"{identifier}.lib",
+                    link="3" * 64 if identifier == policy.DEPENDENT else None,
+                    patches=["fixture::body"] if identifier == policy.FIRST else [])
+            paths[identifier] = path
+        return paths
+
+    def assert_selection(self, home, selected):
+        self.assertEqual((home / "horizon-mods.txt").read_text().splitlines(),
+                         [f"mod.{name}:true" for name in sorted(selected)])
+        archives = {p.stem: p for p in (home / "horizon-native-mods").glob("*.hmod")}
+        self.assertEqual(set(archives), set(selected))
+        for name, actual in archives.items():
+            self.assertEqual(policy.package_id(actual), name)
+            self.assertEqual(actual.read_bytes(), selected[name].read_bytes())
+
+    def test_all_cases_stage_their_mutations_even_when_filenames_differ(self):
+        local = self.package_set(LOCAL)
+        foreign = self.package_set(FOREIGN)
+        other = self.root / "not-the-mod-id.hmod"
+        fixture(other, LOCAL, policy.COLLISION, library="unique.lib", patches=["fixture::body"])
+        cases = {}
+
+        def record(name, _launcher, _sdk, selected, expected, *, strace=None, callbacks=False):
+            home = self.root / ("player-" + name)
+            home.mkdir()
+            enabled = policy.install_selected(SimpleNamespace(game_home=home), selected, expected)
+            self.assertEqual(enabled, sorted(selected))
+            self.assert_selection(home, selected)
+            changed = {key for key in selected
+                       if key not in local or selected[key].read_bytes() != local[key].read_bytes()}
+            if name == "wrong-target":
+                self.assertEqual(selected[policy.FIRST], foreign[policy.FIRST])
+            if name == "body-collision":
+                self.assertEqual(selected[policy.COLLISION], other)
+            self.assertNotIn(name, cases)
+            cases[name] = (changed, callbacks)
+
+        with mock.patch.object(policy, "run_case", side_effect=record), mock.patch("builtins.print"):
+            policy.play(self.launcher, self.sdk, self.root / LOCAL, self.root / FOREIGN, other)
+        self.assertEqual(cases, {
+            "matching-control": (set(), True),
+            "wrong-revision-record": ({policy.FIRST}, False),
+            "no-matching-revision": ({policy.FIRST}, False),
+            "sdk-mismatch": ({policy.FIRST}, False),
+            "library-digest": ({policy.FIRST}, False),
+            "dependency-build-mismatch": ({policy.DEPENDENT}, False),
+            "wrong-target": ({policy.FIRST}, False),
+            "wrong-platform-image": ({policy.FIRST}, False),
+            "body-collision": ({policy.COLLISION}, False),
+        })
+
+    def test_missing_or_mislabeled_victim_cannot_be_launched(self):
+        selected = self.package_set(LOCAL)
+        expected = policy.Expected(policy.IDS - {policy.FIRST}, frozenset({policy.FIRST}))
+        player = SimpleNamespace(game_home=self.root)
+        victim = selected.pop(policy.FIRST)
+        with self.assertRaisesRegex(policy.ContractError, "ids do not match"):
+            policy.install_selected(player, selected, expected)
+        selected[policy.FIRST] = selected[policy.DEPENDENT]
+        with self.assertRaisesRegex(policy.ContractError, "package id changed"):
+            policy.install_selected(player, selected, expected)
+        self.assertFalse((self.root / "horizon-mods.txt").exists())
+        self.assertEqual(policy.package_id(victim), policy.FIRST)
+
+    def run_control(self, selected, *, missing_callback=False, game_trace=""):
+        # Simulate process outputs only. Exercise the actual Computer.start
+        # oracle and actual isolated selection, not a real launcher or SDK.
+        invoked = []
+
+        def scratch_player(player, launcher, sdk, root, rust):
+            player.root = root
+            player.game_home = root / "mods-home"
+            player.game_home.mkdir()
+            player.home = root / "launcher"
+            player.home.mkdir()
+            player.environment = {"HORIZON_HOME": str(player.game_home), "HORIZON_LAUNCHER_HOME": str(player.home)}
+
+        def process(command, **kwargs):
+            trace = Path(command[command.index("-o") + 1])
+            trace.write_text('execve("/scratch/game-or-launcher", [], []) = 0\n', encoding="utf-8")
+            env = kwargs["env"]
+            self.assertEqual(env["CARGO_NET_OFFLINE"], "true")
+            self.assertEqual(list(Path(env["PATH"]).iterdir()), [])
+            self.assert_selection(Path(env["HORIZON_HOME"]), selected)
+            if "native-build" in command:
+                invoked.append("install")
+                folder = Path(env["HORIZON_LAUNCHER_HOME"]) / "versions" / "ready"
+                folder.mkdir(parents=True)
+                (folder / "native-mods.json").write_text(json.dumps({
+                    "route": "ready", "mods": [{"id": key} for key in sorted(selected)], "left_out": []}))
+                return subprocess.CompletedProcess(command, 0, stdout="ready")
+            self.assertIn("--dedicated", command)
+            self.assertEqual(trace.name, "game.trace")
+            invoked.append("callbacks")
+            if game_trace:
+                trace.write_text(game_trace)
+            output = "\n".join(f"ready: head {name}, dedicated true" for name in policy.positive.STARTS)
+            if missing_callback:
+                output = ""
+            # Exercise both fixture revisions using the same caller.
+            output += ("\nready: made high\nready: made inside\n"
+                       f"game files are missing: no horizon-resources.json in {Path('none') / 'inside'}"
+                       f"\nmessage{policy.positive.RESULTS}")
+            # The no-resources game exits before play, after the callbacks.
+            return subprocess.CompletedProcess(command, 1, stdout=output)
+
+        with mock.patch.object(policy.positive.Computer, "__init__", scratch_player), \
+             mock.patch.object(subprocess, "run", side_effect=process), mock.patch("builtins.print"):
+            proof = policy.run_case("matching-control", self.launcher, self.sdk, selected,
+                                    policy.Expected(policy.IDS, frozenset()), strace=self.root / "strace",
+                                    callbacks=True)
+        self.assertEqual(invoked, ["install", "callbacks"])
+        return proof
+
+    def test_matching_control_checks_callbacks_with_switches_already_enabled(self):
+        selected = self.package_set(LOCAL)
+        proof = self.run_control(selected)
+        self.assertEqual(proof["enabled"], sorted(policy.IDS))
+        self.assertTrue(proof["callbacks_checked"])
+        self.assertTrue(proof["traced"])
+
+    def test_matching_install_is_not_a_substitute_for_a_callback(self):
+        selected = self.package_set(LOCAL)
+        with self.assertRaisesRegex(SystemExit, "changes to the start ran as"):
+            self.run_control(selected, missing_callback=True)
+
+    def test_game_cannot_bypass_the_control_trace(self):
+        selected = self.package_set(LOCAL)
+        with self.assertRaisesRegex(policy.ContractError, "IP connection"):
+            self.run_control(selected, game_trace="connect(4, {sa_family=AF_INET, sin_port=htons(443)}, 16) = -1")
 
 
 class Observations(unittest.TestCase):
