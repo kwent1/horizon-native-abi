@@ -208,6 +208,7 @@ impl<T> Arena<T> {
 
 // hidden: a module's side of the catalog.
 // no wire: borrows the call's own proxies.
+// exhaustive: its fields are private, so mods cannot build or destructure it
 #[doc(hidden)]
 pub struct RemoteBakedModels<'a> {
     calls: &'a mut dyn BakedModelCalls,
