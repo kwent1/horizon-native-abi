@@ -14,7 +14,9 @@ use std::rc::Rc;
 use syn::visit::Visit;
 use syn::{ImplItem, Item};
 
+mod line_up;
 mod reach;
+pub use line_up::{LinkRow, links};
 
 /// One target function, copied.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,6 +28,20 @@ pub struct Patched {
     /// The expression that builds the copy's installation result, from the patch crate's root;
     /// none for a published loop's generic function, which has no cell: its entry's copy calls it.
     pub install: Option<String>,
+    /// For a target of [`Extras::lined`], the expression that builds what the function's line
+    /// needs of the copy (`mod_vocab::line_up::last`), from the same root.
+    pub parts: Option<String>,
+}
+
+/// One of [`Extras::links`], made.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Linked {
+    /// The target as the `[[native.mixin]]` row writes it.
+    pub target: String,
+    /// The link's id for horizon-mixins, in the patch crate.
+    pub id: String,
+    /// The expression that builds its `mod_vocab::line_up::Link::parts`.
+    pub parts: String,
 }
 
 /// The patch crate's library source and the copies in it.
@@ -35,6 +51,8 @@ pub struct PatchCrate {
     /// resolve against the mirror of its own crate.
     pub libs: Vec<(String, String)>,
     pub patched: Vec<Patched>,
+    /// The links, in the order of [`Extras::links`].
+    pub linked: Vec<Linked>,
 }
 
 /// A `[[native.module]]`: Rust items emitted as a module of the mirror of the module `file`
@@ -95,6 +113,11 @@ pub struct Extras {
     /// The identifiers the rows' helpers and bindings use: a lower crate's mirror keeps a module's
     /// `use` only if a copied body or one of these names it.
     pub idents: BTreeSet<String>,
+    /// A target for each `HEAD` or `RETURN` row that gets a copy of its own, which calls the
+    /// function's next change ([`links`] says which rows can).
+    pub links: Vec<String>,
+    /// The other targets whose copies join their function's line instead of being installed.
+    pub lined: BTreeSet<String>,
 }
 
 /// Why a target can't be copied out: a named refusal, never a game rebuild.
@@ -847,7 +870,9 @@ pub fn generate(
     let mut refusals = Vec::new();
     let mut trees: BTreeMap<String, Tree> = BTreeMap::new();
     let mut patched = Vec::new();
-    let unique: BTreeSet<&String> = targets.iter().collect();
+    let mut linked: Vec<Option<Linked>> = vec![None; extras.links.len()];
+    let whole: BTreeSet<&String> = targets.iter().collect();
+    let unique: BTreeSet<&String> = targets.iter().chain(&extras.links).collect();
     // The loops whose generic function a row targets: their entries' copies call the copy.
     let generic_copied: BTreeSet<&str> = extras
         .loops
@@ -913,15 +938,44 @@ pub fn generate(
         let install = format_ident!("__fnr_install_{}", name);
         let constructor = format_ident!("__fnr_{}", name);
         let module_path = found.module.split("::").skip(1).collect::<Vec<_>>();
+        let here = format!("{patch_name}::{}", module_path.join("::"));
+        let numbers: Vec<usize> = (extras.links.iter().enumerate())
+            .filter(|(_, link)| *link == target)
+            .map(|(number, _)| number)
+            .collect();
+        let lined = extras.lined.contains(target) || !numbers.is_empty();
+        let mut chained = Vec::new();
         let (copy, id, install) = match &found.owner {
             None => {
                 node.own.insert(name.to_string());
                 node.own.insert(install.to_string());
+                let tag = name.to_string();
                 // The extern a lower crate is named by is its library's name (`mod_render`), not
                 // its folder's (`horizon_mod_render`).
                 let original: syn::Path =
                     syn::parse_str(&original_path(&source.libraries, &found.module))
                         .expect("a module path");
+                if lined {
+                    chained.push(put(&tag, &quote!(#original::#constructor), &quote!(#name)));
+                }
+                for number in numbers {
+                    let link = line_up::items(&sig, number, (&name, &tag), false, &quote!(#name));
+                    let [own, next] = &link.signatures;
+                    let [call, forwarded] = &link.bodies;
+                    let link_name = &link.name;
+                    chained.push(quote! {
+                        #(#attrs)*
+                        pub #own { #call }
+                        #[doc(hidden)]
+                        #next { #forwarded }
+                    });
+                    chained.push(link_parts(&tag, &link, &quote!(#link_name)));
+                    linked[number] = Some(Linked {
+                        target: target.clone(),
+                        id: format!("{here}::{link_name}"),
+                        parts: format!("{here}::{}()", link.parts),
+                    });
+                }
                 (
                     quote! {
                         #(#attrs)*
@@ -971,15 +1025,8 @@ pub fn generate(
                 let generics = &owner.generics;
                 let (impl_generics, type_generics, where_clause) = generics.split_for_impl();
                 // A trait declaration takes no patterns: its parameters are renamed.
-                let mut declared = sig.clone();
-                for (index, input) in declared.inputs.iter_mut().enumerate() {
-                    if let syn::FnArg::Typed(typed) = input {
-                        let fresh = format_ident!("__a{index}");
-                        *typed.pat = syn::parse_quote!(#fresh);
-                    }
-                }
+                let declared_copy = declared(&sig);
                 sig.constness = None;
-                sized_self(&mut declared);
                 // `Game<'_>` and `Game<'g>` alike are named with elided lifetimes in expressions.
                 let mut elided = (**self_ty).clone();
                 struct Elide;
@@ -993,11 +1040,7 @@ pub fn generate(
                 syn::visit_mut::VisitMut::visit_type_mut(&mut Elide, &mut elided);
                 let trait_args: Vec<_> = generics.lifetimes().map(|_| quote!('_)).collect();
                 let installer = (!loop_generic).then(|| {
-                    let trait_ref = if trait_args.is_empty() {
-                        quote!(#trait_name)
-                    } else {
-                        quote!(#trait_name<#(#trait_args),*>)
-                    };
+                    let trait_ref = trait_ref(&trait_name, &trait_args);
                     quote! {
                         #[doc(hidden)]
                         #[allow(non_snake_case)]
@@ -1006,22 +1049,73 @@ pub fn generate(
                         }
                     }
                 });
+                let tag = format!(
+                    "{owner_name}_{}{name}",
+                    source_trait_name
+                        .as_ref()
+                        .map_or(String::new(), |tr| format!("as_{tr}_"))
+                );
+                if lined {
+                    let trait_ref = trait_ref(&trait_name, &trait_args);
+                    chained.push(put(
+                        &tag,
+                        &quote!(<#elided>::#constructor),
+                        &quote!(<#elided as #trait_ref>::#method),
+                    ));
+                }
+                let mut link_ids = Vec::new();
+                for number in numbers {
+                    let body = quote!(<Self as #trait_name #type_generics>::#method);
+                    let link = line_up::items(&sig, number, (&name, &tag), true, &body);
+                    let [own, next] = &link.signatures;
+                    let [call, forwarded] = &link.bodies;
+                    let link_name = &link.name;
+                    let link_trait = format_ident!("__Fnr_link_{}_{}", number, tag);
+                    let declared = link.signatures.each_ref().map(declared);
+                    chained.push(quote! {
+                        #[doc(hidden)]
+                        #[allow(non_camel_case_types)]
+                        pub trait #link_trait #impl_generics #where_clause {
+                            #(#declared;)*
+                        }
+                        impl #impl_generics #link_trait #type_generics for #self_ty #where_clause {
+                            #(#attrs)*
+                            #own { #call }
+                            #next { #forwarded }
+                        }
+                    });
+                    let link_ref = trait_ref(&link_trait, &trait_args);
+                    chained.push(link_parts(
+                        &tag,
+                        &link,
+                        &quote!(<#elided as #link_ref>::#link_name),
+                    ));
+                    link_ids.push((number, link_trait, link_name.clone(), link.parts.clone()));
+                }
                 let id_type = plain_spaces(&elided.to_token_stream().to_string());
-                let id_trait = plain_spaces(&{
-                    let generics_args: Vec<_> =
-                        generics.lifetimes().map(|l| l.lifetime.clone()).collect();
-                    if generics_args.is_empty() {
-                        quote!(#trait_name).to_string()
-                    } else {
-                        quote!(#trait_name<#(#generics_args),*>).to_string()
-                    }
-                });
+                let id_trait = |name: &syn::Ident| {
+                    let lifetimes: Vec<_> = (generics.lifetimes())
+                        .map(|l| l.lifetime.to_token_stream())
+                        .collect();
+                    plain_spaces(&trait_ref(name, &lifetimes).to_string())
+                };
+                for (number, link_trait, link_name, parts) in link_ids {
+                    linked[number] = Some(Linked {
+                        target: target.clone(),
+                        id: format!(
+                            "{here}::<{id_type} as {}>::{link_name}",
+                            id_trait(&link_trait)
+                        ),
+                        parts: format!("{here}::{parts}()"),
+                    });
+                }
+                let id_trait = id_trait(&trait_name);
                 (
                     quote! {
                         #[doc(hidden)]
                         #[allow(non_camel_case_types)]
                         pub trait #trait_name #impl_generics #where_clause {
-                            #declared;
+                            #declared_copy;
                         }
                         impl #impl_generics #trait_name #type_generics for #self_ty #where_clause {
                             #(#attrs)*
@@ -1039,12 +1133,19 @@ pub fn generate(
             }
         };
         node.copies.push(copy);
-        patched.push(Patched {
-            target: target.clone(),
-            id,
-            install: (!loop_generic)
-                .then(|| format!("{patch_name}::{}::{install}()", module_path.join("::"))),
-        });
+        node.copies.extend(chained);
+        // The copy at the end of a line of links alone is the game's own body.
+        if whole.contains(target) {
+            let core = install
+                .to_string()
+                .replacen("__fnr_install_", "__fnr_last_", 1);
+            patched.push(Patched {
+                target: target.clone(),
+                id,
+                install: (!loop_generic).then(|| format!("{here}::{install}()")),
+                parts: (lined && !loop_generic).then(|| format!("{here}::{core}()")),
+            });
+        }
     }
     for module in &extras.modules {
         match support_module(&source, module) {
@@ -1171,7 +1272,88 @@ pub fn generate(
             .map(|t| refuse(t, "E_MIXIN_SOURCE", why.clone()))
             .collect());
     }
-    Ok(PatchCrate { libs, patched })
+    Ok(PatchCrate {
+        libs,
+        patched,
+        linked: linked.into_iter().flatten().collect(),
+    })
+}
+
+/// `name` with its lifetime arguments.
+fn trait_ref(
+    name: &syn::Ident,
+    lifetimes: &[proc_macro2::TokenStream],
+) -> proc_macro2::TokenStream {
+    if lifetimes.is_empty() {
+        quote!(#name)
+    } else {
+        quote!(#name<#(#lifetimes),*>)
+    }
+}
+
+/// `sig` as a trait declares it, which takes no patterns: its parameters are renamed.
+fn declared(sig: &syn::Signature) -> syn::Signature {
+    let mut declared = sig.clone();
+    for (index, input) in declared.inputs.iter_mut().enumerate() {
+        if let syn::FnArg::Typed(typed) = input {
+            let fresh = format_ident!("__a{index}");
+            *typed.pat = syn::parse_quote!(#fresh);
+        }
+    }
+    sized_self(&mut declared);
+    declared
+}
+
+/// How a line's first change is installed through the game's `constructor`, and the parts of
+/// `copy`, the function's whole copy.
+fn put(
+    tag: &str,
+    constructor: &proc_macro2::TokenStream,
+    copy: &proc_macro2::TokenStream,
+) -> proc_macro2::TokenStream {
+    let put = format_ident!("__fnr_put_{}", tag);
+    let last = format_ident!("__fnr_last_{}", tag);
+    quote! {
+        #[allow(non_snake_case)]
+        fn #put(first: *mut ()) -> bool {
+            // SAFETY: `mod_vocab::line_up` passes the address of a change of this same function,
+            // which has the type its constructor takes.
+            #constructor(unsafe { ::core::mem::transmute::<*mut (), _>(first) })
+        }
+        #[doc(hidden)]
+        #[allow(non_snake_case)]
+        pub fn #last() -> (*mut (), fn(*mut ()) -> bool) {
+            (#copy as *mut (), #put)
+        }
+    }
+}
+
+/// The cell and the parts function of a link whose patched function is `enter`.
+fn link_parts(
+    tag: &str,
+    link: &line_up::Items,
+    enter: &proc_macro2::TokenStream,
+) -> proc_macro2::TokenStream {
+    let put = format_ident!("__fnr_put_{}", tag);
+    let line_up::Items {
+        parts,
+        cell,
+        cell_name,
+        ..
+    } = link;
+    quote! {
+        #[allow(non_upper_case_globals)]
+        #cell
+        #[doc(hidden)]
+        #[allow(non_snake_case)]
+        pub fn #parts() -> (
+            *mut (),
+            &'static ::core::sync::atomic::AtomicPtr<()>,
+            fn(*mut ()) -> bool,
+        ) {
+            (#enter as *mut (), &#cell_name, #put)
+        }
+    }
 }
 
 /// The loop function's signature `sig` with its slot type parameter replaced by the slots `slots`

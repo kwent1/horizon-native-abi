@@ -9,6 +9,9 @@ use std::sync::{Arc, OnceLock};
 use serde_json::{Map, Value};
 use std::time::Duration;
 
+#[doc(hidden)]
+pub mod line_up;
+
 mod generated_host {
     include!(concat!(env!("OUT_DIR"), "/mod_api_generated_host.rs"));
 }

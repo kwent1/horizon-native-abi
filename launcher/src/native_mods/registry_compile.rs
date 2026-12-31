@@ -819,7 +819,10 @@ pub(super) fn compile(
     super::library_record::stamp(&library, sdk.commit(), &patch_name, "0", true)?;
     super::library_record::note_patches(
         &library,
-        patch.as_ref().map_or(&[], |patch| patch.targets.as_slice()),
+        &patch
+            .as_ref()
+            .map(|patch| patch.targets.clone())
+            .unwrap_or_default(),
     )?;
     runtime.push(library);
     // Each built library with the SDK providers linked into it: the shared library's when several

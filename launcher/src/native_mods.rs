@@ -3779,7 +3779,14 @@ fn pipeline(
                 patching,
             )
         };
-        let whole = (route, prebuilt::Patching::default());
+        let shared_functions = ready::functions(&ready);
+        let whole = (
+            route,
+            prebuilt::Patching {
+                only: None,
+                shared_functions: Some(&shared_functions),
+            },
+        );
         // Some of the mods, given as places in `resolution.order`, on the same route and into
         // the same folders, so that only what changed compiles again.
         let compile_some = |places: &[usize]| -> Result<(), Stopped> {
@@ -3862,7 +3869,7 @@ fn pipeline(
                     authorization.explicit.set(explicit);
                     let (_, libraries) = compile(
                         approval::Compilation::Build,
-                        (route, prebuilt::Patching { only: Some(id) }),
+                        (route, prebuilt::Patching::for_mod(id)),
                         &projects,
                         &chosen,
                         &resolution,
