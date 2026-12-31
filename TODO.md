@@ -42,7 +42,7 @@ The generated path was slower in all three fixtures. The catalog measures emitte
 
 ## Phase 2 — Complete public API coverage
 
-**Status on 31 December** — The generator now binds all 37 methods that were partial, unsupported, excluded or denied: 3,492 generated, 31 local, none left over. Those items stay open until each has the tests it names. The audit reports 34 public declarations that still do not cross to a separate library. They come from five causes, listed as `missing` in [native-coverage.toml](crates/horizon-mod-api-gen/native-coverage.toml).
+**Status on 31 December** — The generator now binds all 37 methods that were partial, unsupported, excluded or denied: 3,492 generated, 31 local, none left over. Those items stay open until each has the tests it names. The audit finds no public declaration left that works in a mod built with the game but not in a separate library. What needs no call of its own, or stays pinned on purpose, is listed with its reason in [native-coverage.toml](crates/horizon-mod-api-gen/native-coverage.toml).
 
 Use [coverage.tsv](prototype/coverage.tsv) as the work queue. Start with the [guest generator](crates/horizon-mod-api-gen/src/wire/calls.rs), [host generator](crates/horizon-mod-api-gen/src/wire/host.rs) and [bridge tests](crates/horizon-mod-native-bridge/src/host/tests.rs). Fix the shared cause for each group. Regenerate the inventory and explain every status change.
 

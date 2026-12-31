@@ -14,61 +14,6 @@
 # See what everything else is: cargo run -p horizon-mod-api-gen --example native_coverage -- OUT.tsv
 
 [[declaration]]
-class = "missing"
-why = "`add_biome_mapper_type` is hidden and has no `#[access]`: a separate library runs the default body, which panics."
-ids = [
-    "trait:BiomeMapper",
-    "trait:BiomeMapperType",
-    "skipped:DimensionsRegistrar::add_biome_mapper_type",
-]
-
-[[declaration]]
-class = "missing"
-why = "`hit_host` is hidden and has no `#[access]`: in a separate library `level.hit()` and `hit_mut()` answer None, and with them everything read through a `LivingView`."
-ids = [
-    "trait:HitHost",
-    "skipped:LevelRandomHost::hit_host",
-    "skipped:LevelRandomHost::hit_host_mut",
-    "handle:LevelRandomHost::hit",
-    "handle:LevelRandomHost::hit_mut",
-    "handle:LivingView::absorption",
-    "handle:LivingView::attribute_value",
-    "handle:LivingView::effect",
-    "handle:LivingView::effects",
-    "handle:LivingView::entity",
-    "handle:LivingView::health",
-    "handle:LivingView::holder",
-    "handle:LivingView::id",
-    "handle:LivingView::kind",
-    "handle:LivingView::max_health",
-    "handle:LivingView::no_ai",
-    "handle:LivingView::potion_affected",
-    "handle:LivingView::with_hand_item",
-]
-
-[[declaration]]
-class = "missing"
-why = "The game installs the profiler's provider in its own image only: in a separate library the scope is never recorded."
-ids = [
-    "fn:profiling::guard",
-]
-
-[[declaration]]
-class = "missing"
-why = "A wasm guest takes the game's registry slots and ticket controllers as they come. A native library checks them against its own empty tables and refuses every one, so a call that carries a registry key fails."
-ids = [
-    "guest:entity/types.rs",
-    "guest:wire/wire_types.rs",
-]
-
-[[declaration]]
-class = "missing"
-why = "An attachment type without a codec cannot cross. A wasm guest refuses to query one; a native library skips that check."
-ids = [
-    "guest:entity/attachment_query.rs",
-]
-
-[[declaration]]
 class = "local"
 why = "Arithmetic, the same in either image."
 ids = [
@@ -87,6 +32,28 @@ class = "local"
 why = "The resolver stays in the mod's library, which asks it for the whole chunk and sends the answers through the hidden `__native_fill`."
 ids = [
     "method:ChunkBiomes::fill_biomes_from_noise",
+]
+
+[[declaration]]
+class = "local"
+why = "Asks the game whether the hit has that entity, then builds the view here: each of its reads is a call."
+ids = [
+    "method:HitHost::causing",
+    "method:HitHost::victim",
+]
+
+[[declaration]]
+class = "local"
+why = "Opens and closes the game's scope through the hidden `ProfilerCalls`, which the catalog holds."
+ids = [
+    "fn:profiling::guard",
+]
+
+[[declaration]]
+class = "local"
+why = "A WebAssembly mod keeps the registry slots and ticket controllers the game sent. So does a native library, by `native_calls::separate`: that file stays split because its text is part of every published call's hash."
+ids = [
+    "guest:wire/wire_types.rs",
 ]
 
 [[declaration]]
