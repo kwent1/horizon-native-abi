@@ -144,6 +144,22 @@ Generate the registry-only Cargo.lock for one native mod, without executing mod 
 
 MCP: `native_lock`.
 
+## `horizon-launcher native-pack`
+
+Make ready-made native mods: compile each one for this computer's platform and put the result into its .hmod, so that players install it without Rust and without compiling.
+
+    horizon-launcher native-pack --output <DIR> <FOLDER>
+
+- `FOLDER`: A mod folder, a folder of them, or a .hmod
+- `--output`: Where the finished .hmod files go
+- `--version`: The installed version to make the mods for (default: the newest installed one)
+- `--add`: Also take the ready-made builds of this .hmod of the same mod, made on another platform or for another version of the game. Can be given more than once
+- `--without-source`: Leave the source out: the mod then plays only on the versions it has builds for
+- `--trust-native-code`: Approve compiling these mods and the crates they use, this once
+- `--verbose`: Print each command and its full output
+
+MCP: `native_pack`.
+
 ## `horizon-launcher native-build`
 
 Native mods (docs/modding/src/how-to/native-mods.md): compile flat Rust mod projects against the instance's exact Horizon source revision with the launcher's own Rust, as the version the instance then plays. Not sandboxed: the mods' code runs with your rights.
