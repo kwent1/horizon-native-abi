@@ -29,22 +29,6 @@ head; head must be on `main` or a same-repository `astra/*` branch. No fork PRs,
 moving branch inputs, upstream source or release-artifact fallbacks. Do not dispatch while another
 owner acceptance is consuming the Mac budget. This is a manual gate, **not** an automatic PR check.
 
-**Temporary owner-approved hosted bootstrap (remove after the attempt):** the workflow
-accepts only the first creation push of `astra/frame-regression-trial62` on
-`kwent1/horizon-native-abi`, not updates, other branches, force pushes, deletions,
-reruns, PRs, or forks. Its before/main is the reviewed
-`044222c05e4ce91c23653e7528e6ed951228537c`; after is the distinct immutable
-push-event commit. The driver verifies that exact trial branch tip, checkout,
-ancestry and common inputs. Both release games are built from those commits
-without changing game source; only this test harness differs, so this is
-a no-production-change feasibility/noise trial, not evidence of an optimization.
-Do not recreate the trial branch or rerun the hosted job. After the one attempt
-has settled, restore the previously reviewed manual-only tree (remove the push
-stanza, job guard and event-pins changes, along with this note and temporary tests)
-with a normal fast-forward commit on the same branch. That push cannot allocate
-another frame-comparison Mac runner. Leave manual main dispatch unchanged. Do
-not merge the draft or publish the bootstrap when another owner acceptance is running.
-
 **Before merge:** `gh workflow run --ref <feature-branch>` cannot bootstrap an unregistered workflow
 and the guard intentionally rejects non-main controls. For a separately authorized draft trial, use a
 fresh disposable Apple Silicon Mac, a clean full clone of the fork with its remote-tracking branches,

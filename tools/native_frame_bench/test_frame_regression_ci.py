@@ -36,59 +36,6 @@ class ReportContract(unittest.TestCase):
         self.assertEqual((accepted['evidence']['witness_sweeps'], accepted['evidence']['witness_gates']), (5, 15))
 
 
-class TrialEvents(unittest.TestCase):
-    def setup_event(self):
-        target = 'b' * 40
-        env = {'GITHUB_REPOSITORY': ci.ORIGIN, 'GITHUB_EVENT_NAME': 'push',
-               'GITHUB_REF': ci.TRIAL_REF, 'GITHUB_SHA': target, 'GITHUB_RUN_ATTEMPT': '1'}
-        event = {'repository': {'full_name': ci.ORIGIN}, 'ref': ci.TRIAL_REF,
-                 'created': True, 'deleted': False, 'forced': False,
-                 'before': '0' * 40, 'after': target}
-        return env, event
-
-    def test_new_trial_branch_pins_distinct_immutable_revisions(self):
-        env, event = self.setup_event()
-        # User-supplied/manual inputs must never affect a push's revision pair.
-        event['inputs'] = {'base_sha': 'c' * 40, 'head_sha': 'd' * 40}
-        self.assertEqual(ci.event_revisions(env, event), (ci.TRIAL_BASE, 'b' * 40, ci.TRIAL_BASE))
-
-    def test_only_creation_push_on_exact_branch_first_attempt(self):
-        for updates in ({'created': False}, {'deleted': True}, {'forced': True},
-                        {'created': 'true'}, {'before': 'f' * 40}, {'after': 'e' * 40},
-                        {'ref': 'refs/heads/astra/elsewhere'},
-                        {'repository': {'full_name': 'fork/horizon-native-abi'}},
-                        {'after': None}, {'created': None}):
-            with self.subTest(updates=updates), self.assertRaises(ci.Invalid):
-                env, event = self.setup_event()
-                ci.event_revisions(env, dict(event, **updates))
-        for updates in ({'GITHUB_REF': 'refs/heads/astra/frame-regression-trial62-copy'},
-                        {'GITHUB_REF': 'refs/heads/main'},
-                        {'GITHUB_REF': 'refs/pull/1/merge'},
-                        {'GITHUB_EVENT_NAME': 'pull_request'},
-                        {'GITHUB_SHA': 'main'}, {'GITHUB_SHA': '0' * 40},
-                        {'GITHUB_REPOSITORY': 'fork/horizon-native-abi'},
-                        {'GITHUB_RUN_ATTEMPT': '2'}, {'GITHUB_RUN_ATTEMPT': None}):
-            with self.subTest(updates=updates), self.assertRaises(ci.Invalid):
-                env, event = self.setup_event()
-                ci.event_revisions(dict(env, **updates), event)
-
-    def test_reviewed_main_manual_dispatch_contract_is_preserved(self):
-        env = {'GITHUB_REPOSITORY': ci.ORIGIN, 'GITHUB_EVENT_NAME': 'workflow_dispatch',
-               'GITHUB_REF': 'refs/heads/main', 'GITHUB_SHA': '9' * 40, 'GITHUB_RUN_ATTEMPT': '2'}
-        event = {'repository': {'full_name': ci.ORIGIN},
-                 'inputs': {'base_sha': 'a' * 40, 'head_sha': 'b' * 40}}
-        self.assertEqual(ci.event_revisions(env, event), ('a' * 40, 'b' * 40, '9' * 40))
-        for inputs in (None, {}, {'base_sha': 'main', 'head_sha': 'b' * 40},
-                       {'base_sha': 'a' * 40, 'head_sha': 'a' * 40},
-                       {'base_sha': '0' * 40, 'head_sha': 'a' * 40},
-                       {'base_sha': ['a' * 40], 'head_sha': 'b' * 40}):
-            with self.subTest(inputs=inputs), self.assertRaises(ci.Invalid):
-                ci.event_revisions(env, dict(event, inputs=inputs))
-        with self.assertRaises(ci.Invalid):
-            ci.event_revisions(dict(env, GITHUB_REF=ci.TRIAL_REF), event)
-
-
-
 class Fixture(unittest.TestCase):
     def setUp(self):
         self.work = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
@@ -159,33 +106,6 @@ class Fixture(unittest.TestCase):
             self.assertEqual(list(self.scratch.iterdir()), [])
             self.assertEqual(self.git('worktree', 'list', '--porcelain').count('worktree '), 1)
             self.assertFalse((self.repo / '.local').exists())
-
-    def test_trial_event_pins_checks_exact_git_ancestry_and_remote_trial_tip(self):
-        tracking = 'refs/remotes/origin/' + ci.TRIAL_REF.removeprefix('refs/heads/')
-        self.git('update-ref', tracking, self.after)
-        event_file = self.work / 'event.json'
-        event_file.write_text(json.dumps({'repository': {'full_name': ci.ORIGIN}, 'ref': ci.TRIAL_REF,
-                    'created': True, 'deleted': False, 'forced': False,
-                    'before': '0' * 40, 'after': self.after}))
-        env = {'GITHUB_REPOSITORY': ci.ORIGIN, 'GITHUB_EVENT_NAME': 'push',
-               'GITHUB_REF': ci.TRIAL_REF, 'GITHUB_SHA': self.after, 'GITHUB_RUN_ATTEMPT': '1',
-               'GITHUB_EVENT_PATH': str(event_file)}
-        with patch.object(ci, 'TRIAL_BASE', self.base):
-            pins = ci.event_pins(self.repo, env)
-            self.assertEqual(pins, {'before': self.base, 'after': self.after, 'main': self.base,
-                                    'rust': '1.99.1', 'java': 25})
-            # Being reachable from *some* astra branch is insufficient if the
-            # exact authorized branch tip was changed before checkout.
-            self.git('update-ref', tracking, self.base)
-            with self.assertRaisesRegex(ci.Invalid, 'trial branch no longer points'):
-                ci.event_pins(self.repo, env)
-            self.git('update-ref', tracking, self.after)
-            self.git('update-ref', 'refs/remotes/origin/main', self.after)
-            # A valid baseline ancestor may stay pinned when main advances.
-            self.assertEqual(ci.event_pins(self.repo, env), pins)
-            self.git('checkout', '--detach', self.base)
-            with self.assertRaisesRegex(ci.Invalid, 'checkout is not the immutable workflow revision'):
-                ci.event_pins(self.repo, env)
 
     def test_real_process_pipeline_and_private_cleanup(self):
         self.assertEqual(self.compare(), 0)

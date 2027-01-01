@@ -1,9 +1,6 @@
 name: Native ABI whole-game frame regression
-# TEMPORARY owner-approved one-time trial. Remove the push stanza and all trial
-# guard/input changes after the first hosted attempt; do not rerun or recreate the branch.
+# Manual activation only: no Mac jobs on pushes, ordinary PRs or forks. See tools/native_frame_bench/FRAME_REGRESSION.md.
 on:
-  push:
-    branches: ['astra/frame-regression-trial62']
   workflow_dispatch:
     inputs:
       base_sha:
@@ -22,15 +19,12 @@ concurrency:
   cancel-in-progress: false
 jobs:
   compare:
-    if: >-
-      github.repository == 'kwent1/horizon-native-abi' &&
-      ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
-      (github.event_name == 'push' && github.ref == 'refs/heads/astra/frame-regression-trial62' &&
-       github.event.created == true && github.event.deleted == false && github.event.forced == false &&
-       github.event.before == '0000000000000000000000000000000000000000' &&
-       github.event.after == github.sha && github.run_attempt == '1'))
+    if: github.repository == 'kwent1/horizon-native-abi' && github.ref == 'refs/heads/main'
     runs-on: macos-26
     timeout-minutes: 340
+    env:
+      BEFORE: ${{ inputs.base_sha }}
+      AFTER: ${{ inputs.head_sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -48,7 +42,8 @@ jobs:
           set -euo pipefail
           test "$RUNNER_ARCH" = ARM64
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          python3 -B tools/native_frame_bench/frame_regression_ci.py event-pins >> "$GITHUB_OUTPUT"
+          python3 -B tools/native_frame_bench/frame_regression_ci.py pins \
+            --base-sha "$BEFORE" --head-sha "$AFTER" --main-sha "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
@@ -69,10 +64,6 @@ jobs:
           python3 -B -m unittest discover -s tools/native_frame_bench -p 'test_frame_regression*.py'
       - name: Compare both release games on this Mac
         shell: bash
-        env:
-          BEFORE: ${{ steps.pins.outputs.before }}
-          AFTER: ${{ steps.pins.outputs.after }}
-          MAIN: ${{ steps.pins.outputs.main }}
         run: |
           set -euo pipefail
           umask 077
@@ -80,7 +71,7 @@ jobs:
           trap 'rm -rf -- "$output"' EXIT
           rc=0
           python3 -B tools/native_frame_bench/frame_regression_ci.py run \
-            --base-sha "$BEFORE" --head-sha "$AFTER" --main-sha "$MAIN" \
+            --base-sha "$BEFORE" --head-sha "$AFTER" --main-sha "$GITHUB_SHA" \
             --scratch "$RUNNER_TEMP" --report "$output/aggregate.json" || rc=$?
           if [[ -f "$output/aggregate.json" ]]; then
             {

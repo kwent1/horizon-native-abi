@@ -26,11 +26,6 @@ WITNESS = 'tools/native_frame_bench/frame_witness.rs'
 # This standalone, reviewed test-only source is the ONE intentional overlay.
 WITNESS_SHA = '60db6c06e375aef0bebad9e5257380129ad38b0d2162347a231aac3cfccf5174'
 ORIGIN = 'kwent1/horizon-native-abi'
-# Temporary bootstrap: exactly the explicitly approved branch creation, once.
-# Remove together with the workflow's push stanza after the trial.
-TRIAL_REF = 'refs/heads/astra/frame-regression-trial62'
-TRIAL_BASE = '044222c05e4ce91c23653e7528e6ed951228537c'
-ZERO_SHA = '0' * 40
 SHA = re.compile(r'[0-9a-f]{40}')
 DIGEST = re.compile(r'[0-9a-f]{64}')
 
@@ -46,60 +41,6 @@ def git(repo, *args, check=True):
 
 def ancestor(repo, old, new):
     return git(repo, 'merge-base', '--is-ancestor', old, new, check=False).returncode == 0
-
-
-def event_revisions(env, event):
-    """Normalize only a reviewed manual event or this one branch-creation push.
-
-    Reject updates, deletions, force pushes, rerun attempts, and moving refs.
-    A push never accepts manual input SHAs: the immutable event target is after.
-    """
-    if (env.get('GITHUB_REPOSITORY') != ORIGIN
-            or not isinstance(event, dict)
-            or not isinstance(event.get('repository'), dict)
-            or event['repository'].get('full_name') != ORIGIN):
-        raise Invalid('workflow event belongs to the wrong repository')
-    sha, ref = env.get('GITHUB_SHA', ''), env.get('GITHUB_REF')
-    if not isinstance(sha, str) or not SHA.fullmatch(sha) or sha == ZERO_SHA:
-        raise Invalid('expected immutable workflow commit')
-    kind = env.get('GITHUB_EVENT_NAME')
-    if kind == 'workflow_dispatch' and ref == 'refs/heads/main':
-        inputs = event.get('inputs')
-        if not isinstance(inputs, dict):
-            raise Invalid('manual comparison requires before and after inputs')
-        before, after = inputs.get('base_sha'), inputs.get('head_sha')
-        main = sha
-    elif (kind == 'push' and ref == TRIAL_REF
-          and event.get('ref') == TRIAL_REF
-          and event.get('created') is True and event.get('deleted') is False
-          and event.get('forced') is False and event.get('before') == ZERO_SHA
-          and event.get('after') == sha and env.get('GITHUB_RUN_ATTEMPT') == '1'):
-        before, after, main = TRIAL_BASE, sha, TRIAL_BASE
-    else:
-        raise Invalid('workflow event is outside the approved comparison scope')
-    if (not all(isinstance(oid, str) and SHA.fullmatch(oid) and oid != ZERO_SHA
-                for oid in (before, after, main)) or before == after):
-        raise Invalid('expected distinct full reviewed revision SHAs')
-    return before, after, main
-
-
-def event_pins(repo, env):
-    try:
-        path = Path(env['GITHUB_EVENT_PATH'])
-        if not path.is_file() or path.stat().st_size > 8 << 20:
-            raise Invalid('invalid workflow event payload')
-        event = json.loads(path.read_bytes())
-    except (KeyError, ValueError, OSError, RecursionError) as error:
-        raise Invalid('invalid workflow event payload') from error
-    before, after, main = event_revisions(env, event)
-    if git(repo, 'rev-parse', 'HEAD').stdout.strip() != env['GITHUB_SHA'].encode():
-        raise Invalid('checkout is not the immutable workflow revision')
-    if env['GITHUB_EVENT_NAME'] == 'push':
-        tracking = 'refs/remotes/origin/' + TRIAL_REF.removeprefix('refs/heads/')
-        if git(repo, 'rev-parse', '--verify', tracking + '^{commit}', check=False).stdout.strip() != after.encode():
-            raise Invalid('trial branch no longer points to the reviewed event revision')
-    rust, java = plan(repo, before, after, main)
-    return {'before': before, 'after': after, 'main': main, 'rust': rust, 'java': java}
 
 
 def plan(repo, before, after, main):
@@ -447,10 +388,10 @@ def run_pair(repo, before, after, main, scratch, report):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=('event-pins', 'pins', 'run'))
-    parser.add_argument('--base-sha')
-    parser.add_argument('--head-sha')
-    parser.add_argument('--main-sha')
+    parser.add_argument('command', choices=('pins', 'run'))
+    parser.add_argument('--base-sha', required=True)
+    parser.add_argument('--head-sha', required=True)
+    parser.add_argument('--main-sha', required=True)
     parser.add_argument('--scratch', type=Path, help='existing private parent outside the checkout (run)')
     parser.add_argument('--report', type=Path, help='new destination for the public aggregate only (run)')
     args = parser.parse_args()
@@ -462,14 +403,6 @@ def main():
 
     signal.signal(signal.SIGALRM, expired)
     try:
-        if args.command == 'event-pins':
-            if any((args.base_sha, args.head_sha, args.main_sha, args.scratch, args.report)):
-                raise Invalid('event pins must come only from the validated workflow event')
-            for key, value in event_pins(ROOT, os.environ).items():
-                print(f'{key}={value}')
-            return 0
-        if not all((args.base_sha, args.head_sha, args.main_sha)):
-            parser.error('pins and run require --base-sha, --head-sha and --main-sha')
         if args.command == 'pins':
             pin, java_major = plan(ROOT, args.base_sha, args.head_sha, args.main_sha)
             print(f'rust={pin}\njava={java_major}')
