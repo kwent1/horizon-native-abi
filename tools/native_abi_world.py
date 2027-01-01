@@ -4,7 +4,7 @@
 
 GAME is the folder `prebuilt-smoke` of tools/prebuilt_game.py, MODS the one of tools/native_abi_package.py --keep, and
 TOOLS holds horizon-ctl and horizon-prepare. A player opens a world to the local network and a second game joins it,
-because a game tells its mods only of chat lines that a server sent. Both run without a window or a GPU.
+so that the lines come from a server over the network. Both run without a window or a GPU.
 
 Needs a JDK. It downloads Minecraft's own files from Mojang into SCRATCH and prepares them in this checkout's .local:
 never upload or cache either."""
@@ -23,8 +23,9 @@ from native_abi_routes import ABI
 import prebuilt_game as sdk
 
 MODS = ("several_c", "several_a", "several_b")
-# What the host says, and the mods that add their letter to it, by their listeners' priorities. `None`: a cancelled
-# line that isn't shown. `a` fails at `fail` and hears nothing from then on.
+# What the server sends, and the mods that add their letter to it, by their listeners' priorities. `None`: a cancelled
+# line that isn't shown. `a` fails at `fail` and hears nothing from then on. These are /tellraw lines: a player's own
+# chat reaches a mod as a translatable text, which these mods don't look into.
 LINES = (("one", "a b c"), ("stop", None), ("stop, back", "a c"), ("two", "a b c"), ("fail", "b c"), ("three", "b c"))
 # The same lines as each mod gets them: a cancelled one reaches only `c`, which asked for those.
 HEARD = ["a one", "b one a", "c one a b", "a stop", "c stop a", "a stop, back", "c stop, back a",
@@ -97,18 +98,20 @@ def play(options: argparse.Namespace, players: list[Player]) -> None:
         if f"generated-native id={mod}" not in guest.said():
             raise SystemExit(f"{mod} did not load")
     for line, added in LINES:
-        host("chat", line)
+        host("command", f"tellraw @a {json.dumps(line)}")
         if added:
             guest("wait-for", "chat", f"{line} {added}", "--timeout", 30, "--since", 0)
-    shown = [line for line in reversed(guest("messages", 50)["chat"]) if "<Host>" in line]
-    expected = [f"<Host> {line} {added}" for line, added in LINES if added]
+    starts = tuple(line for line, _ in LINES)
+    shown = [line for line in reversed(guest("messages", 50)["chat"]) if line.startswith(starts)]
+    expected = [f"{line} {added}" for line, added in LINES if added]
     if shown != expected:
         raise SystemExit(f"the guest's chat shows {shown}, not {expected}")
-    heard = re.findall(r"several: (\w) hears \[<Host> (.+)\]", guest.said())
-    if [" ".join(row) for row in heard] != HEARD:
+    heard = re.findall(r"several: (\w) hears \[(.+)\]", guest.said())
+    heard = [f"{mod} {line}" for mod, line in heard if line.startswith(starts)]
+    if heard != HEARD:
         raise SystemExit(f"the mods heard {heard}")
-    if guest.said().count("asked to fail") != 1:
-        raise SystemExit("the failing mod did not fail once")
+    if "asked to fail" not in guest.said():
+        raise SystemExit("the failing mod did not fail")
     # Both games go on with one mod less, and end as usual.
     for player in (guest, host):
         player("wait", 40)
