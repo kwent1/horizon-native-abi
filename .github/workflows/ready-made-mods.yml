@@ -72,6 +72,8 @@ jobs:
           sudo mkswap /mnt/more-swap && sudo swapon /mnt/more-swap
       - name: Build the game
         run: |
+          # The free Linux runner is memory-bound too; use the same cap as abi-other-mods.yml.
+          if [ "$RUNNER_OS" = Linux ]; then export CARGO_BUILD_JOBS=2; fi
           # The free Macs have 7 GB of memory.
           if [ "$RUNNER_OS" = macOS ]; then export CARGO_BUILD_JOBS=1; fi
           python tools/prebuilt_game.py build prebuilt
@@ -173,13 +175,13 @@ jobs:
       - name: What an author's Linux needs
         if: runner.os == 'Linux'
         run: sudo apt-get install -y --no-install-recommends build-essential pkg-config libasound2-dev libudev-dev
-      - run: python tools/ci/ready_made_check.py pack bin/horizon-launcher* prebuilt packages
+      - run: python tools/ci/ready_made_check.py pack "bin/horizon-launcher${{ runner.os == 'Windows' && '.exe' || '' }}" prebuilt packages
       - name: Make a second genuine source-less body-changing package
         if: runner.os != 'macOS'
-        run: python tools/ci/ready_made_policy_check.py pack-collision bin/horizon-launcher* prebuilt packages/collision
+        run: python tools/ci/ready_made_policy_check.py pack-collision "bin/horizon-launcher${{ runner.os == 'Windows' && '.exe' || '' }}" prebuilt packages/collision
       - name: Pack real Engine and Registry client groups using the same SDK
         if: inputs.groups && !inputs.macos
-        run: python tools/ci/ready_made_group_check.py pack bin/horizon-launcher* prebuilt packages/groups
+        run: python tools/ci/ready_made_group_check.py pack "bin/horizon-launcher${{ runner.os == 'Windows' && '.exe' || '' }}" prebuilt packages/groups
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: packages-${{ matrix.name }}
@@ -234,21 +236,21 @@ jobs:
             if [ "$RUNNER_OS" = macOS ] && ! "$tool" --version; then continue; fi
             if command -v "$tool"; then echo "$tool is still here"; exit 1; fi
           done
-      - run: python tools/ci/ready_made_check.py play bin/horizon-launcher* prebuilt packages
+      - run: python tools/ci/ready_made_check.py play "bin/horizon-launcher${{ runner.os == 'Windows' && '.exe' || '' }}" prebuilt packages
       - name: Strict prebuilt-only install, cache repair and refusal without compiling
         if: runner.os != 'macOS'
-        run: python tools/ci/prebuilt_only_check.py bin/horizon-launcher* prebuilt packages
+        run: python tools/ci/prebuilt_only_check.py "bin/horizon-launcher${{ runner.os == 'Windows' && '.exe' || '' }}" prebuilt packages
       - name: Check the positive control and eight refusal cases without compiling
         if: runner.os != 'macOS'
         run: |
           trace=()
           if [ "$RUNNER_OS" = Linux ]; then trace=(--strace /usr/bin/strace); fi
-          python tools/ci/ready_made_policy_check.py play bin/horizon-launcher* prebuilt packages \
+          python tools/ci/ready_made_policy_check.py play "bin/horizon-launcher${{ runner.os == 'Windows' && '.exe' || '' }}" prebuilt packages \
             foreign-packages packages/collision/line_collision-*.hmod "${trace[@]}"
       - name: Install, start and refuse complete client groups without Rust
         if: inputs.groups && !inputs.macos
         run: |
           trace=()
           if [ "$RUNNER_OS" = Linux ]; then trace=(--strace /usr/bin/strace); fi
-          python tools/ci/ready_made_group_check.py play bin/horizon-launcher* prebuilt packages/groups \
+          python tools/ci/ready_made_group_check.py play "bin/horizon-launcher${{ runner.os == 'Windows' && '.exe' || '' }}" prebuilt packages/groups \
             packages packages/collision/line_collision-*.hmod foreign-packages/groups "${trace[@]}"

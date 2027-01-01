@@ -591,14 +591,15 @@ class HostedWorkflow(unittest.TestCase):
         gate = "if: inputs.groups && !inputs.macos"
         self.assertIn(gate, pack)
         self.assertIn(gate, player)
-        self.assertIn("ready_made_group_check.py pack bin/horizon-launcher* prebuilt packages/groups", pack)
+        executable = "\"bin/horizon-launcher${{ runner.os == 'Windows' && '.exe' || '' }}\""
+        self.assertIn(f"ready_made_group_check.py pack {executable} prebuilt packages/groups", pack)
         self.assertIn("path: packages", pack)
         self.assertLess(pack.index("ready_made_policy_check.py pack-collision"),
                         pack.index("ready_made_group_check.py pack"))
         self.assertIn("path: foreign-packages", player)
         self.assertLess(player.index("Take Rust and the compilers away"),
                         player.index("ready_made_group_check.py play"))
-        self.assertIn("ready_made_group_check.py play bin/horizon-launcher* prebuilt packages/groups", player)
+        self.assertIn(f"ready_made_group_check.py play {executable} prebuilt packages/groups", player)
         self.assertIn("packages packages/collision/line_collision-*.hmod foreign-packages/groups", player)
         self.assertIn("--strace /usr/bin/strace", player)
         self.assertEqual(sdk.count("python tools/prebuilt_game.py build prebuilt"), 1)
