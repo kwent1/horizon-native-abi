@@ -525,6 +525,11 @@ def clone_sdk(source, destination, changed, transform):
 def new_player(launcher, client_sdk, sdk_dir, home, package):
     player = role_computer(launcher, client_sdk, sdk_dir, home, rust=False)
     strict.offline_player_environment(player, home)
+    # Like the strict negative/group witness, use a deliberately non-HTTPS distribution base.
+    # The launcher rejects it before refreshing signed lists; a valid HTTPS loopback base still
+    # attempts DNS during every fresh native command. This developer SDK is already local. The
+    # network guard, blocked proxy and empty tool homes remain in place to detect or block fallback.
+    player.environment["HORIZON_DIST"] = "http://localhost:9/{tag}/{file}"
     # A refusal may select one changed archive among many siblings. Stage just
     # that file, then use the same manifest-ID enablement as the owner's player.
     with tempfile.TemporaryDirectory(dir=home, prefix="selected-") as folder:
@@ -614,8 +619,38 @@ def installation_state(player):
     selected = json.loads(settings.read_text(encoding="utf-8")) if settings.is_file() else {}
     # Granting native trust may write unrelated settings. The instance/version
     # selection itself must not change on a dedicated export refusal.
-    state["selection"] = {key: selected.get(key) for key in ("selected", "following", "selected_instance")}
+    state["selection"] = {key: selected.get(key) for key in ("selected", "following", "instance", "selected_instance")}
     return state
+
+
+def state_changes(before, after):
+    """Report the exact changed inventory keys without dumping settings or file contents."""
+    return {"added": sorted(after.keys() - before.keys()),
+            "removed": sorted(before.keys() - after.keys()),
+            "changed": sorted(key for key in before.keys() & after.keys() if before[key] != after[key])}
+
+
+def refusal_baseline(player, network_guard):
+    # Computer stages the required registry report but intentionally omits the optional command
+    # report. The real launcher's readiness check takes preparation locks before deciding that
+    # this scratch base lacks a pinned server jar to repair the optional report from. Let the
+    # genuine installed-version check do that first; don't mistake those empty lock files for
+    # installation side effects of the refused export. No other change is accepted here.
+    before = installation_state(player)
+    base = player.home / "versions" / positive.VERSION / ".local"
+    locks = (base / ".horizon-prepare.lock",
+             base / "horizon-client" / positive.lab.VERSION / ".horizon-prepare.lock")
+    expected = dict(before)
+    empty_digest = hashlib.sha256(b"").hexdigest()
+    for lock in locks:
+        key = str(lock.relative_to(player.home))
+        require(expected.setdefault(key, empty_digest) == empty_digest, f"nonempty preparation lock: {key}")
+    output = run_player(player, ["versions", "--installed"], success=True, network_guard=network_guard)
+    require("prepared" in output and "not prepared" not in output, "scratch base was not prepared")
+    after = installation_state(player)
+    require(after == expected,
+            f"base readiness changed more than its empty preparation locks: {state_changes(expected, after)}")
+    return after
 
 
 def play_server(launcher, client, server, package, build, root, network_guard):
@@ -644,15 +679,16 @@ def play_client(launcher, client, package, build, root, network_guard):
 
 def refuse(launcher, client, sdk_dir, package, root, reasons, strict_mode, network_guard, *, mod_specific=True):
     player = new_player(launcher, client, sdk_dir, root, package)
-    before = installation_state(player)
+    before = refusal_baseline(player, network_guard)
     exported = root / "export"
     result = run_player(player, player_args(player, export=exported, strict_mode=strict_mode),
                         success=False, network_guard=network_guard)
     require(any(reason.casefold() in result.casefold() for reason in reasons), f"wrong refusal:\n{result}")
     if mod_specific:
         require(ID in result, f"refusal does not identify the affected mod:\n{result}")
-    require(not exported.exists() and installation_state(player) == before,
-            "refusal published a version, exported an engine or changed the instance/base")
+    after = installation_state(player)
+    require(not exported.exists(), "refusal exported an engine")
+    require(after == before, f"refusal published a version or changed the instance/base: {state_changes(before, after)}")
     require(not list(root.glob(".export.*.exporting")), "refusal left a partially exported runtime")
 
 

@@ -420,8 +420,10 @@ class Player(Temp):
         (folder / filename).write_bytes(image)
         record = dict(horizon=REV, rust_target=TARGET, target="client", ready_sdk_sha256=digest)
         group.ready_runtime(folder, record, sdk, digest)
-        with self.assertRaisesRegex(policy.ContractError, "target, or revision"):
-            group.ready_runtime(folder, dict(record, target="server"), sdk, digest)
+        for changed in (dict(target="server"), dict(rust_target=None), dict(rust_target="wrong-target"),
+                        dict(horizon="wrong-revision"), dict(ready_sdk_sha256="0" * 64)):
+            with self.subTest(changed=changed), self.assertRaisesRegex(policy.ContractError, "target, or revision"):
+                group.ready_runtime(folder, dict(record, **changed), sdk, digest)
         (folder / filename).write_bytes(b"stock binary")
         with self.assertRaisesRegex(policy.ContractError, "not the SDK runtime"):
             group.ready_runtime(folder, record, sdk, digest)

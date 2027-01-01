@@ -170,6 +170,10 @@ class HarnessTests(unittest.TestCase):
                 home = self.root / (package.stem + "-selected")
                 player = server.new_player(self.root / "launcher", self.client, sdk.path, home, package)
                 self.assertEqual(player.environment["HORIZON_LAUNCHER_DEVELOPER_SDK"], str(sdk.path))
+                self.assertEqual(player.environment["HORIZON_DIST"], "http://localhost:9/{tag}/{file}")
+                self.assertEqual(player.environment["HTTPS_PROXY"], "http://localhost:9")
+                self.assertEqual(player.environment["RUSTUP_DIST_SERVER"], "http://localhost:9")
+                self.assertEqual(player.environment["CARGO_NET_OFFLINE"], "true")
                 self.assertEqual((player.game_home / "horizon-mods.txt").read_text().splitlines(),
                                  ["mod.server_ready_probe:true"])
                 folder = player.game_home / "horizon-native-mods"
@@ -323,6 +327,84 @@ class HarnessTests(unittest.TestCase):
                 image.write_bytes(server.flip(image.read_bytes()))
                 with self.assertRaisesRegex(RuntimeError, "wrong installed .* library bytes"):
                     server.check_install(out, sdk, record)
+
+    def test_refusal_baseline_accepts_only_the_two_empty_preparation_locks(self):
+        def prime(player, args, *, success, network_guard):
+            self.assertEqual(args, ["versions", "--installed"])
+            self.assertTrue(success)
+            self.assertIsNone(network_guard)
+            base = player.home / "versions" / server.positive.VERSION / ".local"
+            for filesystem_lock in (base / ".horizon-prepare.lock",
+                                    base / "horizon-client" / server.positive.lab.VERSION / ".horizon-prepare.lock"):
+                filesystem_lock.touch(exist_ok=True)
+            return "developer-ready-made-check prepared, no sounds (prepare again)"
+
+        player = server.new_player(self.root / "launcher", self.client, self.server.path,
+                                   self.root / "baseline", self.source)
+        before = server.installation_state(player)
+        with patch.object(server, "run_player", side_effect=prime):
+            baseline = server.refusal_baseline(player, None)
+            self.assertEqual(server.refusal_baseline(player, None), baseline)
+        changes = server.state_changes(before, baseline)
+        self.assertEqual(len(changes["added"]), 2)
+        self.assertTrue(all(Path(name).name == ".horizon-prepare.lock" for name in changes["added"]))
+        self.assertEqual(changes["removed"], [])
+        self.assertEqual(changes["changed"], [])
+        with patch.object(server, "run_player", return_value="not prepared"):
+            with self.assertRaisesRegex(RuntimeError, "scratch base was not prepared"):
+                server.refusal_baseline(player, None)
+        for label, mutate in (
+            ("nonempty lock", lambda p: (p.home / "versions" / server.positive.VERSION / ".local/.horizon-prepare.lock").write_bytes(b"unexpected")),
+            ("base byte", lambda p: (p.home / "versions" / server.positive.VERSION / server.CLIENT).write_bytes(b"changed")),
+            ("extra file", lambda p: (p.home / "versions" / server.positive.VERSION / "extra").touch()),
+            ("instance selection", lambda p: (p.home / "settings.json").write_text('{"instance":"mutated"}')),
+        ):
+            with self.subTest(label=label):
+                player = server.new_player(self.root / "launcher", self.client, self.server.path,
+                                           self.root / label, self.source)
+                def corrupt(p, args, **kwargs):
+                    result = prime(p, args, **kwargs)
+                    mutate(p)
+                    return result
+                with patch.object(server, "run_player", side_effect=corrupt):
+                    with self.assertRaisesRegex(RuntimeError, "base readiness changed more than its empty preparation locks"):
+                        server.refusal_baseline(player, None)
+
+    def test_refuse_preserves_full_post_readiness_state_and_export_absence(self):
+        def scenario(mutate, label):
+            calls = []
+            def invoke(player, args, *, success, network_guard):
+                calls.append(success)
+                self.assertIsNone(network_guard)
+                if success:
+                    self.assertEqual(args, ["versions", "--installed"])
+                    local = player.home / "versions" / server.positive.VERSION / ".local"
+                    (local / ".horizon-prepare.lock").touch()
+                    (local / "horizon-client" / server.positive.lab.VERSION / ".horizon-prepare.lock").touch()
+                    return "prepared"
+                self.assertIn("--server-output", args)
+                self.assertIn("--prebuilt-only", args)
+                mutate(player)
+                return f"{server.ID} has no ready-made build"
+            root = self.root / label
+            with patch.object(server, "run_player", side_effect=invoke):
+                server.refuse(self.root / "launcher", self.client, self.server.path, self.source,
+                              root, ("no ready-made build",), True, None)
+            self.assertEqual(calls, [True, False])
+
+        scenario(lambda p: None, "unchanged")
+        for label, mutate, diagnostic in (
+            ("lock tamper", lambda p: (p.home / "versions" / server.positive.VERSION / ".local/.horizon-prepare.lock").write_bytes(b"changed"), "horizon-prepare.lock"),
+            ("runtime tamper", lambda p: (p.home / "versions" / server.positive.VERSION / server.CLIENT).write_bytes(b"changed"), server.CLIENT),
+            ("runtime removal", lambda p: (p.home / "versions" / server.positive.VERSION / server.CLIENT).unlink(), "removed"),
+            ("selection", lambda p: (p.home / "settings.json").write_text('{"instance":"another"}'), "selection"),
+            ("new version", lambda p: ((p.home / "versions/new").mkdir(), (p.home / "versions/new/.installed").touch()), "new"),
+            ("export", lambda p: (p.root / "export").mkdir(), "refusal exported an engine"),
+            ("partial export", lambda p: (p.root / ".export.tmp.exporting").mkdir(), "partially exported"),
+        ):
+            with self.subTest(label=label):
+                with self.assertRaisesRegex(RuntimeError, diagnostic):
+                    scenario(mutate, label)
 
     def test_real_subprocess_probe_rejects_compile_and_tool_population(self):
         player = server.new_player(Path(sys.executable), self.client, self.server.path,

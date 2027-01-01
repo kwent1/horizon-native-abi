@@ -582,6 +582,28 @@ impl Identity {
         &self.commit
     }
 
+    /// A ready client runs the SDK's already compiled executable. Its target is
+    /// not the optional Cargo target override used for source builds.
+    pub(super) fn record_ready_client_target<'a>(
+        &self,
+        about: &mut serde_json::Value,
+        revision: &str,
+        platform_target: Option<&str>,
+        admitted_targets: impl IntoIterator<Item = &'a str>,
+    ) -> Result<(), String> {
+        let mut admitted = admitted_targets.into_iter();
+        if self.commit != revision
+            || self.side != Target::Client.name()
+            || platform_target.is_some_and(|target| target != self.target)
+            || admitted.next() != Some(self.target.as_str())
+            || admitted.any(|target| target != self.target)
+        {
+            return Err(tr("The ready-made mods and the prebuilt game do not agree on the client build target.").into());
+        }
+        about["rust_target"] = serde_json::json!(self.target.as_str());
+        Ok(())
+    }
+
     pub(super) fn facade_crates(&self) -> impl Iterator<Item = &str> {
         self.facade_crates.iter().map(String::as_str)
     }

@@ -1,4 +1,66 @@
 #[test]
+fn ready_client_record_uses_the_installed_sdk_target() {
+    use super::{identity, IDENTITY};
+    use serde_json::json;
+    let root = tempfile::tempdir().unwrap();
+    let revision = "1010101010101010101010101010101010101010";
+    let sdk_file = root.path().join(IDENTITY);
+    for (target, platform_target) in [
+        ("x86_64-unknown-linux-gnu", None),
+        ("x86_64-apple-darwin", None),
+        ("aarch64-apple-darwin", None),
+        ("x86_64-pc-windows-gnu", Some("x86_64-pc-windows-gnu")),
+        (
+            "aarch64-pc-windows-gnullvm",
+            Some("aarch64-pc-windows-gnullvm"),
+        ),
+    ] {
+        let sdk_record = json!({
+            "package_format": horizon_platform::mod_package::sdk::PACKAGE_FORMAT,
+            "commit": revision, "target": target, "side": "client", "rustc": "test",
+        });
+        std::fs::write(&sdk_file, sdk_record.to_string()).unwrap();
+        let runtime = identity(root.path()).unwrap();
+        // A pure ready install can contain an intact group, or just ordinary v1
+        // survivors after a group's refusal. Neither needs a Cargo target override.
+        for admitted in [vec![target], vec![target, target, target]] {
+            let mut about = json!({
+                "route": "ready", "horizon": revision, "target": "client",
+                "rust_target": platform_target,
+            });
+            runtime
+                .record_ready_client_target(&mut about, revision, platform_target, admitted)
+                .unwrap();
+            assert_eq!(about["rust_target"], target);
+            assert_eq!(about["target"], "client");
+            assert_eq!(about["horizon"], revision);
+        }
+        let mut about = json!({"rust_target": platform_target});
+        let original = about.clone();
+        for admitted in [vec![], vec!["wrong-target"], vec![target, "wrong-target"]] {
+            assert!(runtime
+                .record_ready_client_target(&mut about, revision, platform_target, admitted)
+                .is_err());
+            assert_eq!(about, original);
+        }
+        assert!(runtime
+            .record_ready_client_target(&mut about, revision, Some("wrong-target"), [target])
+            .is_err());
+        assert!(runtime
+            .record_ready_client_target(&mut about, "other-revision", platform_target, [target])
+            .is_err());
+        let mut server = sdk_record.clone();
+        server["side"] = json!("server");
+        std::fs::write(&sdk_file, server.to_string()).unwrap();
+        let server = identity(root.path()).unwrap();
+        assert!(server
+            .record_ready_client_target(&mut about, revision, platform_target, [target])
+            .is_err());
+        assert_eq!(about, original);
+    }
+}
+
+#[test]
 fn a_kept_consumer_requires_the_same_links_and_their_builds() {
     use super::{keep_library, Compiled};
     use sha2::{Digest, Sha256};
