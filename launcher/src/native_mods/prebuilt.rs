@@ -433,11 +433,46 @@ impl Package {
     /// The three slices as one folder at `into`, linked file by file (copied where a link can't
     /// be made): the folder the engine and registry routes build against.
     pub(super) fn whole(&self, into: &Path) -> Result<PathBuf, String> {
+        // Windows can still hold a file from an earlier build open. Preserve the legacy route's
+        // best-effort cleanup: a conflicting SDK path is still refused by link_tree below.
+        let _ = fs::remove_dir_all(into);
+        self.link_slices(into)
+    }
+
+    /// Author groups assemble their SDK only into a new child of their fresh output unit.
+    /// Refuse any existing destination rather than accepting old compiler inputs.
+    fn whole_fresh(&self, into: &Path) -> Result<PathBuf, String> {
+        fs::create_dir(into).map_err(|error| format!("{}: {error}", into.display()))?;
+        self.link_slices(into)
+    }
+
+    /// Ready-group mixed builds and dedicated package authors still require an empty SDK union;
+    /// a dedicated author can compile several packages into its one private output unit.
+    fn whole_clean(&self, into: &Path) -> Result<PathBuf, String> {
         if let Err(error) = fs::remove_dir_all(into) {
             if error.kind() != std::io::ErrorKind::NotFound {
                 return Err(format!("{}: {error}", into.display()));
             }
         }
+        self.link_slices(into)
+    }
+
+    fn whole_for_build(
+        &self,
+        into: &Path,
+        author_group: bool,
+        strict_sdk: bool,
+    ) -> Result<PathBuf, String> {
+        if author_group {
+            self.whole_fresh(into)
+        } else if strict_sdk {
+            self.whole_clean(into)
+        } else {
+            self.whole(into)
+        }
+    }
+
+    fn link_slices(&self, into: &Path) -> Result<PathBuf, String> {
         for slice in [&self.runtime, &self.api, &self.engine] {
             link_tree(slice, slice, into)?;
         }
@@ -1014,6 +1049,8 @@ pub(super) fn compile(
     // The steps of copying and patching the game's functions, on the routes that do.
     on_step: &dyn Fn(super::Step),
     patching: Patching<'_>,
+    // Dedicated authors and source builds beside a ready group need strict SDK cleanup.
+    strict_sdk: bool,
 ) -> Result<(PathBuf, Vec<PathBuf>), super::Stopped> {
     let mut names = std::collections::HashSet::new();
     names.insert(dylib_name(&patching.library()).to_ascii_lowercase());
@@ -1080,7 +1117,7 @@ pub(super) fn compile(
         .as_ref()
         .map(|fresh| fresh.join("sdk"))
         .unwrap_or_else(|| builds.with_file_name("prebuilt-package"));
-    let game = &package.whole(&combined)?;
+    let game = &package.whole_for_build(&combined, group_output.is_some(), strict_sdk)?;
     if route == Route::Registry {
         let kept = group_output.clone().unwrap_or_else(|| builds.join(&key));
         // Stamped before it fills, so a build that fails still leaves an aged unit.
@@ -1716,6 +1753,115 @@ mod group_patching_tests {
         assert!(!combined.join("old.txt").exists());
         assert_eq!(
             fs::read(combined.join("runtime.txt")).unwrap(),
+            b"real SDK file"
+        );
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn ordinary_combined_sdk_survives_an_unrelated_locked_old_file() {
+        let root = tempfile::tempdir().unwrap();
+        let package = Package::at(&root.path().join("sdk"));
+        for slice in [&package.runtime, &package.api, &package.engine] {
+            fs::create_dir_all(slice).unwrap();
+        }
+        fs::write(package.runtime.join("runtime.txt"), b"real SDK file").unwrap();
+        let combined = root.path().join("combined");
+        let stale = combined.join("leftover");
+        let old = stale.join("old.txt");
+        fs::create_dir_all(&stale).unwrap();
+        fs::write(&old, b"old unrelated file").unwrap();
+        #[cfg(windows)]
+        let _lock = {
+            use std::os::windows::fs::OpenOptionsExt;
+            fs::OpenOptions::new()
+                .read(true)
+                // Share read and write, but deny deletion as when a launcher still holds a file.
+                // Allow the test and link_tree to inspect the locked file's metadata.
+                .share_mode(0x1 | 0x2)
+                .open(&old)
+                .unwrap()
+        };
+        #[cfg(unix)]
+        let _lock = {
+            use std::os::unix::fs::PermissionsExt;
+            struct Restore(PathBuf);
+            impl Drop for Restore {
+                fn drop(&mut self) {
+                    let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o700));
+                }
+            }
+            fs::set_permissions(&stale, fs::Permissions::from_mode(0o500)).unwrap();
+            Restore(stale.clone())
+        };
+        let cleared = fs::remove_dir_all(&combined);
+        // Root may bypass Unix directory permissions. Ordinary hosted users and Windows
+        // deny-delete handles must exhibit the actual failing filesystem operation.
+        #[cfg(unix)]
+        if cleared.is_ok() {
+            eprintln!("cannot reproduce a locked-directory removal on this privileged filesystem");
+            return;
+        }
+        assert!(
+            cleared.is_err(),
+            "the old file must actually prevent the cleanup"
+        );
+        // Strict author/mixed group work must fail before adding anything to the incomplete SDK.
+        assert!(package.whole_for_build(&combined, false, true).is_err());
+        assert!(!combined.join("runtime.txt").exists());
+        assert_eq!(
+            package.whole_for_build(&combined, false, false).unwrap(),
+            combined
+        );
+        assert_eq!(
+            fs::read(combined.join("runtime.txt")).unwrap(),
+            b"real SDK file"
+        );
+        assert!(old.exists());
+
+        // A leftover at a path in the current SDK is different: never link against stale bytes.
+        fs::create_dir_all(package.engine.join("leftover")).unwrap();
+        fs::write(package.engine.join("leftover/old.txt"), b"another SDK file").unwrap();
+        let expected = trf(
+            "The prebuilt game's slices both hold {file}.",
+            &[("file", &old.display().to_string())],
+        );
+        assert_eq!(package.whole(&combined).unwrap_err(), expected);
+        drop(_lock);
+        assert_eq!(fs::read(old).unwrap(), b"old unrelated file");
+    }
+
+    #[test]
+    fn group_sdk_requires_an_unoccupied_destination() {
+        let root = tempfile::tempdir().unwrap();
+        let package = Package::at(&root.path().join("sdk"));
+        for slice in [&package.runtime, &package.api, &package.engine] {
+            fs::create_dir_all(slice).unwrap();
+        }
+        fs::write(package.runtime.join("runtime.txt"), b"real SDK file").unwrap();
+        let occupied = root.path().join("occupied");
+        fs::create_dir(&occupied).unwrap();
+        fs::write(occupied.join("old.txt"), b"previous SDK input").unwrap();
+        assert!(package.whole_for_build(&occupied, true, false).is_err());
+        assert!(package.whole_for_build(&occupied, true, true).is_err());
+        assert_eq!(
+            fs::read(occupied.join("old.txt")).unwrap(),
+            b"previous SDK input"
+        );
+        assert!(!occupied.join("runtime.txt").exists());
+        let fresh = root.path().join("fresh");
+        assert_eq!(package.whole_for_build(&fresh, true, true).unwrap(), fresh);
+        let dedicated = root.path().join("dedicated");
+        package.whole_for_build(&dedicated, false, true).unwrap();
+        fs::write(dedicated.join("old.txt"), b"previous package scratch").unwrap();
+        package.whole_for_build(&dedicated, false, true).unwrap();
+        assert!(!dedicated.join("old.txt").exists());
+        assert_eq!(
+            fs::read(dedicated.join("runtime.txt")).unwrap(),
+            b"real SDK file"
+        );
+        assert_eq!(
+            fs::read(fresh.join("runtime.txt")).unwrap(),
             b"real SDK file"
         );
     }
