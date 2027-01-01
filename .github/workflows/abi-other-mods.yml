@@ -1,7 +1,8 @@
 name: native ABI beside other mods
 # Shows that the ready-made native mods of the ABI leave every other kind of mod as it was: WebAssembly, built in, and
-# compiled on the player's computer for one exact game build, with mixins and game internals too. GitHub's free runners; no secret, read-only token, no
-# Minecraft files, publishes nothing. The build of the game takes about an hour, so it runs only for what it checks.
+# compiled on the player's computer for one exact game build, with mixins and game internals too. Several ready-made
+# ones also share the real game's events. GitHub's free runners; no secret, read-only token, no Minecraft files,
+# publishes nothing. The build of the game takes about an hour, so it runs only for what it checks.
 on:
   push:
     branches: [main, claude/project-thread-q3lsai]
@@ -143,7 +144,8 @@ jobs:
       # The game as the launcher downloads it to compile such mods against, with the ABI switched on.
       - name: Build the game's library
         env:
-          CARGO_BUILD_JOBS: "2"
+          # Two at once sometimes cost the Linux runner its connection.
+          CARGO_BUILD_JOBS: ${{ runner.os == 'Linux' && '1' || '2' }}
         run: |
           rustup default "$GAME_RUST"
           HORIZON_SDK_EXTRA_FEATURES=generated-native python tools/prebuilt_game.py build prebuilt
@@ -151,7 +153,7 @@ jobs:
         run: |
           python tools/prebuilt_game.py smoke prebuilt
           python tools/prebuilt_game.py start prebuilt
-      - name: Start it with every kind of mod
+      - name: Start it with every kind of mod, and with several ready-made ones
         run: python tools/native_abi_routes.py prebuilt "$RUNNER_TEMP/mods"
       - name: Such mods share the game's memory, state and allocator
         run: python tools/native_dylib_probe.py --sdk prebuilt --output target/native-dylib-probe
