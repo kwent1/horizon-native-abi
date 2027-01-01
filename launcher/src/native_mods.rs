@@ -3872,13 +3872,21 @@ fn pipeline(
         }
         let installing = std::time::Instant::now();
         let executable = prebuilt::executable(&game);
-        let mut libraries =
-            prebuilt::game_libraries(&prebuilt::identity(&game.runtime)?, &game.runtime)?;
+        let runtime = prebuilt::identity(&game.runtime)?;
+        let mut libraries = prebuilt::game_libraries(&runtime, &game.runtime)?;
         if verified_ready {
             ready::check_sdk_runtime(&game, &sdk_digest, &executable, &libraries)?;
             progress(Step::Install);
         }
         let mut ready_about = about("ready", &internals::Catalog::read(&game.api)?, &[]);
+        if target == Target::Client {
+            runtime.record_ready_client_target(
+                &mut ready_about,
+                &revision,
+                platform.target,
+                ready_mods.iter().map(|(_, build)| build.target.as_str()),
+            )?;
+        }
         if let Some(sdk) = &server_sdk {
             ready_about["ready_server_sdk_files"] =
                 serde_json::to_value(sdk.staged_runtime_files(&game, &executable, &libraries)?)
