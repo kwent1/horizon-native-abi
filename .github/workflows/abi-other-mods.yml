@@ -161,12 +161,7 @@ jobs:
         run: |
           python tools/prebuilt_game.py smoke prebuilt
           python tools/prebuilt_game.py start prebuilt
-      - name: Start it with every kind of mod, and with several ready-made ones
-        run: python tools/native_abi_routes.py prebuilt "$RUNNER_TEMP/mods"
-      - name: Such mods share the game's memory, state and allocator
-        run: python tools/native_dylib_probe.py --sdk prebuilt --output target/native-dylib-probe
-      - name: Windows export capacity
-        run: python tools/prebuilt_game.py exports prebuilt
+      # Before the checks, so that one that fails doesn't cost another build of the game.
       - name: Keep it for the mods with mixins, and for a world with real game data
         run: tar -cf - prebuilt prebuilt-smoke -C "$RUNNER_TEMP" mods | zstd -T0 -3 -o game.tar.zst
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -176,6 +171,12 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 3
+      - name: Start it with every kind of mod, and with several ready-made ones
+        run: python tools/native_abi_routes.py prebuilt "$RUNNER_TEMP/mods"
+      - name: Such mods share the game's memory, state and allocator
+        run: python tools/native_dylib_probe.py --sdk prebuilt --output target/native-dylib-probe
+      - name: Windows export capacity
+        run: python tools/prebuilt_game.py exports prebuilt
   mixins:
     name: mixins and internals (${{ matrix.target }})
     needs: exact-build
