@@ -1,0 +1,126 @@
+name: native ABI from the launcher
+# The whole game, started from the real launcher on a computer without Rust, with a ready-made native mod that the
+# launcher installed (tools/launcher_abi_game.py). GitHub's free runners; no secret, read-only token, publishes nothing.
+# The game build takes about an hour, so this runs only for what it checks.
+on:
+  pull_request:
+    paths:
+      - .github/workflows/launcher-abi-game.yml
+      - launcher/src/abi_mods.rs
+      - launcher/src/abi_mods/**
+      - tools/launcher_abi_game.py
+      - tools/native_abi_mac_inputs.py
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: launcher-abi-game-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_NET_RETRY: "5"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  HORIZON_TELEMETRY_URL: "off"
+defaults:
+  run:
+    shell: bash
+jobs:
+  build:
+    name: build (${{ matrix.name }})
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix: &systems
+        include:
+          - { name: linux, os: ubuntu-24.04 }
+          - { name: windows, os: windows-2025 }
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - &python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          rustc -vV
+      - name: Libraries the game and the launcher need, and room for its largest crate
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libasound2-dev libudev-dev cmake \
+            libxcursor-dev libxi-dev libxrandr-dev libxss-dev libxtst-dev \
+            libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libfontconfig-dev libvulkan-dev
+          sudo fallocate -l 16G /swap-abi
+          sudo chmod 600 /swap-abi
+          sudo mkswap /swap-abi
+          sudo swapon /swap-abi
+      - name: Build the game, the launcher and the mod
+        env:
+          CARGO_BUILD_JOBS: "2"
+        run: python tools/launcher_abi_game.py build built
+      # Made from this repository alone: no Minecraft file has been on this computer.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: built-${{ matrix.name }}
+          path: built
+          if-no-files-found: error
+          retention-days: 3
+  play:
+    name: play without Rust (${{ matrix.name }})
+    needs: build
+    if: ${{ !cancelled() && needs.build.result != 'skipped' }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix: *systems
+    steps:
+      - *checkout
+      - *python
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: built-${{ matrix.name }}
+          path: built
+      - name: Read the Java version
+        id: java
+        run: >-
+          python -c 'import json; print("major=%d" % json.load(open("research-lock.json"))["minecraft"]["java_major"])'
+          >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: ${{ steps.java.outputs.major }}
+      - name: A screen and software Vulkan
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends libasound2t64 libudev1 libfontconfig1 libx11-xcb1 \
+            mesa-vulkan-drivers libvulkan1 xvfb x11-utils libx11-6 libxcursor1 libxrandr2 libxi6 libxinerama1 \
+            libxkbcommon0 libxkbcommon-x11-0 libgl1 libegl1 > /dev/null
+          icd=$(find /usr/share/vulkan/icd.d -maxdepth 1 -name 'lvp_icd*.json' -print -quit)
+          [ -n "$icd" ] || { echo "::error::no lavapipe driver file"; exit 1; }
+          echo "VK_DRIVER_FILES=$icd" >> "$GITHUB_ENV"
+      - name: Take Rust away
+        run: |
+          rm -rf "${CARGO_HOME:-$HOME/.cargo}" "${RUSTUP_HOME:-$HOME/.rustup}"
+          if command -v rustc || command -v cargo; then exit 1; fi
+      # From here on this computer holds Minecraft's own files. Nothing after this step may upload or cache anything.
+      - name: Install the mod in the launcher and play
+        run: |
+          umask 077
+          run=(python tools/launcher_abi_game.py play built "$RUNNER_TEMP/launcher-abi-game")
+          if [ "$RUNNER_OS" = Linux ]; then
+            chmod +x built/horizon-*
+            run=(python tools/ci/with_xvfb.py "${run[@]}")
+          fi
+          "${run[@]}"
+      - name: Delete Minecraft's files
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/launcher-abi-game"

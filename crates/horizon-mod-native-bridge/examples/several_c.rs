@@ -12,6 +12,10 @@ impl Hooks for Mod {
     fn component_types(&self, context: &RegistrationContext, event: &mut ComponentTypesEvent) {
         event.types.push(several::packages("several_c", context));
     }
+    #[listener(priority = -10)]
+    fn data_pack_files(&self, _: &mut dyn ServerHost, event: &mut DataPackFilesEvent) {
+        several::files("several_c", event);
+    }
     #[listener(priority = -10, receive_cancelled)]
     fn client_chat_received(
         &self,

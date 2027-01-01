@@ -13,6 +13,9 @@ impl Hooks for Mod {
     fn component_types(&self, context: &RegistrationContext, event: &mut ComponentTypesEvent) {
         event.types.push(several::packages("several_wasm", context));
     }
+    fn data_pack_files(&self, _: &mut dyn ServerHost, event: &mut DataPackFilesEvent) {
+        several::files("several_wasm", event);
+    }
     fn client_chat_received(
         &self,
         _: &mut dyn ClientHost,

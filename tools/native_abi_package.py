@@ -152,16 +152,17 @@ def tool(*args: str | Path, cwd: Path = ROOT) -> None:
     subprocess.run([target / "debug/cargo-horizon-mod", "horizon-mod", *args], cwd=cwd, check=True)
 
 
-def keep(folder: Path, library: Path) -> dict[str, str]:
-    """Packs several_b and compiles the WebAssembly mod into `folder`, as their authors would, beside the library
-    every WebAssembly mod shares."""
+def keep(folder: Path, libraries: dict[str, Path]) -> dict[str, str]:
+    """Packs the several_* mods and compiles the WebAssembly one into `folder`, as their authors would, beside the
+    library every WebAssembly mod shares."""
     cargo("build", "--locked", "-p", "cargo-horizon-mod")
     folder.mkdir(parents=True, exist_ok=True)
-    target = {".dll": "x86_64-pc-windows-msvc", ".so": "x86_64-unknown-linux-gnu"}.get(library.suffix)
+    target = {".dll": "x86_64-pc-windows-msvc", ".so": "x86_64-unknown-linux-gnu"}.get(libraries[SEVERAL[0]].suffix)
     if target is None:
         target = ("aarch64" if platform.machine() == "arm64" else "x86_64") + "-apple-darwin"
-    tool("pack-abi", "--manifest", SHARED / "several_b.toml", f"{target}={library.resolve()}", cwd=folder)
-    shutil.copy2(folder / "target/horizon-mod/several_b.hmod", folder)
+    for name in SEVERAL:
+        tool("pack-abi", "--manifest", SHARED / f"{name}.toml", f"{target}={libraries[name].resolve()}", cwd=folder)
+        shutil.copy2(folder / f"target/horizon-mod/{name}.hmod", folder)
     standard = folder / "horizon-wasm-std.wasm"
     tool("wasm-std", standard)
     shutil.copy2(SHARED / "several.rs", WASM / "src")
@@ -189,7 +190,7 @@ if __name__ == "__main__":
     libraries = probes(["--release"] if options.release else [])
     print("libraries:", *libraries.values(), flush=True)
     if options.keep:
-        keep(options.keep.resolve(), libraries["several_b"])
+        keep(options.keep.resolve(), libraries)
         raise SystemExit
     game = ["--target", options.game_target] if options.game_target else []
     run_package_tests(libraries, game)
@@ -198,4 +199,4 @@ if __name__ == "__main__":
             # The game's list of mods is the process's, so this test has one of its own.
             cargo(*in_game(game), MIXED, "--", "--ignored", env={
                 **os.environ, "HORIZON_ABI_SEVERAL": os.pathsep.join(str(libraries[n]) for n in SEVERAL),
-                **keep(Path(folder), libraries["several_b"])})
+                **keep(Path(folder), libraries)})

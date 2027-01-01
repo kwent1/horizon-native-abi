@@ -9,8 +9,10 @@ use mod_api::__private as api;
 use mod_api::__private::game::*;
 use mod_api::*;
 
+#[expect(dead_code, reason = "only the real game reads a world's data")]
 #[path = "../../../../horizon-mod-native-bridge/examples/shared/several.rs"]
 mod several_built_in;
+#[expect(dead_code, reason = "only the real game reads a world's data")]
 #[expect(
     clippy::duplicate_mod,
     reason = "each of the two linked mods counts its own reloads"
@@ -137,7 +139,7 @@ fn every_kind() {
         let _setup = api::PhaseOwner::scope(api::ModPhase::Registration);
         mod_api::dispatch_component_types(&RegistrationContext::new(), &mut seen);
     }
-    let all = |id: &&str| format!("{id} sees {}", ids.join(" "));
+    let all = |id: &&str| format!("{id}:sees/{}", ids.join("/"));
     assert_eq!(seen, ids.iter().map(all).collect::<Vec<_>>());
 
     // One order for all, each with the line as the one before left it. The ready-made `a` comes

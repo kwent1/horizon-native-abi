@@ -8,6 +8,13 @@ use mod_api::{
 #[derive(Default)]
 struct Probe;
 
+/// Writes a line of its own. The game's threads write to the same place, and `eprintln!` writes a
+/// line in pieces, so theirs could end up inside it.
+fn say(line: &str) {
+    use std::io::Write;
+    let _ = std::io::stderr().write_all(format!("\n{line}\n").as_bytes());
+}
+
 #[mod_api::horizon_mod]
 impl Hooks for Probe {
     fn client_setup(&self, host: &mut dyn ClientHost, _: &mut ClientSetupEvent) {
@@ -16,7 +23,9 @@ impl Hooks for Probe {
             host.set_hud_mode(HudMode::AllVisible);
         }
         let clipboard = (host.clipboard_text(), host.set_clipboard_text("probe"));
-        eprintln!("bridge_package: client_setup ran, HUD was {before:?}, clipboard {clipboard:?}");
+        say(&format!(
+            "bridge_package: client_setup ran, HUD was {before:?}, clipboard {clipboard:?}"
+        ));
     }
     fn client_tick_post(&self, host: &mut dyn ClientHost, _: &mut ClientTickPostEvent) {
         static FIRST: std::sync::Once = std::sync::Once::new();
@@ -24,7 +33,9 @@ impl Hooks for Probe {
             let _scope = mod_api::profiling::guard("package_probe");
             let kind = EntityRef::new(WorldEpoch::new(1), 42).kind(host);
             let id = kind.map(|kind| kind.id(host));
-            eprintln!("bridge_package: client_tick_post ran, entity 42 is {id:?}");
+            say(&format!(
+                "bridge_package: client_tick_post ran, entity 42 is {id:?}"
+            ));
         });
     }
 }
