@@ -84,8 +84,8 @@ jobs:
           package="$work/pack/target/horizon-mod/bridge_package.hmod"
           test -f "$package"
           rm -rf -- "$CARGO_TARGET_DIR"
-          # The owner authorized official input downloads for this private job (#16). Neither
-          # resources, raw logs, game binary nor screenshots leave the runner; sounds aren't fetched.
+          # Minecraft's files come from Mojang's official servers during the run, and are never committed, cached
+          # or uploaded. Raw logs, game binary and screenshots stay on the runner too; sounds aren't fetched.
           test ! -e "$repo/.local"
           test ! -L "$repo/.local"
           ln -s "$work/local" "$repo/.local"
