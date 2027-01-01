@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import socket
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -45,6 +46,82 @@ def fixture(path, target=LOCAL, identifier=policy.FIRST, *, source=False, link=N
         if source:
             archive.writestr("src/lib.rs", "// source")
     return record
+
+
+@unittest.skipUnless(os.name != "nt" and shutil.which("bash"), "requires a POSIX Bash to reproduce shell expansion")
+class WorkflowArguments(unittest.TestCase):
+    """Execute the actual workflow commands, including glob expansion and optional flags."""
+
+    def setUp(self):
+        root = Path(policy.__file__).resolve().parents[2]
+        # The offline parser is already vendored for workflow tests; no test-only download.
+        with mock.patch("sys.path", [str(root / "tools/ci/vendor/pyyaml-6.0.3.zip"), *sys.path]):
+            import yaml
+        self.workflow = yaml.safe_load((root / ".github/workflows/ready-made-mods.yml").read_text())
+        self.work = Path(self.enterContext(tempfile.TemporaryDirectory()))
+
+    def invoke(self, run, os_name):
+        # Replace only the constant platform expression, as GitHub does before invoking Bash.
+        suffix = ".exe" if os_name == "Windows" else ""
+        run = run.replace("${{ runner.os == 'Windows' && '.exe' || '' }}", suffix)
+        capture = 'python() { "$TEST_PYTHON" -B -c \'import json, os, sys; print(json.dumps([sys.argv[1:], os.getenv("CARGO_BUILD_JOBS")]))\' "$@"; }\n'
+        result = subprocess.run(["bash", "--noprofile", "--norc", "-e", "-o", "pipefail", "-c", capture + run],
+                                cwd=self.work, env={**os.environ, "RUNNER_OS": os_name,
+                                                     "TEST_PYTHON": sys.executable, "CARGO_BUILD_JOBS": "19"},
+                                capture_output=True, text=True, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)
+
+    def test_each_common_launcher_invocation_passes_only_the_platform_executable(self):
+        (self.work / "bin").mkdir()
+        (self.work / "packages/collision").mkdir(parents=True)
+        (self.work / "packages/collision/line_collision-0.1.0.hmod").touch()
+        expected = {
+            "pack": [("ready_made_check.py pack", ["tools/ci/ready_made_check.py", "pack"], ["prebuilt", "packages"], True),
+                     ("ready_made_policy_check.py pack-collision", ["tools/ci/ready_made_policy_check.py", "pack-collision"],
+                      ["prebuilt", "packages/collision"], False)],
+            "play": [("ready_made_check.py play", ["tools/ci/ready_made_check.py", "play"], ["prebuilt", "packages"], True),
+                     ("prebuilt_only_check.py", ["tools/ci/prebuilt_only_check.py"], ["prebuilt", "packages"], False),
+                     ("ready_made_policy_check.py play", ["tools/ci/ready_made_policy_check.py", "play"],
+                      ["prebuilt", "packages", "foreign-packages", "packages/collision/line_collision-0.1.0.hmod"], False)],
+        }
+        for os_name in ("Windows", "Linux", "macOS"):
+            launcher = "bin/horizon-launcher" + (".exe" if os_name == "Windows" else "")
+            for path in (self.work / "bin").iterdir():
+                path.unlink()
+            (self.work / launcher).touch()
+            if os_name == "Windows":
+                # CLI startup cleanup opens the update lock beside the executable, even without updating.
+                (self.work / (launcher + ".lock")).touch()
+            for job, cases in expected.items():
+                for search, prefix, tail, on_mac in cases:
+                    if os_name == "macOS" and not on_mac:
+                        continue
+                    with self.subTest(os=os_name, command=search):
+                        run, = [step["run"] for step in self.workflow["jobs"][job]["steps"]
+                                if search in step.get("run", "")]
+                        trace = ["--strace", "/usr/bin/strace"] if os_name == "Linux" and search.endswith("policy_check.py play") else []
+                        args, _ = self.invoke(run, os_name)
+                        # Exercise the real policy argparse entry point too. Only the expensive author/game
+                        # action is mocked. The old command sends an extra argv and exits before reaching it.
+                        if search.endswith("policy_check.py pack-collision"):
+                            with mock.patch.object(sys, "argv", args), mock.patch.object(
+                                    policy, "pack_collision", return_value=Path("line_collision-0.1.0.hmod")) as pack:
+                                with mock.patch("builtins.print"):
+                                    policy.main()
+                            pack.assert_called_once_with(Path(launcher), Path("prebuilt"), Path("packages/collision"))
+                        elif search.endswith("policy_check.py play"):
+                            with mock.patch.object(sys, "argv", args), mock.patch.object(policy, "play") as play:
+                                policy.main()
+                            play.assert_called_once_with(Path(launcher), *map(Path, tail),
+                                                        strace=Path(trace[1]) if trace else None)
+                        self.assertEqual(args, [*prefix, launcher, *tail, *trace])
+
+    def test_sdk_build_caps_only_linux_and_preserves_mac_and_windows(self):
+        run, = [step["run"] for step in self.workflow["jobs"]["sdk"]["steps"] if step.get("name") == "Build the game"]
+        for os_name, expected in (("Linux", "2"), ("Windows", "19"), ("macOS", "1")):
+            with self.subTest(os=os_name):
+                self.assertEqual(self.invoke(run, os_name), [["tools/prebuilt_game.py", "build", "prebuilt"], expected])
 
 
 class Mutations(unittest.TestCase):
