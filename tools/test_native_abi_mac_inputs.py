@@ -106,6 +106,21 @@ class InputsTest(unittest.TestCase):
                 self.assertFalse(inputs.selected_index_asset("minecraft/sounds/music/game.ogg"))
                 self.assertFalse(inputs.selected_index_asset("minecraft/font/unexpected-audio.ogg"))
 
+    def test_linux_and_windows_take_their_own_libraries(self):
+        entries = [library("org.test:common:1"),
+                   library("org.test:native:1:natives-linux", "linux"),
+                   library("org.test:native:1:natives-linux-aarch_64", "linux"),
+                   library("org.test:native:1:natives-windows", "windows"),
+                   library("org.test:native:1:natives-windows-arm64", "windows"),
+                   library("org.test:native:1:natives-macos", "osx")]
+        names = {entry["name"] for entry in entries}
+        for system in ("linux", "windows"):
+            with self.subTest(system=system):
+                taken = [entry["name"] for entry in entries
+                         if inputs.library_allowed(entry, "x86_64", "10.0", system)
+                         and inputs.native_library_matches(entry["name"], names, "x86_64")]
+                self.assertEqual(taken, ["org.test:common:1", f"org.test:native:1:natives-{system}"])
+
     def test_pin_and_existing_directory_fail_before_jar_download(self):
         fetch, seen, _ = self.fixture(wrong_pin=True)
         with self.assertRaisesRegex(ValueError, "research lock"):
