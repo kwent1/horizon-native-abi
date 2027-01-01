@@ -5,6 +5,9 @@ toolchain, against the prebuilt game of the exact Horizon build the mod pins in 
 rebuilt for a mod: the mods are compiled and linked against that prebuilt game, and the instance then plays the
 result.
 
+To spare players the compiling, [ship the mod ready-made](native-mods/021-ready-made.md): the package then holds
+the finished libraries too.
+
 Native mods and their build scripts can run with your computer account's permissions. The launcher asks
 before building a group of mods for an instance, even if you allowed its members individually. It checks
 the files that will be compiled. A changed file or a new group member needs another review, even when

@@ -335,3 +335,95 @@ are exploratory. They do not change the prespecified estimate or exclude data fr
 The equal-duration diagnostic compares frame counts over the identical requested durations.
 A flight's wall clock includes time without a presented interval. The controller verifies the
 request span and reports it separately from the sum of recorded frame durations used for FPS.
+
+## Generated ABI: matched full-game benchmark (Windows x64)
+
+This is a different study from the hand-written C experiments above. It uses **one** unmodified
+release-profile instrumented game executable for unmodded Horizon, the matching pinned Rust
+library, the generated native ABI DLL, and the existing generated-proxy Wasm/WAT listener. The
+pinned and ABI guests compile the same [`abi_workload.rs`](abi_workload.rs): resolve the active
+client level, perform one bounded 32-ID query for the fixed herd and reject an absent level,
+incorrect count, zero or duplicate ID. The bounded Wasm survey performs the same work, including
+checking prior IDs. A standalone test loads the real generated guest and checks its results and
+call arguments against the direct Rust workload; it is not a substitute for a real game run.
+
+Use a clean disposable checkout of the **same revision** for game and both Rust fixtures, x64
+MSVC Rust/Cargo, PowerShell 7.4+, Python 3.11+ and the official, privately prepared game resources
+(see [native client preparation](../../docs/native-client.md#run-from-a-checkout)). Give an empty
+work folder on a drive with ample build space its own `resources/26.4.1` directory containing those
+resources. Never reuse normal player profiles or copy resources into Git. Start from a fresh
+PowerShell, no `CARGO_PROFILE_RELEASE_*` overrides, and avoid concurrent builds during sampling.
+
+```powershell
+# Set this to your fresh, private benchmark work directory first.
+$work = (Resolve-Path 'C:\horizon-abi-bench').Path
+$env:RUSTC_BOOTSTRAP = '1'
+$env:RUSTFLAGS = '-Zthreads=2'
+$env:CARGO_INCREMENTAL = '0'
+if (Get-ChildItem Env:CARGO_PROFILE_RELEASE_* -ErrorAction SilentlyContinue) {
+    throw 'Use the workspace release profile without overrides'
+}
+if (!(Test-Path "$work\resources\26.4.1")) { throw 'Prepare your private resources first' }
+
+# Build and stage the same-revision guest, recording source and binary hashes.
+python -S -B tools/native_frame_bench/build_abi.py $work
+if ($LASTEXITCODE) { throw 'ABI guest build or staging failed' }
+
+# Build the game as released, not the reduced-opt-level development fixture.
+$env:CARGO_TARGET_DIR = "$work\full-target"
+$out = "$work\full-game"
+New-Item -ItemType Directory "$out\logs","$out\frame-exe" | Out-Null
+git rev-parse HEAD | Set-Content -Encoding ascii "$out\frame-exe\revision.txt"
+cargo build --release --locked -j 2 -p horizon-game --no-default-features --features native-frame-bench,generated-native --bin horizon-client --message-format=json-render-diagnostics > "$out\logs\frame-events.jsonl" 2> "$out\logs\frame-game.log"
+if ($LASTEXITCODE) { throw 'game build failed' }
+Copy-Item "$env:CARGO_TARGET_DIR\release\horizon-client.exe" "$out\frame-exe"
+python -S -B tools/native_frame_bench/build_rust.py $out --release --abi-workload
+if ($LASTEXITCODE) { throw 'matching Rust comparator failed' }
+
+python -S -B -m unittest discover -s tools/native_frame_bench
+if ($LASTEXITCODE) { throw 'benchmark controller tests failed' }
+# This single command prepares the seed/herd (the first time), validates all
+# four routes, runs one randomized balanced square and writes the report.
+python -S -B -u tools/native_frame_bench/full_game.py $work --short --series abi-short
+if ($LASTEXITCODE) { throw 'check the short trial logs; do not collect measurements yet' }
+# Only after a successful short trial, on AC power and with the machine idle:
+python -S -B -u tools/native_frame_bench/full_game.py $work --series abi-series
+if ($LASTEXITCODE) { throw 'check the logs; do not interpret an incomplete series' }
+# A new invocation can re-audit the saved raw samples without launching games.
+python -S -B tools/native_frame_bench/full_game.py $work --series abi-series --analyze
+```
+
+The short run uses four independent complete blocks (16 measured processes, after four validation
+launches), two four-second warmups and one two-second timed flight per process; its comparisons
+are diagnostic, never a parity or speedup conclusion. The full run uses three randomized Williams
+squares (12 blocks, 48 measured processes), each with all four routes once, two four-second warmups
+and two eight-second timed flights. All launches restore the same seed-314159 save, fixed noon,
+clear weather, no natural spawning, 32 stationary cows, graphics and exact camera path. Every
+launch's world/options hash, image and build-record hashes (both native fixtures),
+source/revision identity, initial position, route logs, actual renderer, roster and completed
+query/cancellation/allocator counters are checked. The runner validates one independent four-second
+flight on each route **before** starting the timed study. It rejects missing flights, concurrent
+Rust/compiler processes at sampled boundaries, battery saver, loss of AC power, unequal inputs,
+changed artifacts or invalid output. Control commands have a bounded total deadline, including
+authentication, so a hanging game cannot stall the series indefinitely. Failed launches are kept for diagnosis; start a fresh series
+name after resolving a failure, not a selective replacement of unfavorable measurements.
+
+`plan.json` fixes order, durations, artifact hashes and the practical margin before any measured
+run. `flights.csv` and `sessions.csv` derive from the raw `flight-N.json` traces, `summary.csv`
+contains process-level estimates, and `comparisons.csv` reports arithmetic within-block paired
+differences (and geometric ratios for FPS, p95/p99 frame times and MSPT) with pointwise two-sided
+95% Student t intervals. `report.json` contains the complete summary, paired comparisons, scene hash,
+renderer and verdict. The prespecified noninferiority rule requires the ABI vs pinned Rust FPS-ratio
+confidence lower bound to be at least -5% and the p95/p99 frame-time and MSPT ratio upper bounds to
+be at most +5%. A material FPS gain additionally requires the FPS lower bound to exceed +5%.
+If the result is inconclusive, retain the opt-in default. Neither frames nor separate flights
+within one process are independent replicates. Report the measured workload and uncertainty; one
+scene does not establish superiority for all mods or hardware.
+
+Allocation counters measure the host's instrumented client thread (per hook, bounded query and
+whole flight), including Rust alloc/realloc requests and bytes, **not** DLL-private allocators,
+Wasmtime guest linear memory, driver allocations, memory retention or leaks. The shared guest
+workload itself uses a bounded inline array; it does not make a separate dynamic allocation.
+Keep the raw local study for reproducibility, but never share game saves, resources, control socket
+credentials, private mod source/binaries or unreviewed logs containing personal paths. Only share
+reviewed flight/session telemetry and sanitized route evidence and reports.

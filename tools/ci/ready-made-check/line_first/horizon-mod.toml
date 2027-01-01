@@ -1,0 +1,40 @@
+id = "line_first"
+name = "Ready-made check: first"
+version = "0.1.0"
+description = "A lower number than `line_high`, but it asks to run before it; it changes the inside of a function too"
+authors = []
+api = "0.2"
+side = "both"
+capabilities = ["registries"]
+load_before = ["line_high"]
+
+[native]
+game = "GAME"
+horizon = "HEAD"
+mixins = "MIXINS"
+
+[[native.mixin]]
+id = "returned"
+target = "horizon_client::game::loading_screen::missing_resources"
+kind = "RETURN"
+priority = 1
+helper = "src/mixins/returned.rs"
+bindings = [{ name = "value", ty = "Option<String>", value = "$value" }]
+
+[[native.mixin]]
+id = "inside"
+target = "horizon_client::game::startup_progress::ModProgress::new"
+kind = "MODIFY_EXPRESSION_VALUE"
+selector = "Mutex::default()"
+require = 1
+ordinal = 0
+helper = "src/mixins/inside.rs"
+bindings = [{ name = "value", ty = "Mutex<State>", value = "$value" }]
+
+[[native.mixin]]
+id = "head"
+target = "horizon_client::game::startup_progress::install"
+kind = "HEAD"
+priority = 1
+helper = "src/mixins/head.rs"
+bindings = [{ name = "dedicated", ty = "bool", value = "dedicated" }]

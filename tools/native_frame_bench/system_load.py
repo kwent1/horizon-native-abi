@@ -74,6 +74,7 @@ def snapshot():
         raise ct.WinError(ct.get_last_error())
     return dict(
         utc_ns=time.time_ns(),
+        mono_ns=time.monotonic_ns(),
         available_mib=mem.available // (1024**2),
         commit_headroom_mib=mem.free_commit // (1024**2),
         compilers=compiler_count(kernel),

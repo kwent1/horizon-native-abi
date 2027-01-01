@@ -12,7 +12,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const SHARED: &str = "horizon_registry_deps";
+pub(super) const SHARED: &str = "horizon_registry_deps";
 
 fn sibling_link_args() -> Vec<String> {
     if cfg!(target_os = "linux") {
@@ -69,6 +69,10 @@ const WORKSPACE_SELECTION: [&str; 2] = ["--workspace", "--no-default-features"];
 /// Keep mod registration in the individual DLLs, but let rustc load one copy of the
 /// registry crates they share. The provider has no hooks or function replacements.
 /// Returns its folder and the packages it links.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each is one separate input of the build"
+)]
 fn stage_shared_libraries(
     out: &Path,
     sdk: &Path,
@@ -77,6 +81,7 @@ fn stage_shared_libraries(
     template: &str,
     build: &str,
     rust: &Toolchain,
+    shared: &str,
 ) -> Result<Option<(PathBuf, std::collections::BTreeSet<String>)>, String> {
     if projects.len() < 2 {
         return Ok(None);
@@ -98,24 +103,24 @@ fn stage_shared_libraries(
     if metadata
         .packages
         .iter()
-        .any(|package| package.name.eq_ignore_ascii_case(SHARED))
+        .any(|package| package.name.eq_ignore_ascii_case(shared))
         || projects
             .iter()
-            .any(|project| project.crate_name().eq_ignore_ascii_case(SHARED))
+            .any(|project| project.crate_name().eq_ignore_ascii_case(shared))
     {
         return Err(trf(
             "The registry dependency library needs the reserved name {name}",
-            &[("name", SHARED)],
+            &[("name", shared)],
         ));
     }
-    let provider = out.join(SHARED);
+    let provider = out.join(shared);
     fs::create_dir_all(provider.join("src")).map_err(|e| e.to_string())?;
     let mut manifest = toml::toml! {
-        [package] name = (SHARED) version = "0.0.0" edition = "2024"
+        [package] name = (shared) version = "0.0.0" edition = "2024"
         [lib] crate-type = ["dylib"]
     };
     let mut dependencies = toml::Table::new();
-    let mut entry = prebuilt::library_entry(template, &[], build, SHARED, "0", &[]);
+    let mut entry = prebuilt::library_entry(template, &[], build, shared, "0", &[]);
     let ids = packages.iter().map(|package| package.id.clone()).collect();
     for (index, package) in packages.into_iter().enumerate() {
         let alias = format!("dependency_{index}");
@@ -175,7 +180,7 @@ fn stage_shared_libraries(
             .ok_or("invalid dependencies")?
             .insert(
                 alias.clone(),
-                toml::toml! { path = (format!("../../{SHARED}")) package = (SHARED) }.into(),
+                toml::toml! { path = (format!("../../{shared}")) package = (shared) }.into(),
             );
         fs::write(path, manifest.to_string()).map_err(|e| e.to_string())?;
         let mut source = fs::read_to_string(&entry).map_err(|e| e.to_string())?;
@@ -196,6 +201,7 @@ pub(super) struct Options<'a> {
     pub on_step: &'a dyn Fn(super::Step),
     /// Gets the mods that took other versions than the ones they locked.
     pub moved: &'a std::cell::RefCell<std::collections::BTreeSet<String>>,
+    pub patching: prebuilt::Patching<'a>,
 }
 
 fn configure_cargo_timings(command: &mut std::process::Command, timings: bool) {
@@ -260,6 +266,10 @@ pub(super) fn compile(
     resolution: &dependencies::Resolution,
     options: Options<'_>,
 ) -> Result<(PathBuf, Vec<PathBuf>), Stopped> {
+    let (patch_name, shared_name) = (
+        options.patching.library(),
+        options.patching.shared(projects),
+    );
     let sdk = prebuilt::identity(game)?;
     let lock = sdk.registry_lock.as_ref().ok_or_else(|| tr("The prebuilt SDK does not declare a locked registry graph; install an SDK that supports registry-bearing native mods").to_string())?;
     let mut patches = sdk.registry_patches.clone().ok_or_else(|| {
@@ -506,6 +516,7 @@ pub(super) fn compile(
         &sdk,
         options.diagnostics.verbose,
         options.on_step,
+        options.patching,
     )
     .map_err(Stopped::preparing_patch)?;
     if let Some(patch) = &patch {
@@ -571,10 +582,10 @@ pub(super) fn compile(
         .map(|patch| patch.installs.as_slice())
         .unwrap_or(&[]);
     let mut entry =
-        prebuilt::library_entry(&template, &[], sdk.commit(), "horizon_patch", "0", installs);
+        prebuilt::library_entry(&template, &[], sdk.commit(), &patch_name, "0", installs);
     entry.push_str(prebuilt::PATCH_HOST_LINK);
     fs::write(out.join("src/lib.rs"), entry).map_err(|e| e.to_string())?;
-    let mut manifest = toml::toml! { [package] name = "horizon_patch" version = "0.0.0" edition = "2024" [lib] crate-type = ["dylib"] [workspace] resolver = "2" };
+    let mut manifest = toml::toml! { [package] name = (patch_name.clone()) version = "0.0.0" edition = "2024" [lib] crate-type = ["dylib"] [workspace] resolver = "2" };
     manifest
         .get_mut("workspace")
         .and_then(toml::Value::as_table_mut)
@@ -652,6 +663,7 @@ pub(super) fn compile(
         &template,
         sdk.commit(),
         rust,
+        &shared_name,
     )?;
     if let Some((provider, _)) = &shared {
         // Resolve the new local edges offline. Their addition may not move any pinned
@@ -659,7 +671,7 @@ pub(super) fn compile(
         super::registry_inventory::read(rust, out)?;
         lock = super::read_lock(out)?;
         let linked = super::registry_lock::RegistryLock::parse(&lock)?;
-        if !resolved.unchanged_with_added_local(linked, SHARED) {
+        if !resolved.unchanged_with_added_local(linked, &shared_name) {
             return Err(
                 tr("Sharing registry dependencies changed the pinned package graph").into(),
             );
@@ -801,14 +813,21 @@ pub(super) fn compile(
         runtime.push(library);
     }
     if shared.is_some() {
-        let library = release.join(prebuilt::dylib_name(SHARED));
-        super::library_record::validate_exports(&library, SHARED)?;
-        super::library_record::stamp(&library, sdk.commit(), SHARED, "0", true)?;
+        let library = release.join(prebuilt::dylib_name(&shared_name));
+        super::library_record::validate_exports(&library, &shared_name)?;
+        super::library_record::stamp(&library, sdk.commit(), &shared_name, "0", true)?;
         runtime.push(library);
     }
-    let library = release.join(prebuilt::dylib_name("horizon_patch"));
-    super::library_record::validate_exports(&library, "horizon_patch")?;
-    super::library_record::stamp(&library, sdk.commit(), "horizon_patch", "0", true)?;
+    let library = release.join(prebuilt::dylib_name(&patch_name));
+    super::library_record::validate_exports(&library, &patch_name)?;
+    super::library_record::stamp(&library, sdk.commit(), &patch_name, "0", true)?;
+    super::library_record::note_patches(
+        &library,
+        &patch
+            .as_ref()
+            .map(|patch| patch.targets.clone())
+            .unwrap_or_default(),
+    )?;
     runtime.push(library);
     // Each built library with the SDK providers linked into it: the shared library's when several
     // mods share the provider, otherwise each mod's own library that reaches it.
@@ -824,7 +843,7 @@ pub(super) fn compile(
     for provider in &providers {
         let files = match &shared {
             Some((_, ids)) if ids.contains(&provider.id) => {
-                vec![release.join(prebuilt::dylib_name(SHARED))]
+                vec![release.join(prebuilt::dylib_name(&shared_name))]
             }
             _ => metadata
                 .linking(&provider.id, &roots)?
@@ -1330,6 +1349,7 @@ mod tests {
                 on_units: &|_, _| {},
                 on_step: &|_| {},
                 moved: &Default::default(),
+                patching: Default::default(),
             },
         );
         if approve {

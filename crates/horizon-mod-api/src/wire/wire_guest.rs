@@ -50,7 +50,7 @@ macro_rules! host_read {
 /// `host_read!` for arguments of a fixed `$size`: numbers, and arrays of them. A native module
 /// writes the published bytes on its stack.
 macro_rules! host_fixed {
-    ($name:literal, $id:expr, $size:literal, [$($arg:expr),*], $read:ident) => {{
+    ($name:literal, $id:expr, $size:expr, [$($arg:expr),*], $read:ident) => {{
         #[cfg(all(not(target_arch = "wasm32"), feature = "native-guest"))]
         let answer = {
             let mut args = [0u8; $size];
@@ -67,6 +67,35 @@ macro_rules! host_fixed {
             host_read!($name, $id, args, $read)
         };
         answer
+    }};
+}
+
+/// `host_fixed!` for lent texts beside such values. A native module writes them on its stack when
+/// they are short.
+macro_rules! host_text {
+    ($name:literal, $id:expr, [$($arg:expr),*], $read:ident) => {{
+        #[cfg(all(not(target_arch = "wasm32"), feature = "native-guest"))]
+        let short = {
+            use $crate::wire::guest::{Short, ask_native_bytes};
+            let size = 0 $(+ Short::size(&$arg))*;
+            let mut args = [0u8; $crate::wire::guest::SHORT];
+            args.get_mut(..size).map(|args| {
+                let rest = &mut *args;
+                $(let rest = Short::write_short($arg, rest);)*
+                assert!(rest.is_empty());
+                ask_native_bytes($id, args, |answer| answer.$read())
+            })
+        };
+        #[cfg(any(target_arch = "wasm32", not(feature = "native-guest")))]
+        let short = None;
+        match short {
+            Some(answer) => answer,
+            None => {
+                let mut args = $crate::wire::guest::begin();
+                $(args.put_owned($arg);)*
+                host_read!($name, $id, args, $read)
+            }
+        }
     }};
 }
 
@@ -151,51 +180,12 @@ fn ask_native_bytes<R>(id: u32, args: &[u8], read: impl FnOnce(Answer<'_>) -> R)
     answer.expect("the game answered once")
 }
 
-/// A value whose published bytes have one length: a number, or an array of them.
 #[cfg(all(not(target_arch = "wasm32"), feature = "native-guest"))]
-trait Fixed {
-    /// Writes it at the start of `out`, and returns what is left.
-    fn write(self, out: &mut [u8]) -> &mut [u8];
-}
+use crate::native_calls::{Fixed, Short};
+
+/// The longest arguments `host_text!` writes on the stack.
 #[cfg(all(not(target_arch = "wasm32"), feature = "native-guest"))]
-macro_rules! fixed {
-    ($($ty:ty),*) => {$(
-        impl Fixed for $ty {
-            #[inline(always)]
-            fn write(self, out: &mut [u8]) -> &mut [u8] {
-                let (head, rest) = out.split_first_chunk_mut().expect("sized by the generator");
-                *head = self.to_le_bytes();
-                rest
-            }
-        }
-    )*};
-}
-#[cfg(all(not(target_arch = "wasm32"), feature = "native-guest"))]
-fixed!(u8, i8, u16, i16, u32, i32, u64, i64, u128, i128, f32, f64);
-#[cfg(all(not(target_arch = "wasm32"), feature = "native-guest"))]
-impl Fixed for bool {
-    #[inline(always)]
-    fn write(self, out: &mut [u8]) -> &mut [u8] {
-        u8::from(self).write(out)
-    }
-}
-#[cfg(all(not(target_arch = "wasm32"), feature = "native-guest"))]
-impl Fixed for usize {
-    #[inline(always)]
-    fn write(self, out: &mut [u8]) -> &mut [u8] {
-        (self as u64).write(out)
-    }
-}
-#[cfg(all(not(target_arch = "wasm32"), feature = "native-guest"))]
-impl<T: Fixed, const N: usize> Fixed for [T; N] {
-    #[inline(always)]
-    fn write(self, mut out: &mut [u8]) -> &mut [u8] {
-        for item in self {
-            out = item.write(out);
-        }
-        out
-    }
-}
+const SHORT: usize = 128;
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "native-guest"))]
 static NATIVE: std::sync::OnceLock<NativeGuest> = std::sync::OnceLock::new();
@@ -625,6 +615,37 @@ impl Answer<'_> {
     /// For a method that answers nothing.
     fn ignore(self) {}
 
+    fn whole<T>(
+        self,
+        read: impl FnOnce(&mut Reader<'_>) -> Result<T, WireError>,
+    ) -> Result<T, WireError> {
+        let mut reader = Reader::new(self.0);
+        let value = read(&mut reader)?;
+        match reader.rest().is_empty() {
+            true => Ok(value),
+            false => Err(WireError::Trailing),
+        }
+    }
+
+    /// `take` of an item or NBT.
+    #[cfg(all(not(target_arch = "wasm32"), feature = "native-guest"))]
+    fn take_nbt<T: crate::native_calls::TakeNbt>(self) -> Result<T, WireError> {
+        self.whole(crate::native_calls::take_nbt)
+    }
+
+    /// `take` of an array of numbers, without the `Vec` its codec collects them in.
+    fn take_array<T: Wire, const N: usize>(self) -> Result<[T; N], WireError> {
+        self.whole(crate::wire::take_array)
+    }
+
+    /// `take_array`, for a method that may have none.
+    fn take_some_array<T: Wire, const N: usize>(self) -> Result<Option<[T; N]>, WireError> {
+        self.whole(|r| match r.take::<Option<()>>()? {
+            Some(()) => crate::wire::take_array(r).map(Some),
+            None => Ok(None),
+        })
+    }
+
     fn take_ids<const N: usize>(self) -> Result<Option<(u32, [u32; N])>, WireError> {
         let mut r = Reader::new(self.0);
         let answer = if let Some(n) = r.take::<Option<u32>>()? {
@@ -686,12 +707,7 @@ impl Answer<'_> {
 
     /// The value of type `T` the game answered with.
     pub fn take<T: Wire>(self) -> Result<T, WireError> {
-        let mut reader = Reader::new(self.0);
-        let value = reader.take()?;
-        match reader.rest().is_empty() {
-            true => Ok(value),
-            false => Err(WireError::Trailing),
-        }
+        self.whole(|r| r.take())
     }
 }
 
@@ -1126,26 +1142,29 @@ pub fn run(id: u32) -> (*const u8, u32) {
 #[inline(never)]
 fn run_reserved(id: u32, reader: &mut Reader<'_>, reply: &mut Writer) -> Result<(), WireError> {
     match id {
-        crate::wire::INIT => reader
-            .take::<crate::wire::InitInput>()
-            .map(crate::install_guest_packages),
+        crate::wire::INIT => {
+            // The list of calls was the longest reply there will be: its storage goes.
+            reply.replace(Vec::new());
+            reader
+                .take::<crate::wire::InitInput>()
+                .map(crate::install_guest_packages)
+        }
         crate::wire::RELEASE => reader.take::<crate::wire::ReleaseInput>().map(release),
         crate::wire::CALLS => {
             #[cfg(any(target_arch = "wasm32", not(feature = "native-guest")))]
             let calls = crate::call_layouts();
             #[cfg(all(not(target_arch = "wasm32"), feature = "native-guest"))]
             let calls = crate::native_call_layouts();
-            #[allow(unused_mut, reason = "only a native module adds to it")]
-            let mut calls: crate::wire::CallsAnswer = calls
+            let calls = calls
                 .into_iter()
-                .map(|(name, layout, export)| (name.to_owned(), layout, export))
-                .collect();
+                .map(|(name, layout, export)| (name.to_owned(), layout, export));
             #[cfg(all(not(target_arch = "wasm32"), feature = "native-guest"))]
-            calls.extend(
+            let calls = calls.chain(
                 crate::native_prepared_layouts()
                     .into_iter()
                     .map(|(hook, layout)| (format!("prepared::{hook}"), layout, true)),
             );
+            let calls: crate::wire::CallsAnswer = calls.collect();
             reply.put(&calls);
             Ok(())
         }
@@ -1260,30 +1279,42 @@ mod tests {
 
     #[cfg(feature = "native-guest")]
     #[test]
-    fn fixed_arguments_are_the_published_bytes() {
-        fn check<T: Fixed + Wire + Copy, const SIZE: usize>(value: T) {
+    fn lent_texts_are_sent_as_the_published_codec_writes_them() {
+        // Short, as long as the stack takes, one more, and long.
+        for len in [0, 5, SHORT - 9, SHORT - 8, 5000] {
+            let text = "\u{e9}".repeat(len / 2) + &"x".repeat(len % 2);
             let mut published = Writer::new();
-            published.put(&value);
-            let mut fixed = [0xAA; SIZE];
-            assert!(value.write(&mut fixed).is_empty());
-            assert_eq!(fixed, published.bytes());
+            published.put(text.as_str());
+            published.put(&7i32);
+            let expected = published.into_bytes();
+            set_transport(Some(std::rc::Rc::new(move |id, bytes| {
+                assert_eq!((id, bytes), (3, &expected[..]));
+                9u8.to_le_bytes().to_vec()
+            })));
+            let answer: Result<u8, WireError> = host_text!("test", 3, [text.as_str(), 7i32], take);
+            assert_eq!(answer, Ok(9));
         }
-        check::<_, 1>(true);
-        check::<_, 1>(i8::MIN);
-        check::<_, 1>(200u8);
-        check::<_, 2>(i16::MIN);
-        check::<_, 2>(u16::MAX - 1);
-        check::<_, 4>(-7i32);
-        check::<_, 4>(0x0102_0304u32);
-        check::<_, 4>(-0.0f32);
-        check::<_, 8>(i64::MIN + 5);
-        check::<_, 8>(0x0102_0304_0506_0708u64);
-        check::<_, 8>(f64::NAN);
-        check::<_, 8>(usize::MAX - 9);
-        check::<_, 16>(u128::MAX - 3);
-        check::<_, 16>(i128::MIN + 3);
-        check::<_, 24>([1.5f64, -2.0, f64::INFINITY]);
-        check::<_, 32>([[1.0f32, 2.0], [3.0, 4.0], [5.0, 6.0], [7.0, 8.0]]);
+        set_transport(None);
+    }
+
+    #[test]
+    fn answered_arrays_are_read_as_the_published_codec_reads_them() {
+        for value in [Some([1.5f64, -2.0, f64::MIN]), None] {
+            let mut sent = Writer::new();
+            sent.put(&value);
+            sent.put(&9u8);
+            let bytes = sent.bytes();
+            for end in 0..=bytes.len() {
+                let answer = Answer(&bytes[..end]);
+                let published = answer.take::<Option<[f64; 3]>>();
+                assert_eq!(published.is_ok(), end + 1 == bytes.len());
+                assert_eq!(answer.take_some_array::<f64, 3>(), published);
+            }
+        }
+        for bytes in [[1u8, 0, 1], [0, 2, 3]] {
+            let answer = Answer(&bytes);
+            assert_eq!(answer.take_array::<bool, 3>(), answer.take());
+        }
     }
 
     #[test]

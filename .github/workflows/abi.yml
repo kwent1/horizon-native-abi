@@ -27,6 +27,8 @@ jobs:
     timeout-minutes: 5
     outputs:
       build: ${{ steps.files.outputs.build }}
+      systems: ${{ steps.systems.outputs.systems }}
+      abi_systems: ${{ steps.systems.outputs.abi_systems }}
     steps:
       - id: files
         env:
@@ -41,6 +43,26 @@ jobs:
           fi
           printf '%s\n' "$files"
           echo "build=$build" | tee -a "$GITHUB_OUTPUT"
+      # Finished pull requests are merged together, from a branch named claude/abi-batch-*. Only that one, main and a
+      # run by hand use the Macs, so nothing reaches main without them and nothing waits for them twice.
+      - id: systems
+        env:
+          BRANCH: ${{ github.head_ref }}
+        run: |
+          systems='{"name":"linux","os":"ubuntu-24.04"},{"name":"windows","os":"windows-2025"}'
+          case "$GITHUB_EVENT_NAME:$BRANCH" in
+            pull_request:claude/abi-batch-*) macs=true ;;
+            pull_request:*) macs=false ;;
+            *) macs=true ;;
+          esac
+          if $macs; then
+            systems+=',{"name":"macos-arm64","os":"macos-26"},{"name":"macos-intel","os":"macos-26-intel"}'
+          fi
+          echo "systems=[$systems]" | tee -a "$GITHUB_OUTPUT"
+          # Test the native bridge/loader independently on both ARM64 hosts. The launcher keeps its
+          # existing clean-machine scope, and batch/main/manual builds still use Macs.
+          arm='{"name":"linux-arm64","os":"ubuntu-24.04-arm"},{"name":"windows-arm64","os":"windows-11-arm"}'
+          echo "abi_systems=[$systems,$arm]" | tee -a "$GITHUB_OUTPUT"
   bridge:
     name: bridge (${{ matrix.name }})
     needs: changes
@@ -52,12 +74,8 @@ jobs:
     timeout-minutes: 60
     strategy:
       fail-fast: false
-      matrix: &systems
-        include:
-          - { name: linux, os: ubuntu-24.04 }
-          - { name: macos-arm64, os: macos-26 }
-          - { name: macos-intel, os: macos-26-intel }
-          - { name: windows, os: windows-2025 }
+      matrix: &abi_systems
+        include: ${{ fromJSON(needs.changes.outputs.abi_systems) }}
     defaults:
       run:
         shell: bash
@@ -70,15 +88,31 @@ jobs:
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
+          # Python runs the harness only; the Rust host assertion below proves native execution.
+          architecture: ${{ runner.os == 'Windows' && 'x64' || runner.arch == 'ARM64' && 'arm64' || 'x64' }}
       - &rust
         name: Install Rust
         run: |
-          rustup toolchain install stable --profile minimal --no-self-update
-          rustup default stable
+          toolchain=stable
+          case "$RUNNER_OS-$RUNNER_ARCH" in
+            Linux-ARM64) toolchain=stable-aarch64-unknown-linux-gnu ;;
+            Windows-ARM64) toolchain=stable-aarch64-pc-windows-msvc ;;
+          esac
+          rustup toolchain install "$toolchain" --profile minimal --no-self-update
+          rustup default "$toolchain"
           rustc -vV
           # The generator runs for seconds here; optimizing it takes minutes.
           mkdir -p "${CARGO_HOME:-$HOME/.cargo}"
           printf '[profile.dev.package.horizon-mod-api-gen]\nopt-level = 0\n' >> "${CARGO_HOME:-$HOME/.cargo}/config.toml"
+      - &arm_check
+        name: Verify the native ARM64 Rust host
+        if: matrix.name == 'linux-arm64' || matrix.name == 'windows-arm64'
+        env:
+          EXPECTED_HOST: ${{ matrix.name == 'linux-arm64' && 'aarch64-unknown-linux-gnu' || 'aarch64-pc-windows-msvc' }}
+        run: |
+          # Windows ARM runners can also execute x64 Rust. Never count an emulated x64 build as native ARM64.
+          test "$RUNNER_ARCH" = ARM64
+          rustc -vV | tr -d '\r' | grep -Fx "host: $EXPECTED_HOST"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -91,17 +125,44 @@ jobs:
       - name: Load a compiled mod and compare it with direct Rust
         run: |
           build=(--locked -p horizon-mod-native-bridge)
-          cargo build "${build[@]}" --features guest --example generated_probe
+          cargo build "${build[@]}" --features guest --example generated_probe --example shape_probe
           case "$RUNNER_OS" in
             # The unoptimized dispatch needs more than Windows' 1 MB main-thread stack.
-            Windows) probe=generated_probe.dll exe=.exe link=(-- -Clink-arg=/STACK:16777216) ;;
-            macOS) probe=libgenerated_probe.dylib exe= link=() ;;
-            *) probe=libgenerated_probe.so exe= link=() ;;
+            Windows) probe=generated_probe.dll shapes=shape_probe.dll pinned=pinned_shape_probe.dll exe=.exe link=(-- -Clink-arg=/STACK:16777216) ;;
+            macOS) probe=libgenerated_probe.dylib shapes=libshape_probe.dylib pinned=libpinned_shape_probe.dylib exe= link=() ;;
+            *) probe=libgenerated_probe.so shapes=libshape_probe.so pinned=libpinned_shape_probe.so exe= link=() ;;
           esac
           # Built after the mod and with other features, as a separate host would be.
-          cargo rustc "${build[@]}" --features host --example compare ${link[@]+"${link[@]}"}
+          cargo rustc "${build[@]}" --features host,shape-fixtures --example compare --message-format=json-render-diagnostics ${link[@]+"${link[@]}"} > shape-cargo-events.jsonl
           out=target/debug/examples
           python tools/native_frame_bench/replay_bridge.py --host "$out/compare$exe" --probe "$out/$probe"
+          python tools/native_frame_bench/build_bridge_control.py shape-cargo-events.jsonl "$out/$pinned" --shape-fixtures
+          python tools/native_frame_bench/replay_shape_fixtures.py --host "$out/compare$exe" --abi "$out/$shapes" --rust "$out/$pinned"
+      # The real game timing is only on the owner's Windows PC. This quick
+      # Linux check runs the controller/audit tests and loads the actual guest.
+      - name: Validate full-game benchmark tooling
+        if: matrix.name == 'linux'
+        run: |
+          python -S -B -m unittest discover -s tools/native_frame_bench
+          cargo build --locked -p horizon-mod-native-bridge --features guest --example generated_frame_probe
+          probe=target/debug/examples/libgenerated_frame_probe.so
+          digest=$(sha256sum "$probe" | cut -d' ' -f1)
+          cargo run --locked -p horizon-mod-native-bridge --features host --example frame_probe_check -- "$probe" "$digest"
+      # native-pack uses the managed GNU Rust on Windows. Its generated guest must
+      # also speak the actual C descriptor/callback protocol to the MSVC host above.
+      - name: Compare a Windows GNU guest with the MSVC host
+        if: matrix.name == 'windows'
+        run: |
+          compiler=stable-x86_64-pc-windows-gnu
+          rustup toolchain install "$compiler" --profile minimal --no-self-update
+          rustc -vV | grep -Fx 'host: x86_64-pc-windows-msvc'
+          rustc +"$compiler" -vV | grep -Fx 'host: x86_64-pc-windows-gnu'
+          diff <(rustc -vV | grep -E '^(release|commit-hash):') <(rustc +"$compiler" -vV | grep -E '^(release|commit-hash):')
+          cargo +"$compiler" build --locked -p horizon-mod-native-bridge --features guest --example generated_probe \
+            --target x86_64-pc-windows-gnu --target-dir target/cross-windows-gnu
+          python tools/native_frame_bench/replay_bridge.py \
+            --host target/debug/examples/compare.exe \
+            --probe target/cross-windows-gnu/x86_64-pc-windows-gnu/debug/examples/generated_probe.dll
       # Compiled mods stay the same while the game changes: one of an earlier commit here, and one of this commit in
       # a next game with a new wire revision.
       - name: Load older compiled mods in a newer game
@@ -109,7 +170,9 @@ jobs:
           git fetch --no-tags --depth=1 origin $(python -c 'import sys; sys.path.insert(0, "tools"); import native_older_mods as m; print(*m.KEPT)')
           python tools/native_older_mods.py
       - name: Test the packaging helper
-        run: python tools/test_native_bridge.py
+        run: |
+          python tools/test_native_bridge.py
+          python tools/test_native_abi_game_smoke.py
   loader:
     name: game loader (${{ matrix.name }})
     needs: changes
@@ -121,7 +184,7 @@ jobs:
     timeout-minutes: 90
     strategy:
       fail-fast: false
-      matrix: *systems
+      matrix: *abi_systems
     defaults:
       run:
         shell: bash
@@ -129,11 +192,12 @@ jobs:
       - *checkout
       - *python
       - *rust
+      - *arm_check
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      # Loading a package through HORIZON_EXPERIMENTAL_NATIVE_C works on Windows x64 only, so on the other systems
-      # this shows that the loader compiles and that its checks hold, not that a game there loads a mod.
+      # This uses the game's package loader and a test host, not a full running game. The legacy C
+      # prototype remains Windows x64 only; the generated native ABI is tested on all these systems.
       - name: Test the game's mod loader with the generated ABI
         run: >-
           cargo test --locked --lib --no-default-features --features horizon-mod-host/generated-native
@@ -147,6 +211,36 @@ jobs:
           cargo test --locked -p horizon-mod-package --lib abi
           cargo test --locked -p cargo-horizon-mod --bin cargo-horizon-mod abi
           python tools/native_abi_package.py
+  # The game's own tests, which need none of Minecraft's files. Nothing else here compiles them.
+  game:
+    name: game tests
+    needs: changes
+    if: needs.changes.outputs.build == 'true'
+    concurrency:
+      group: native-abi-${{ github.event_name == 'push' && github.ref || github.run_id }}-game
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      # The standard four-core runner must not oversubscribe on the large client test crate.
+      CARGO_BUILD_JOBS: "1"
+      RUSTFLAGS: "-Zthreads=1"
+    steps:
+      - *checkout
+      - *rust
+      - name: Install the game's system libraries
+        run: >-
+          sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev libxkbcommon-dev libwayland-dev
+          libxcursor-dev libxi-dev libxrandr-dev libxss-dev libxtst-dev libxfixes-dev libegl1-mesa-dev
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Test the whole game with bounded compiler parallelism
+        run: |
+          nproc
+          free -h
+          df -h .
+          if [ -r /sys/fs/cgroup/memory.max ]; then cat /sys/fs/cgroup/memory.max; fi
+          cargo test --locked -p horizon-client --lib --bins
   memory:
     name: memory (${{ matrix.check }})
     needs: changes
@@ -186,6 +280,22 @@ jobs:
           LSAN_OPTIONS="suppressions=$PWD/tools/ci/lsan-native-bridge.txt"
           cargo "+$NIGHTLY" test --locked --target "$TARGET" --lib --features host,guest
           -p horizon-mod-native-bridge
+      # Every form of argument and answer, between two libraries and a host. Without the leak check: the host keeps
+      # what it registered until it ends. The fixture itself counts what has to be dropped.
+      - name: Test every API shape with AddressSanitizer
+        if: matrix.check == 'address'
+        env:
+          RUSTFLAGS: -Zsanitizer=address
+          ASAN_OPTIONS: detect_stack_use_after_return=1:detect_leaks=0
+        run: |
+          build=("+$NIGHTLY" rustc --locked --target "$TARGET" -p horizon-mod-native-bridge)
+          cargo "${build[@]}" --features guest --example shape_probe
+          # The two libraries find the checker in the host.
+          cargo "${build[@]}" --features host,shape-fixtures --example compare --message-format=json-render-diagnostics -- -Clink-arg=-rdynamic > shape-cargo-events.jsonl
+          out="target/$TARGET/debug/examples"
+          RUSTUP_TOOLCHAIN="$NIGHTLY" python tools/native_frame_bench/build_bridge_control.py shape-cargo-events.jsonl "$out/libpinned_shape_probe.so" --shape-fixtures --rustc-arg=-Zsanitizer=address "--rustc-arg=--target=$TARGET"
+          ulimit -s 262144
+          python tools/native_frame_bench/replay_shape_fixtures.py --host "$out/compare" --abi "$out/libshape_probe.so" --rust "$out/libpinned_shape_probe.so"
       # Without the leak check: each test here installs mods on its own thread, and a game thread keeps its mods
       # until the program ends.
       - name: Test the mod API with AddressSanitizer
@@ -210,10 +320,34 @@ jobs:
           cargo "+$NIGHTLY" miri test --locked --lib --features host,guest -p horizon-mod-native-bridge
           -- nested_calls a_native_module refuses_bad a_panic_while
 
+  # What Horizon's SDK gives a mod's author, made on Linux as for a release.
+  sdk:
+    name: SDK source
+    needs: changes
+    if: needs.changes.outputs.build == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - *checkout
+      - *python
+      - *rust
+      - run: rustup target add wasm32-unknown-unknown
+      - name: Make the API source
+        env:
+          CARGO_PROFILE_DEV_BUILD_OVERRIDE_OPT_LEVEL: "0"
+        run: |
+          python tools/sdk_api_source.py build "$RUNNER_TEMP/api-source"
+          python tools/sdk_api_source.py archive "$RUNNER_TEMP/api-source" api-source.tar.xz
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: api-source
+          path: api-source.tar.xz
+          retention-days: 1
+
   # A ready-made mod in the real launcher: built here, then used on a computer without Rust.
   launcher:
     name: launcher build (${{ matrix.name }})
-    needs: changes
+    needs: [changes, sdk]
     if: needs.changes.outputs.build == 'true'
     concurrency:
       group: native-abi-${{ github.event_name == 'push' && github.ref || github.run_id }}-launcher-${{ matrix.name }}
@@ -221,7 +355,8 @@ jobs:
     timeout-minutes: 120
     strategy:
       fail-fast: false
-      matrix: *systems
+      matrix: &systems
+        include: ${{ fromJSON(needs.changes.outputs.systems) }}
     defaults:
       run:
         shell: bash
@@ -241,9 +376,19 @@ jobs:
             launcher
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Test installing, updating and rolling back
-        run: cargo test --locked --manifest-path launcher/Cargo.toml --lib -- abi_mods github_mods
-      - name: Build the launcher, two versions of a mod and a loader
-        run: python tools/launcher_abi_mod.py build abi-clean
+        run: cargo test --locked --manifest-path launcher/Cargo.toml --lib -- abi_mods github_mods native_mods::ready::tests native_mods::ready_policy native_mods::ready_runtime native_mods::tests::prebuilt_only
+      - name: Test the explicit ready-only option
+        run: cargo test --locked --manifest-path launcher/Cargo.toml --bin horizon-launcher -- native_build_prebuilt_only
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: api-source
+          path: api-source
+      - name: Build the launcher, two versions of a mod from the SDK, another mod and a loader
+        # Optimizing the API for one mod takes an Intel Mac 50 minutes, 5 on the other systems, where the packages
+        # are optimized. What this job checks is the same either way.
+        run: >-
+          python tools/launcher_abi_mod.py build ${{ matrix.name == 'macos-intel' && '--quick' || '' }}
+          --sdk api-source/api-source.tar.xz abi-clean
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: abi-clean-${{ matrix.name }}
@@ -251,7 +396,7 @@ jobs:
           retention-days: 1
   clean:
     name: no Rust (${{ matrix.name }})
-    needs: launcher
+    needs: [changes, launcher]
     if: ${{ !cancelled() && needs.launcher.result != 'skipped' }}
     runs-on: ${{ matrix.os }}
     # A bare system on Linux. The others are GitHub's images with Rust taken off.
@@ -287,6 +432,31 @@ jobs:
         run: |
           chmod +x abi-clean/*
           "$(command -v python3 || command -v python)" tools/launcher_abi_mod.py check abi-clean
+  # Builds the bridge for release at the commit before and after, and measures both on the same machine.
+  cost:
+    name: cost of calls
+    needs: changes
+    if: needs.changes.outputs.build == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The commit before, and the messages of those since, without every old file.
+          fetch-depth: 0
+          filter: blob:none
+      - *python
+      - *rust
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: cost
+          workspaces: ". -> target/call-cost/build"
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Install Valgrind
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends valgrind
+      - name: Compare the cost of native calls
+        run: python tools/native_call_cost.py
   rules:
     name: repository rules
     runs-on: ubuntu-24.04

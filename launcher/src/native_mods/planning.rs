@@ -54,9 +54,11 @@ pub(super) fn classify(folder: &Path, base: Option<&str>) -> Result<Routes, Fail
     let built_on = checked_about(base)?;
     let origin = built_on.as_ref().map_or(base, |about| about.base.as_str());
     let revision = build_revision(base, built_on.as_ref())?;
+    let made = |bundle: &Bundle| matches!(ready::of(bundle, &revision), Ok(Some(_)));
     // A developer install's checkout has no published surface: its mods are made for it exactly.
     if crate::developer_install::is_developer(origin) {
-        if let Some(list) = mismatch(&found, &revision) {
+        let compiled: Vec<Bundle> = found.iter().filter(|b| !made(b)).cloned().collect();
+        if let Some(list) = mismatch(&compiled, &revision) {
             return Err(Failed::Mismatch(list));
         }
         return Ok(result);
@@ -80,7 +82,7 @@ pub(super) fn classify(folder: &Path, base: Option<&str>) -> Result<Routes, Fail
             *slot = route;
         }
     };
-    match judge_all(&projects, &sdk, &sdk_base, true, &|| Ok(())) {
+    match judge_all(&projects, &made, &sdk, &sdk_base, true, &|| Ok(())) {
         Err(sdk_cache::Refusal::Cancelled) => return Err(Failed::Other(CANCELLED.into())),
         Ok(verdicts) => {
             for (id, verdict) in verdicts {
@@ -180,8 +182,9 @@ pub fn update_check(home: &Path, on: &str, to: &str) -> Result<UpdateCheck, Fail
     let revision = build_revision(to, None)?;
     let sdk_base = sdk_cache::reader();
     let sdk = sdk_cache::index(&sdk_base, &revision).map_err(|r| r.to_string())?;
-    let mut verdicts =
-        judge_all(&projects, &sdk, &sdk_base, true, &|| Ok(())).map_err(|r| r.to_string())?;
+    let made = |bundle: &Bundle| matches!(ready::of(bundle, &revision), Ok(Some(_)));
+    let mut verdicts = judge_all(&projects, &made, &sdk, &sdk_base, true, &|| Ok(()))
+        .map_err(|r| r.to_string())?;
     let shown = sdk.shown();
     let patches = found.iter().any(|bundle| {
         let n = bundle.native();
@@ -308,6 +311,7 @@ fn align_trials(verdicts: &mut [(String, fit::Verdict)], mods: &crate::held_upda
             | Verdict::DoesNotFit { made_for, .. }
             | Verdict::Exact { made_for, .. }
             | Verdict::Fits { made_for }
+            | Verdict::NotReady { made_for, .. }
             | Verdict::NoList { made_for, .. } => made_for,
             Verdict::MadeFor => continue,
         };

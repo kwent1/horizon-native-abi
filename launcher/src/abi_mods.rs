@@ -29,6 +29,9 @@ use std::{
     time::SystemTime,
 };
 
+mod kit;
+pub mod pack;
+
 /// The folder of these mods in a game folder.
 pub const DIR: &str = "horizon-abi-mods";
 /// What the game reads the packages' paths from.
@@ -249,7 +252,7 @@ fn hex(digest: impl AsRef<[u8]>) -> String {
     digest.as_ref().iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn at(path: &Path) -> impl FnOnce(std::io::Error) -> String + '_ {
+fn at<E: std::fmt::Display>(path: &Path) -> impl FnOnce(E) -> String + '_ {
     move |e| format!("{}: {e}", path.display())
 }
 

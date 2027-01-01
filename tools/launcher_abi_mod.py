@@ -1,8 +1,13 @@
 """Install, update, roll back and run a ready-made native mod with the real launcher.
 
 `build DIR` needs Rust. It compiles the launcher, a stand-in for the game with the game's own mod
-loader, and two versions of a small mod as real packages. `check DIR` needs none of that: run it on
-a computer without Rust. It works in a new folder and leaves the player's own alone."""
+loader, and two versions of a small mod as real packages. With `--sdk FILE`, the archive of
+`sdk_api_source.py`, that mod knows nothing of this checkout: it names a build of Horizon, and the
+launcher gets that build's SDK, signed here for the test, as it would a published one. The other
+mod always takes the API from this checkout, by path.
+
+`check DIR` needs none of that: run it on a computer without Rust. It works in a new folder and
+leaves the player's own alone."""
 import argparse
 import json
 import os
@@ -11,7 +16,7 @@ import shutil
 import subprocess
 import tempfile
 
-from native_bridge import wrap
+import lab
 
 ROOT = Path(__file__).resolve().parents[1]
 EXE = ".exe" if os.name == "nt" else ""
@@ -20,6 +25,7 @@ FAST = ["--config", "profile.dev.package.horizon-mod-api-gen.opt-level=0"]
 MOD = "clean_check"
 OTHER = "clean_other"
 TAG = "v0.0.1"
+BUILD = "0123456789abcdef0123456789abcdef01234567"
 
 
 def cargo(*args: str) -> dict[str, list[str]]:
@@ -40,53 +46,89 @@ def one(files: list[str], *endings: str) -> str:
     return next(f for f in files if f.endswith(endings) and not f.endswith((".rlib", ".rmeta", ".pdb")))
 
 
-def build(out: Path) -> None:
-    out.mkdir(parents=True, exist_ok=True)
-    launcher = cargo("--locked", "--manifest-path", "launcher/Cargo.toml",
-                     "--bin", "horizon-launcher", "--example", "start_instance")
-    game = cargo("--locked", "-p", "horizon-mod-host", "--no-default-features",
-                 "--features", "generated-native", "--example", "abi_game")
-    packer = cargo("--locked", "-p", "cargo-horizon-mod", "--bin", "cargo-horizon-mod")
-    for made, name in ((launcher, "horizon-launcher"), (launcher, "start_instance"),
-                       (game, "abi_game")):
-        shutil.copy2(one(made[name], name + EXE), out / (name + EXE))
-    pack = one(packer["cargo-horizon-mod"], "cargo-horizon-mod" + EXE)
-    host = next(line.split()[1] for line in subprocess.run(
-        ["rustc", "-vV"], check=True, stdout=subprocess.PIPE, text=True).stdout.splitlines()
-        if line.startswith("host:"))
-    with tempfile.TemporaryDirectory() as scratch:
-        mod = Path(scratch, "mod")
-        (mod / "src").mkdir(parents=True)
-        (mod / "Cargo.toml").write_text(f"""[package]
+def isolated(scratch: Path) -> dict[str, str]:
+    """The environment of a launcher that keeps everything in `scratch`."""
+    names = {"HORIZON_HOME": "game", "HORIZON_LAUNCHER_HOME": "launcher", "XDG_DATA_HOME": "data",
+             "XDG_CONFIG_HOME": "config", "HORIZON_LAUNCHER_TRASH": "trash",
+             "HORIZON_LAUNCHER_CLIPBOARD": "clipboard", "HORIZON_LAUNCHER_DESKTOP": "desktop"}
+    return lab.game_env(HORIZON_TELEMETRY_URL="off",
+                        **{name: scratch / folder for name, folder in names.items()})
+
+
+def publish(out: Path, signer: str, archive: Path) -> dict[str, str]:
+    """An API source as a signed SDK in `out`, and what makes a launcher use it."""
+    key = subprocess.run([signer, str(out), str(archive), BUILD],
+                         check=True, stdout=subprocess.PIPE, text=True).stdout.strip()
+    return {"HORIZON_SDK_BASE": str(out), "HORIZON_SDK_TRUSTED_KEY": key}
+
+
+def author(mod: Path, api: str, pin: str = "") -> None:
+    """A mod's crate, which takes `horizon-mod-api` from the folder `api`."""
+    (mod / "src").mkdir(parents=True)
+    (mod / "Cargo.toml").write_text(f"""[package]
 name = "clean-check"
 version = "0.0.0"
 edition = "2024"
-
+{pin}
 [workspace]
 
 [dependencies]
-mod_api = {{ package = "horizon-mod-api", path = {json.dumps((ROOT / "crates/horizon-mod-api").as_posix())} }}
+mod_api = {{ package = "horizon-mod-api", path = {json.dumps(api)} }}
 """, encoding="utf-8")
-        (mod / "src/lib.rs").write_text(
-            "#[derive(Default)]\nstruct Check;\n\n#[mod_api::horizon_mod]\n"
-            "impl mod_api::Hooks for Check {}\n", encoding="utf-8")
-        for mod_id, name, version in ((MOD, "1.0.0", "1.0.0"), (MOD, "2.0.0", "2.0.0"),
-                                      (OTHER, "other", "1.0.0")):
-            manifest = mod / f"{name}.toml"
+    (mod / "src/lib.rs").write_text(
+        "#[derive(Default)]\nstruct Check;\n\n#[mod_api::horizon_mod]\n"
+        "impl mod_api::Hooks for Check {}\n", encoding="utf-8")
+
+
+def quick(mod: Path, mod_id: str) -> None:
+    """Leaves the optimizer out of this mod's library. The launcher drops Cargo's variables, so it is
+    said in a configuration beside the crate that the launcher writes for the mod."""
+    config = mod / "target/horizon-abi" / mod_id / ".cargo/config.toml"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text('[profile.release]\nopt-level = 0\nlto = "off"\ncodegen-units = 16\n', encoding="utf-8")
+
+
+def build(out: Path, sdk: Path | None, fast: bool = False) -> None:
+    out.mkdir(parents=True, exist_ok=True)
+    audit = ("--example", "abi_imports") if EXE else ()
+    launcher = cargo("--locked", "--manifest-path", "launcher/Cargo.toml",
+                     "--bin", "horizon-launcher", "--example", "start_instance",
+                     "--example", "local_sdk", *audit)
+    game = cargo("--locked", "-p", "horizon-mod-host", "--no-default-features",
+                 "--features", "generated-native", "--example", "abi_game")
+    for made, name in ((launcher, "horizon-launcher"), (launcher, "start_instance"),
+                       (game, "abi_game")):
+        shutil.copy2(one(made[name], name + EXE), out / (name + EXE))
+    with tempfile.TemporaryDirectory() as scratch:
+        env = isolated(Path(scratch))
+        mod = other = Path(scratch, "mod")
+        author(mod, (ROOT / "crates/horizon-mod-api").as_posix())
+        if sdk:
+            env.update(publish(Path(scratch, "sdk"), one(launcher["local_sdk"], "local_sdk" + EXE), sdk))
+            mod = Path(scratch, "sdk-mod")
+            author(mod, ".horizon/sdk/api/crates/horizon-mod-api",
+                   f'\n[package.metadata.horizon]\nsdk = "{BUILD}"\n')
+        for folder, mod_id, name, version in ((mod, MOD, "1.0.0", "1.0.0"), (mod, MOD, "2.0.0", "2.0.0"),
+                                              (other, OTHER, "other", "1.0.0")):
+            manifest = folder / f"{name}.toml"
             manifest.write_text(
                 f'id = "{mod_id}"\nname = "Clean check"\nversion = "{version}"\napi = "0.2"\n'
                 'side = "client"\nlicense = "MIT"\ncapabilities = ["registries"]\n\n'
                 "[abi]\nbridge = 1\n", encoding="utf-8")
-            entry = Path(scratch, "entry")
-            shutil.rmtree(entry, ignore_errors=True)
-            wrap(mod, manifest, entry)
-            shutil.copy2(ROOT / "Cargo.lock", entry / "Cargo.lock")
-            made = cargo("--manifest-path", str(entry / "Cargo.toml"),
-                         "--target-dir", str(Path(scratch, "target")))
-            library = one(made["horizon_native_entry"], ".dll", ".so", ".dylib")
-            subprocess.run([pack, "horizon-mod", "pack-abi", "--manifest", manifest.name,
-                            f"{host}={library}"], cwd=mod, check=True)
-            shutil.move(mod / f"target/horizon-mod/{mod_id}.hmod", out / f"{name}.hmod")
+            if fast:
+                quick(folder, mod_id)
+            # As its author makes it: one command, with the launcher's own Rust.
+            subprocess.run([str(out / ("horizon-launcher" + EXE)), "native-pack", str(manifest),
+                            "--output", str(folder), "--without-source", "--trust-native-code"],
+                           env=env, check=True)
+            packaged = out / f"{name}.hmod"
+            shutil.move(folder / f"{mod_id}.hmod", packaged)
+            if EXE:
+                # Inspect the actual author-built DLL, including ordinal-only
+                # imports, before the package goes to the compiler-free job.
+                # This is read-only evidence, not another DLL search location.
+                inspector = one(launcher["abi_imports"], "abi_imports" + EXE)
+                subprocess.run([inspector, str(packaged)], env=env, check=True)
 
 
 def check(built: Path) -> None:
@@ -94,12 +136,7 @@ def check(built: Path) -> None:
     if found:
         raise SystemExit(f"this computer has Rust on its PATH: {', '.join(found)}")
     scratch = Path(tempfile.mkdtemp(prefix="horizon-abi-clean-")).resolve()
-    names = {"HORIZON_HOME": "game", "HORIZON_LAUNCHER_HOME": "launcher", "XDG_DATA_HOME": "data",
-             "XDG_CONFIG_HOME": "config", "HORIZON_LAUNCHER_TRASH": "trash",
-             "HORIZON_LAUNCHER_CLIPBOARD": "clipboard", "HORIZON_LAUNCHER_DESKTOP": "desktop"}
-    env = {**os.environ, **{name: str(scratch / folder) for name, folder in names.items()},
-           "HORIZON_LAUNCHER_NO_SELF_UPDATE": "1", "HORIZON_NO_AUDIO": "1",
-           "HORIZON_TELEMETRY_URL": "off"}
+    env = isolated(scratch)
     # The stand-in is the installed game, so the launcher asks it which packages it opens.
     version = scratch / "launcher/versions" / TAG
     version.mkdir(parents=True)
@@ -174,5 +211,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=["build", "check"])
     parser.add_argument("folder", type=Path, help="where the built files are")
+    parser.add_argument("--sdk", type=Path, metavar="FILE", help="build: an API source to make an SDK of")
+    parser.add_argument("--quick", action="store_true", help="build: don't optimize the mods")
     args = parser.parse_args()
-    (build if args.action == "build" else check)(args.folder.resolve())
+    if args.action == "build":
+        build(args.folder.resolve(), args.sdk and args.sdk.resolve(), args.quick)
+    else:
+        check(args.folder.resolve())

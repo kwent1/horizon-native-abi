@@ -1446,5 +1446,37 @@
     "path": "crates/horizon-client/src/mobs/path_bench_tests.rs",
     "reason": "times 60 path searches per scene and prints a digest of the paths",
     "rationale": "Existing explicit manual runner by-hand in tools/ci/ignored-tests/manual-horizon-client-lib-path-finder.txt: times 60 path searches per scene and prints a digest of the paths. Not selected by daily shards."
+  },
+  {
+    "package": "horizon-mod-host",
+    "target": "lib",
+    "test": "native_c::package::mixed_tests::ready_made_mods_leave_every_other_kind_as_it_was",
+    "path": "crates/horizon-mod-host/src/native_c/package/mixed_tests.rs",
+    "reason": "needs the compiled mods in HORIZON_ABI_SEVERAL, HORIZON_ABI_WASM and HORIZON_WASM_STD",
+    "rationale": "tools/native_abi_package.py --wasm compiles the mods and runs it in a process of its own, in abi-other-mods.yml (tools/ci/ignored-tests/manual-horizon-mod-host.txt). Not selected by daily shards, which build no such library."
+  },
+  {
+    "package": "horizon-mod-host",
+    "target": "lib",
+    "test": "native_c::package::several_tests::several_mods_share_a_game_and_one_that_fails_leaves_the_others",
+    "path": "crates/horizon-mod-host/src/native_c/package/several_tests.rs",
+    "reason": "needs the three compiled several_* libraries in HORIZON_ABI_SEVERAL",
+    "rationale": "tools/native_abi_package.py compiles the three mods as separate libraries and runs this test with them, on every system in abi.yml (tools/ci/ignored-tests/manual-horizon-mod-host.txt). Not selected by daily shards, which build no such library."
+  },
+  {
+    "package": "horizon-mod-host",
+    "target": "lib",
+    "test": "native_c::package::tests::a_packaged_library_runs_and_other_packages_are_refused",
+    "path": "crates/horizon-mod-host/src/native_c/package/tests.rs",
+    "reason": "needs the compiled package_probe library in HORIZON_ABI_PROBE",
+    "rationale": "tools/native_abi_package.py compiles the mod as separate libraries and runs this test with them, on every system in abi.yml (tools/ci/ignored-tests/manual-horizon-mod-host.txt). Not selected by daily shards, which build no such library."
+  },
+  {
+    "package": "horizon-mod-host",
+    "target": "lib",
+    "test": "native_c::package::sided_tests::server_and_both_packages_behave_as_expected",
+    "path": "crates/horizon-mod-host/src/native_c/package/sided_tests.rs",
+    "reason": "needs sided server/both compiled guests; run native_abi_package.py for the matching pinned control too",
+    "rationale": "tools/native_abi_package.py runs both generated guest libraries on the default host, then compares them with the exact pinned Rust control on the matching system-allocator host, in abi.yml (tools/ci/ignored-tests/manual-horizon-mod-host.txt). Not selected by daily shards, which build no such library."
   }
 ]

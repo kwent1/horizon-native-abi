@@ -1,0 +1,24 @@
+id = "line_user"
+name = "Ready-made check: user"
+version = "0.1.0"
+description = "A mod whose helper uses another mod"
+authors = []
+api = "0.2"
+side = "both"
+capabilities = ["registries"]
+
+[dependencies]
+line_high = "0.1"
+
+[native]
+game = "GAME"
+horizon = "HEAD"
+mixins = "MIXINS"
+
+[[native.mixin]]
+id = "head"
+target = "horizon_client::game::startup_progress::install"
+kind = "HEAD"
+priority = 50
+helper = "src/mixins/head.rs"
+bindings = [{ name = "dedicated", ty = "bool", value = "dedicated" }]

@@ -568,6 +568,12 @@ fn uncached_import_body(
             ty if lifetime_def(types, ty) => {
                 put.push_str(&snapshot(types, ty, &format!("p{i}")).unwrap());
             }
+            Ty::Ref(..) | Ty::List(_, List::Slice) if nbt(types, ty) => {
+                put.push_str(&format!("mod_api::native_calls::put_nbt(&mut w, p{i});"))
+            }
+            ty if nbt(types, ty) => put.push_str(&format!(
+                "mod_api::native_calls::put_nbt_owned(&mut w, p{i});"
+            )),
             Ty::Ref(..) | Ty::Str(Str::Borrowed) | Ty::List(_, List::Slice) => {
                 put.push_str(&format!("w.put(p{i});"))
             }
@@ -605,13 +611,28 @@ fn uncached_import_body(
     } else {
         prefix.to_string()
     };
-    let sizes = m.params.iter().map(|(_, ty)| fixed_size(ty));
-    let fixed = (sizes.sum::<Option<usize>>()).filter(|_| prefix.is_empty());
-    let read = |method: &str| match fixed {
+    let sizes = m.params.iter().map(|(_, ty)| fixed_size(types, ty));
+    let fixed = (sizes.collect::<Option<Vec<_>>>())
+        .filter(|_| prefix.is_empty())
+        .map(|sizes| match sizes.is_empty() {
+            true => "0".to_owned(),
+            false => sizes.join(" + "),
+        });
+    // Lent texts, with or without fixed values beside them.
+    let texts = prefix.is_empty()
+        && m.params
+            .iter()
+            .all(|(_, ty)| *ty == Ty::Str(Str::Borrowed) || fixed_size(types, ty).is_some());
+    let read = |method: &str| match &fixed {
         Some(size) => {
             let args = (0..m.params.len()).map(|i| format!("p{i}"));
             let args = args.collect::<Vec<_>>().join(", ");
             format!("host_fixed!({name:?}, {id}u32, {size}, [{args}], {method})")
+        }
+        None if texts => {
+            let args = (0..m.params.len()).map(|i| format!("p{i}"));
+            let args = args.collect::<Vec<_>>().join(", ");
+            format!("host_text!({name:?}, {id}u32, [{args}], {method})")
         }
         None => format!("host_read!({name:?}, {id}u32, w, {method})"),
     };
@@ -651,26 +672,94 @@ fn uncached_import_body(
     } else {
         format!(
             "let answer: {owned} = {}.expect(\"the host answered with a value of the wrong type\"); {lent}",
-            read("take")
+            read(match &m.ret {
+                Ty::Array(..) if fixed_size(types, &m.ret).is_some() => "take_array",
+                Ty::Option(some)
+                    if matches!(**some, Ty::Array(..)) && fixed_size(types, some).is_some() =>
+                    "take_some_array",
+                ret if nbt(types, ret) => "take_nbt",
+                _ => "take",
+            })
         )
     };
-    if fixed.is_some() {
+    if fixed.is_some() || texts {
         return format!("{sig} {{ {take} }}");
     }
     format!("{sig} {{ let mut w = {guest}::begin(); {prefix} {put} {take} }}")
 }
 
+/// The handles `mod_api::native_calls::Fixed` writes, each a `Copy` record of numbers.
+const FIXED_HANDLES: &[&str] = &[
+    "BlockEntityRef",
+    "BlockKey",
+    "BossBarRef",
+    "ChunkRef",
+    "DisplayRef",
+    "DragonRef",
+    "EffectKey",
+    "EntityRef",
+    "FishingHookRef",
+    "FluidKey",
+    "ItemEntityRef",
+    "ItemKey",
+    "LevelRef",
+    "LivingRef",
+    "MenuRef",
+    "MerchantRef",
+    "MinecartRef",
+    "MobRef",
+    "ObjectiveRef",
+    "PlayerRef",
+    "ProjectileRef",
+    "RaidRef",
+    "TagKey",
+    "UnspawnedMobRef",
+];
+
 /// The length of `ty`'s published bytes, where every value of it has the same and none is refused:
-/// a number, or an array of them.
-fn fixed_size(ty: &Ty) -> Option<usize> {
+/// a number, a handle made of numbers, or an array of either.
+pub(super) fn fixed_size(types: &Types<'_>, ty: &Ty) -> Option<String> {
+    Some(match ty {
+        Ty::Prim("bool" | "u8" | "i8") => "1".into(),
+        Ty::Prim("u16" | "i16") => "2".into(),
+        Ty::Prim("u32" | "i32" | "f32") => "4".into(),
+        Ty::Prim("u64" | "i64" | "f64" | "usize") => "8".into(),
+        Ty::Wide(_) => "16".into(),
+        Ty::Array(item, count) => format!("{} * {count}", fixed_size(types, item)?),
+        Ty::Named(def) => {
+            let rust = &types.defs[*def].rust;
+            let name = rust.strip_prefix("mod_api::")?;
+            FIXED_HANDLES
+                .contains(&name)
+                .then(|| format!("<{rust} as crate::native_calls::Fixed>::SIZE"))?
+        }
+        _ => return None,
+    })
+}
+
+/// Whether the native boundary writes and reads `ty` with `mod_vocab::native_calls::put_nbt` and
+/// its companions: an item or NBT, lent, optional or listed. The bytes are the codec's.
+pub(super) fn nbt(types: &Types<'_>, ty: &Ty) -> bool {
+    if !super::native::active() {
+        return false;
+    }
+    let named = |ty: &Ty, name: &str| matches!(ty, Ty::Named(d) if types.defs[*d].rust == name);
     match ty {
-        Ty::Prim("bool" | "u8" | "i8") => Some(1),
-        Ty::Prim("u16" | "i16") => Some(2),
-        Ty::Prim("u32" | "i32" | "f32") => Some(4),
-        Ty::Prim("u64" | "i64" | "f64" | "usize") => Some(8),
-        Ty::Wide(_) => Some(16),
-        Ty::Array(item, count) => Some(fixed_size(item)? * count),
-        _ => None,
+        Ty::Ref(inner, _) | Ty::Option(inner) | Ty::List(inner, List::Vec | List::Slice) => {
+            nbt(types, inner)
+        }
+        Ty::List(pair, List::Map("std::collections::BTreeMap")) => {
+            matches!(&**pair, Ty::Tuple(pair) if matches!(pair.as_slice(), [key, value]
+                if named(key, "horizon_core::nbt::JavaString") && named(value, "mod_api::Tag")))
+        }
+        ty => named(ty, "mod_api::ItemStack") || named(ty, "mod_api::Tag"),
+    }
+}
+/// Reads a value held as `ty` from `input`.
+pub(super) fn take_input(types: &Types<'_>, ty: &Ty) -> &'static str {
+    match nbt(types, ty) {
+        true => "mod_api::native_calls::take_nbt(input)",
+        false => "input.take()",
     }
 }
 
@@ -852,6 +941,8 @@ pub(super) struct Writeback {
     pub(super) append: bool,
     /// Copied out of a live borrow and applied to it (`native::Lent::Mirror`).
     pub(super) mirror: bool,
+    /// Written by `put_nbt`.
+    pub(super) nbt: bool,
 }
 /// Writable leaves in wire order, shared by the guest's reply and host's atomic apply.
 pub(super) fn writeback_fields(
@@ -872,6 +963,7 @@ pub(super) fn writeback_fields(
                 view: false,
                 append: false,
                 mirror: true,
+                nbt: false,
             }]);
         }
         None => {}
@@ -909,6 +1001,7 @@ pub(super) fn writeback_fields(
                     view: true,
                     append: false,
                     mirror: false,
+                    nbt: false,
                 });
             }
             continue;
@@ -927,6 +1020,7 @@ pub(super) fn writeback_fields(
                     view: true,
                     append: false,
                     mirror: false,
+                    nbt: false,
                 });
             }
             continue;
@@ -959,6 +1053,7 @@ pub(super) fn writeback_fields(
                     .as_ref()
                     .is_some_and(|a| a.field == i),
                 mirror: false,
+                nbt: nbt(types, &f.ty),
             };
             if by_ref {
                 refs.push(leaf);
@@ -1136,7 +1231,8 @@ fn borrowed_prepared(
         } else {
             ""
         };
-        writeln!(read, "let {m}{local}: {} = input.take()?;", lent.owned).unwrap();
+        let take = take_input(types, &f.ty);
+        writeln!(read, "let {m}{local}: {} = {take}?;", lent.owned).unwrap();
         build.push(format!("{}: {}", f.rust, lent.expr));
     }
     for leaf in writeback_fields(types, def, name, mutable)? {
@@ -1152,6 +1248,14 @@ fn borrowed_prepared(
             } else {
                 write!(back, "{}.__wire_put_snapshot(out);", leaf.path).unwrap();
             }
+        } else if leaf.nbt && !leaf.optional {
+            let place = if leaf.reference { "*" } else { "" };
+            write!(
+                back,
+                "mod_api::native_calls::put_nbt(out, &{place}{});",
+                leaf.path
+            )
+            .unwrap();
         } else if leaf.optional {
             write!(back, "out.put_opt({}.as_deref());", leaf.path).unwrap();
         } else {
@@ -1302,18 +1406,24 @@ pub(super) fn dispatch(
                 Ty::Ref(_, true) => {
                     writeln!(
                         body,
-                        "let mut p{i}: {} = input.take()?;",
-                        held(types, ty).unwrap()
+                        "let mut p{i}: {} = {}?;",
+                        held(types, ty).unwrap(),
+                        take_input(types, ty)
                     )
                     .unwrap();
                     args.push(format!("&mut p{i}"));
-                    write!(back, "out.put(&p{i});").unwrap();
+                    let put = match nbt(types, ty) {
+                        true => "mod_api::native_calls::put_nbt(out, ",
+                        false => "out.put(",
+                    };
+                    write!(back, "{put}&p{i});").unwrap();
                 }
                 Ty::Ref(..) | Ty::Str(Str::Borrowed) | Ty::List(_, List::Slice) => {
                     writeln!(
                         body,
-                        "let p{i}: {} = input.take()?;",
-                        held(types, ty).unwrap()
+                        "let p{i}: {} = {}?;",
+                        held(types, ty).unwrap(),
+                        take_input(types, ty)
                     )
                     .unwrap();
                     args.push(format!("&p{i}"));
@@ -1327,8 +1437,9 @@ pub(super) fn dispatch(
                 {
                     writeln!(
                         body,
-                        "let p{i}: {} = input.take()?;",
-                        held(types, ty).unwrap()
+                        "let p{i}: {} = {}?;",
+                        held(types, ty).unwrap(),
+                        take_input(types, ty)
                     )
                     .unwrap();
                     let lend = if matches!(**inner, Ty::Ref(..)) {
@@ -1341,8 +1452,9 @@ pub(super) fn dispatch(
                 _ => {
                     writeln!(
                         body,
-                        "let p{i}: {} = input.take()?;",
-                        held(types, ty).unwrap()
+                        "let p{i}: {} = {}?;",
+                        held(types, ty).unwrap(),
+                        take_input(types, ty)
                     )
                     .unwrap();
                     args.push(format!("p{i}"));
@@ -1367,9 +1479,13 @@ pub(super) fn dispatch(
         if m.owner == "Hooks" && m.name == "register" {
             back.push_str("for warning in crate::__private::take_registration_warnings(&p1) { crate::RegistrationRefusalRegistrar::registration_warning(&mut host, warning); } if let Some(reason) = crate::__private::take_registration_refusal(&p1) { crate::RegistrationRefusalRegistrar::registration_refusal(&mut host, reason); }");
         }
+        let put_answer = match nbt(types, &m.ret) {
+            true => "mod_api::native_calls::put_nbt_owned(out, answer);",
+            false => "out.put_owned(answer);",
+        };
         writeln!(
             arms,
-            "{id} => {{ #[inline(never)] #[allow(unused_mut, unused_variables)] fn invoke(input: &mut crate::wire::Reader<'_>, out: &mut crate::wire::Writer) -> Result<(), crate::wire::WireError> {{ let mut host = Guest; let receiver = {receiver}; {body} let answer = {answer}; out.put_owned(answer); {back} Ok(()) }} invoke(input, out)? }}"
+            "{id} => {{ #[inline(never)] #[allow(unused_mut, unused_variables)] fn invoke(input: &mut crate::wire::Reader<'_>, out: &mut crate::wire::Writer) -> Result<(), crate::wire::WireError> {{ let mut host = Guest; let receiver = {receiver}; {body} let answer = {answer}; {put_answer} {back} Ok(()) }} invoke(input, out)? }}"
         )
         .unwrap();
     }

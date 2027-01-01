@@ -843,6 +843,71 @@ fn content_round_trips_and_executable_files_are_refused() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+#[test]
+fn exact_duplicate_zip_names_are_refused() {
+    use std::io::{Cursor, Write};
+
+    let native = format!(
+        "{EXAMPLE}[native]\ngame='26.3'\nhorizon='{}'\nmixins='{}'\n",
+        "a".repeat(40),
+        "b".repeat(40),
+    );
+    let cargo = b"[package]\nname='ruby'\nversion='1'\n";
+    let source = b"fn hook() {}";
+    let other_manifest = native.replace("Ruby", "Another Ruby");
+    let control = Package::write_files(
+        &native,
+        &[
+            ("Cargo.toml", cargo.as_slice()),
+            ("src/lib.rs", source.as_slice()),
+        ],
+    )
+    .unwrap();
+    assert!(Package::read_stream(Cursor::new(control)).is_ok());
+    let mut accepted = Vec::new();
+    for (name, alternate, extra) in [
+        (MANIFEST, "xorizon-mod.toml", other_manifest.as_bytes()),
+        ("src/lib.rs", "src/xib.rs", b"fn other_hook() {}".as_slice()),
+    ] {
+        let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let options = zip::write::SimpleFileOptions::default();
+        for (path, bytes) in [
+            (MANIFEST, native.as_bytes()),
+            ("Cargo.toml", cargo.as_slice()),
+            ("src/lib.rs", source.as_slice()),
+            (alternate, extra),
+        ] {
+            writer.start_file(path, options).unwrap();
+            writer.write_all(bytes).unwrap();
+        }
+        // The ZIP writer refuses duplicate names. Give the second entry an equally long name,
+        // then change both its local and central-directory names in the completed test archive.
+        let mut bytes = writer.finish().unwrap().into_inner();
+        assert_eq!(alternate.len(), name.len());
+        let positions: Vec<_> = bytes
+            .windows(alternate.len())
+            .enumerate()
+            .filter_map(|(i, found)| (found == alternate.as_bytes()).then_some(i))
+            .collect();
+        assert_eq!(positions.len(), 2);
+        for i in positions {
+            bytes[i..i + name.len()].copy_from_slice(name.as_bytes());
+        }
+        let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+        assert!(archive.has_duplicate_names(), "{name}");
+        for rules in [Rules::Current, Rules::Built] {
+            match Package::read_zip_with(&mut archive, rules) {
+                Ok(_) => accepted.push((name, rules)),
+                Err(error) => assert!(error.contains("duplicate package path"), "{name}: {error}"),
+            }
+        }
+    }
+    assert!(
+        accepted.is_empty(),
+        "duplicate ZIP entries accepted: {accepted:?}"
+    );
+}
+
 /// Entry names a platform writes as another file, or as none: native staging puts them on
 /// disk, and one would overwrite another or go to a device.
 #[test]

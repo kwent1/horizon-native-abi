@@ -14,7 +14,9 @@
 mod baking;
 mod biomes;
 mod brain;
+mod fixed;
 mod handlers;
+mod nbt;
 mod profiler;
 mod values;
 
@@ -38,4 +40,6 @@ pub use brain::{
     BehaviorCalls, BehaviorCxCalls, GoalCalls, GoalCxCalls, RemoteBehaviorCx,
     RemoteBehaviorRegistrar, RemoteGoalCx,
 };
+pub use fixed::{Fixed, Short};
+pub use nbt::{TakeNbt, put_nbt, put_nbt_owned, take_nbt};
 pub use profiler::ProfilerCalls;

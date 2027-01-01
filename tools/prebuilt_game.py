@@ -204,6 +204,11 @@ def surface_tool() -> tuple[list[str], dict | None]:
 TIMINGS = "HORIZON_SDK_TIMINGS"
 
 
+# More features for the game's library, separated by spaces: a check of a game that isn't released yet
+# (tools/native_abi_routes.py). A release build never sets it.
+EXTRA_FEATURES = "HORIZON_SDK_EXTRA_FEATURES"
+
+
 def stage_command(stage_tool: Path | None) -> list[str]:
     """Select the source generator without changing the SDK compiler or its host."""
     if stage_tool is not None:
@@ -595,6 +600,8 @@ def build(out: Path, server: bool) -> None:
     if sys.platform == "darwin":
         rustflags += " -C rpath"
     features = cargo_features(server, sys.platform)
+    for feature in os.environ.get(EXTRA_FEATURES, "").split():
+        features += ["--features", f"{GAME}/{feature}"]
     # Linux's executable RUNPATH doesn't cover transitive dependencies: every shipped dylib must
     # find its sibling dylibs (e.g. horizon-mod-wasm, horizon-simd) beside it. macOS's @rpath
     # install names use the executable's rpath.
@@ -620,10 +627,13 @@ def build(out: Path, server: bool) -> None:
         # objects. horizon-official, an rlib root, would make the crates only it uses bitcode only, which rustc
         # refuses with prefer-dynamic on Windows and the executable's plain link can't use anywhere.
         environment["CARGO_PROFILE_RELEASE_LTO"] = "false"
+    # Staging makes every function that can be replaced a used one, so an #[expect(dead_code)] that is right in the
+    # checkout has nothing to expect here.
+    lints = " -D warnings -A unfulfilled-lint-expectations"
     messages = run(
         command,
         cwd=staged,
-        env={**environment, "HORIZON_GAME_BUILD_ID": head(), "RUSTFLAGS": flags + " -D warnings", "CARGO_TARGET_DIR": str(target_dir)},
+        env={**environment, "HORIZON_GAME_BUILD_ID": head(), "RUSTFLAGS": flags + lints, "CARGO_TARGET_DIR": str(target_dir)},
     )
     artifacts = list(map(json.loads, messages.splitlines()))
     compiled_once(artifacts, target_dir / host)
