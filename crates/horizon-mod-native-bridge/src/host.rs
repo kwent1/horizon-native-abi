@@ -10,6 +10,8 @@ mod older_tests;
 mod several_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(feature = "trace")]
+mod trace;
 use boundary::{Cx, Frame};
 use link::{Linked, Unanswered};
 use mod_api::{HookId, Listener, profiling::GameScopes};
@@ -475,6 +477,8 @@ impl Module {
                     return Ok(None);
                 }
                 let output = invoke(self.inner.invoke, token, id, &(*(*call).buffers).args)?;
+                #[cfg(feature = "trace")]
+                trace::callback(self.mod_id(), id, &output);
                 let bytes = output.read().map_err(|_| "bad reply")?;
                 let mut reader = Reader::for_revision(bytes, self.inner.revision);
                 let result = decode(&mut reader).map_err(|_| "invalid reply")?;
@@ -577,6 +581,8 @@ unsafe extern "C" fn serve(token: u64, ordinal: u32, input: Bytes, out: *mut Byt
                 })?;
                 let _resources = boundary::serving_scope(cx);
                 boundary::serve(id, cx, bytes, reply).map_err(|_| REFUSED)?;
+                #[cfg(feature = "trace")]
+                trace::import(id, reply.bytes());
             }
             if let Some(what) = reply.take_left_out() {
                 module.left_out(what);
