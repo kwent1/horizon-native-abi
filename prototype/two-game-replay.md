@@ -4,6 +4,9 @@ On 1 January 2027 one ABI mod, compiled once, ran unchanged in two different bui
 Both games gave it the same answers. Both refused the damaged, mismatched and outdated packages before any gameplay code
 of the mod ran.
 
+The same replay had passed on a Windows PC on 31 December 2026, on builds from before
+[pull request 6](https://github.com/kwent1/horizon-native-abi/pull/6). This one repeats it on the code of `main`.
+
 The run is a [GitHub workflow](../.github/workflows/two-game-replay.yml) that anyone with write access can start again.
 [This run](https://github.com/kwent1/horizon-native-abi/actions/runs/53109088936) built the games and the mods, and
 [this one](https://github.com/kwent1/horizon-native-abi/actions/runs/53117567395) played them. The first run's own replay
