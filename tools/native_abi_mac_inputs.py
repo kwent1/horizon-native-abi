@@ -1,4 +1,4 @@
-"""Stage only the pinned official inputs for the private Mac ABI smoke run.
+"""Stage only the pinned official inputs for a private ABI game run on a Mac or on Windows.
 
 Developer CI helper, not a player's download path. The caller needs permission
 to use Minecraft; no login, credentials, prepared resources or archive uploads.
@@ -18,6 +18,8 @@ import re
 import tempfile
 import urllib.parse
 import urllib.request
+
+import lab
 
 HOSTS = frozenset({
     "piston-meta.mojang.com", "piston-data.mojang.com", "launcher.mojang.com",
@@ -175,10 +177,10 @@ def unique_inputs(items):
     return list(paths.values())
 
 
-def prepare(lock_path, root, arch, release, fetch=download):
+def prepare(lock_path, root, arch, release, fetch=download, system="osx"):
     """Create an isolated launcher-shaped input directory. No real account files are read."""
-    if arch not in ("arm64", "x86_64"):
-        raise ValueError("expected native macOS ARM64 or Intel architecture")
+    if (system, arch) not in (("osx", "arm64"), ("osx", "x86_64"), ("windows", "x86_64")):
+        raise ValueError("expected native macOS ARM64 or Intel, or Windows x64")
     root = root.resolve()
     if root.is_relative_to(Path(__file__).resolve().parents[1]):
         raise ValueError("official inputs require private scratch outside the checkout")
@@ -206,8 +208,13 @@ def prepare(lock_path, root, arch, release, fetch=download):
     names = {library["name"] for library in libraries}
     for library in libraries:
         artifact = library.get("downloads", {}).get("artifact")
-        if (artifact and library_allowed(library, arch, release)
-                and native_library_matches(library["name"], names, arch)):
+        if system == "osx":
+            wanted = (library_allowed(library, arch, release)
+                      and native_library_matches(library["name"], names, arch))
+        else:
+            wanted = (lab.library_allowed(library, system, arch)
+                      and lab.native_library_matches(library, arch, names))
+        if artifact and wanted:
             items.append(descriptor(artifact, "libraries/" + safe_path(artifact["path"])))
     index_data = metadata["assetIndex"]
     index_id = safe_path(index_data["id"])
@@ -237,9 +244,11 @@ def main():
     parser.add_argument("--lock", type=Path,
                         default=Path(__file__).resolve().parents[1] / "research-lock.json")
     args = parser.parse_args()
-    if platform.system() != "Darwin":
-        parser.error("this helper is only for a native macOS smoke runner")
-    version, count, size = prepare(args.lock, args.output, platform.machine(), platform.release())
+    system = {"Darwin": "osx", "Windows": "windows"}.get(platform.system())
+    if system is None:
+        parser.error("this helper is only for a native macOS or Windows runner")
+    arch = "x86_64" if platform.machine() == "AMD64" else platform.machine()
+    version, count, size = prepare(args.lock, args.output, arch, platform.release(), system=system)
     print(f"Verified {count} pinned {version} inputs ({size} bytes; no indexed sound or music objects).")
 
 

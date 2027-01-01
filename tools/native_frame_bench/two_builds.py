@@ -2,7 +2,7 @@
 
 The root holds `resources/26.4.1` and the `herd` scene that `entities.py --populate` makes.
 Each game folder holds `horizon-client.exe`, built with `generated-native-trace` and
-`native-frame-bench`, and `revision.txt`. The package comes from `tools/native_bridge.py stage`.
+`native-frame-bench`, `revision.txt` and `features.txt`, which names its Cargo features. The package comes from `tools/native_bridge.py stage`.
 """
 
 import argparse
@@ -24,8 +24,10 @@ FRAME = "Hooks::render_frame"
 OVERLAY = "ClientHost::debug_overlay_visible"
 SET_HUD = "ClientHost::set_hud_mode"
 BATCH = "ClientHost::client_entity_batch"
-# The loader asks a mod for its list of calls before it can compare their signatures.
+# The loader asks a mod for its list of calls before it can compare their signatures, and then
+# which hooks it listens to before it can compare those.
 CALL_LIST = "0xffffff04"
+HOOK_LIST = "Hooks::subscribed"
 
 
 def callbacks(log):
@@ -83,27 +85,34 @@ def check_trace(found):
 def session(base, series, name, game, package, warns=None):
     folder = series / name
     scene(base, folder / "game", source=base / "herd/game")
-    dll = package / "mod.dll"
     result = dict(
         game=name,
         build=(game / "revision.txt").read_text().strip(),
+        features=(game / "features.txt").read_text().strip(),
         client_sha256=sha(game / "horizon-client.exe"),
-        dll_sha256_before=sha(dll),
+        package_before=hashes(package),
     )
     env = {"HORIZON_EXPERIMENTAL_NATIVE_C": str(package)}
     play(base, game / "horizon-client.exe", folder, env, exercise(folder, result))
     log = (folder / "client.log").read_text(encoding="utf-8", errors="replace")
     faults = [fault for fault in FAULTS if fault in log]
     require(not faults, f"client fault: {faults}")
-    require("generated-native id=bridge_probe" in log, "the package did not load")
+    loaded = [line for line in log.splitlines() if "generated-native id=" in line]
+    require(len(loaded) == 1 and "id=bridge_probe " in loaded[0], f"not loaded once: {loaded}")
+    result["loaded"] = loaded[0].strip()
     result["older"] = older(log)
     require(result["older"] == warns, f"expected a warning about {warns}, got {result['older']}")
     found, result["host_indices"] = callbacks(log)
     check_trace(found)
-    result["dll_sha256_after"] = sha(dll)
-    require(result["dll_sha256_after"] == result["dll_sha256_before"], "the DLL changed")
+    result["package_after"] = hashes(package)
+    require(result["package_after"] == result["package_before"], "the package changed")
     result["callbacks"] = sorted({json.dumps(callback) for callback in found})
     return result
+
+
+def hashes(package):
+    """The SHA-256 of each file of the package: the DLL, its manifest and its metadata."""
+    return {path.name: sha(path) for path in sorted(package.iterdir())}
 
 
 def older(log):
@@ -134,8 +143,8 @@ def stop(base, series, name, game, package, changed):
     return result | dict(stopped=stops[0].strip())
 
 
-def refusal(base, series, name, game, package, reason):
-    """The game must exit before any mod code but its call list runs, with the reason on stderr."""
+def refusal(base, series, name, game, package, reason, asked=(CALL_LIST,)):
+    """The game must exit with the reason on stderr before any mod code but the lists `asked` runs."""
     folder = series / name
     scene(base, folder / "game", source=base / "herd/game")
     env = {"HORIZON_EXPERIMENTAL_NATIVE_C": str(package)}
@@ -143,11 +152,13 @@ def refusal(base, series, name, game, package, reason):
         play(base, game / "horizon-client.exe", folder, env, lambda *_: None)
     except RuntimeError:
         pass
+    else:
+        raise ValueError(f"{name}: the game started")
     log = (folder / "client.log").read_text(encoding="utf-8", errors="replace")
     line = next((text for text in log.splitlines() if "refusing native-c startup" in text), "")
     require(reason in line, f"{name}: expected {reason!r}, got {line!r}")
     found, imports = callbacks(log)
-    early = [hook for hook, _, _ in found if hook != CALL_LIST]
+    early = [hook for hook, _, _ in found if hook not in asked]
     require(not early and not imports, f"{name}: {early} ran before the refusal")
     require(log.count("native-trace") == len(found), f"{name}: an unread trace line")
     return dict(case=name, refusal=line.split("startup: ", 1)[1])
@@ -175,6 +186,10 @@ def main():
         parser.add_argument(
             name, nargs=2, action="append", default=[], metavar=("PACKAGE", "CALL"), help=what
         )
+    parser.add_argument(
+        "--hook", nargs=2, action="append", default=[], metavar=("PACKAGE", "HOOK"),
+        help="a package with a changed hook it listens to: both games must refuse it",
+    )
     args = parser.parse_args()
     base = args.root.resolve()
     package = args.package.resolve()
@@ -195,6 +210,12 @@ def main():
         refusal(base, series, f"{game_name}-{name}", game, bad, reason)
         for game_name, game in games.items()
         for name, bad, reason in cases
+    ]
+    refusals += [
+        refusal(base, series, f"{game_name}-{Path(bad).name}", game, Path(bad).resolve(),
+                f"changed or removed `{hook}`", (CALL_LIST, HOOK_LIST))
+        for game_name, game in games.items()
+        for bad, hook in args.hook
     ]
     each = [(f"{name}-{Path(p).name}", game, Path(p).resolve(), call, check)
             for name, game in games.items()

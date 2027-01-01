@@ -1,0 +1,212 @@
+name: two-game replay
+# One ABI mod, compiled once, in two different builds of the game on Windows x64 (TODO.md, "Start here"). Game B has a
+# method more in its mod API, which moves the calls after it. Mods built against a changed API and damaged packages show
+# what the games refuse. tools/native_frame_bench/two_builds.py has the checks.
+# It holds no secrets. The game's data is downloaded from Mojang on the last runner only, where no build runs, and stays
+# there: no cache, resource, screenshot or raw log leaves it, only the report.
+on:
+  workflow_dispatch:
+    inputs:
+      builds_run:
+        description: An earlier run of this workflow whose games and mods to replay again, when only the scripts changed
+        type: string
+        default: ''
+  push:
+    branches: [claude/project-thread-ep0v72]
+    paths: [.github/workflows/two-game-replay.yml]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: two-game-replay-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_NET_RETRY: "5"
+  HORIZON_TELEMETRY_URL: "off"
+  PYTHONUTF8: "1"
+  RUSTC_BOOTSTRAP: "1"
+  RUSTFLAGS: "-Zthreads=4"
+  RUST_VERSION: "1.101.0"
+  GAME_FEATURES: generated-native-trace,native-frame-bench
+defaults:
+  run:
+    shell: bash
+jobs:
+  game:
+    name: game ${{ matrix.name }}
+    if: ${{ !inputs.builds_run }}
+    runs-on: windows-2025
+    timeout-minutes: 240
+    strategy:
+      matrix:
+        include:
+          - { name: A, change: '' }
+          - { name: B, change: addition }
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - &python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - &rust
+        name: Install Rust
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal --no-self-update
+          rustup default "$RUST_VERSION"
+          rustc -vV | grep -Fx 'host: x86_64-pc-windows-msvc'
+      - name: Add the unrelated method
+        if: matrix.change
+        run: |
+          python tools/native_frame_bench/replay_change.py . ${{ matrix.change }}
+          git -c user.name=replay -c user.email=replay@localhost commit -qam "Two-build replay: ${{ matrix.change }}"
+      - name: Build the game
+        run: >-
+          cargo build --profile fast --locked -j 3 -p horizon-game --no-default-features
+          --features "$GAME_FEATURES" --bin horizon-client
+      - name: Collect the game
+        run: |
+          test -z "$(git status --porcelain)"
+          mkdir out && cp target/fast/horizon-client.exe out/
+          git rev-parse HEAD > out/revision.txt
+          echo "$GAME_FEATURES" > out/features.txt
+          cat out/*.txt && sha256sum out/horizon-client.exe
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: game-${{ matrix.name }}
+          path: out
+          if-no-files-found: error
+          retention-days: 14
+  mod:
+    name: mod (${{ matrix.kind }})
+    if: ${{ !inputs.builds_run }}
+    runs-on: windows-2025
+    timeout-minutes: 60
+    strategy:
+      matrix:
+        # `same` is the mod both games run. The others are its source against a changed API (replay_change.py).
+        kind: [same, hook, signature, missing]
+    steps:
+      - *checkout
+      - *python
+      - *rust
+      - name: Compile and stage the mod
+        run: |
+          if [ "${{ matrix.kind }}" != same ]; then
+            python tools/native_frame_bench/replay_change.py . ${{ matrix.kind }}
+          fi
+          cargo build --release --locked -p horizon-mod-native-bridge --features host,guest --example generated_probe
+          python tools/native_bridge.py stage target/release/examples/generated_probe.dll \
+            crates/horizon-mod-native-bridge/examples/shared/manifest.toml out
+          git rev-parse HEAD && sha256sum out/*
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mod-${{ matrix.kind }}
+          path: out
+          if-no-files-found: error
+          retention-days: 14
+  prepare:
+    name: resource preparer
+    if: ${{ !inputs.builds_run }}
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - *checkout
+      - *rust
+      - run: cargo build --profile fast --locked -p horizon-prepare
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: horizon-prepare
+          path: target/fast/horizon-prepare.exe
+          if-no-files-found: error
+          retention-days: 14
+  checks:
+    name: fast checks and pinned loader refusals
+    runs-on: windows-2025
+    timeout-minutes: 90
+    env:
+      FAST: --config profile.dev.package.horizon-mod-api-gen.opt-level=0
+    steps:
+      - *checkout
+      - *python
+      - *rust
+      - run: cargo check --locked -p horizon-mod-native-bridge --features host,guest --examples $FAST
+      - run: cargo test --locked -p horizon-mod-native-bridge --features host,guest --lib $FAST
+      - run: python tools/test_native_bridge.py
+      - run: python tools/test_native_abi_mac_inputs.py
+      - name: The pinned Rust loader's refusals
+        run: |
+          cargo test --locked --lib --no-default-features --features generated-native -p horizon-mod-host \
+            $FAST native_libraries::tests | tee loader.log
+          grep -F 'hash_phase_refuses_missing_corrupt_and_traversal_by_mod_name ... ok' loader.log
+  replay:
+    name: replay
+    needs: [game, mod, prepare]
+    if: ${{ !cancelled() && !contains(needs.*.result, 'failure') }}
+    runs-on: windows-2025
+    timeout-minutes: 120
+    steps:
+      - *checkout
+      - *python
+      - name: Read the preparation JDK pin
+        id: java
+        run: python -c 'import json; print("major=%d" % json.load(open("research-lock.json"))["minecraft"]["java_major"])' >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: ${{ steps.java.outputs.major }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: ${{ runner.temp }}/built
+          run-id: ${{ inputs.builds_run || github.run_id }}
+          github-token: ${{ github.token }}
+      - name: Mesa's software driver for Vulkan
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 -o mesa.7z https://github.com/pal1000/mesa-dist-win/releases/download/26.3.3/mesa3d-26.3.3-release-msvc.7z
+          curl -fsSL --retry 3 -o loader.zip https://sdk.lunarg.com/sdk/download/1.4.370.0/windows/vulkan-runtime-components.zip
+          sha256sum -c <<'EOF'
+          13e1eac06eae95235d9fc539479e76249aae620073db2a9f3724c25a4d92f48c *mesa.7z
+          c6da9e9a9cd77302e93fa4d1c5e1bbe7587abad80108d5dbebebe0d9ee9dd82f *loader.zip
+          EOF
+          7z x -y -omesa mesa.7z x64 > /dev/null
+          7z e -y -oloader loader.zip '*/x64/vulkan-1.dll' > /dev/null
+          # Windows takes the library from the program's own folder first.
+          for game in A B; do cp loader/vulkan-1.dll "built/game-$game/"; done
+          # Not VK_DRIVER_FILES: the Vulkan loader ignores it in an administrator's session, which the runner's is.
+          MSYS_NO_PATHCONV=1 reg add 'HKLM\SOFTWARE\Khronos\Vulkan\Drivers' /v "$(cygpath -w "$PWD/mesa/x64/lvp_icd.x86_64.json")" /t REG_DWORD /d 0 /f
+      - name: Prepare the game's data, on this runner only
+        run: |
+          temp=$(cygpath -m "$RUNNER_TEMP")
+          python -B tools/native_abi_mac_inputs.py "$temp/mc"
+          "$temp/built/horizon-prepare/horizon-prepare.exe" --prepare --root "$(pwd -W)" --minecraft-dir "$temp/mc" \
+            --server-jar "$temp/mc/server.jar" > "$temp/prepare.log" 2>&1 || { tail -n 20 "$temp/prepare.log"; exit 1; }
+          mkdir "$temp/replay"
+          mv .local/horizon-client "$temp/replay/resources"
+          # The game looks for this folder beside its resources.
+          if [ -d .local/datagen ]; then mv .local/datagen "$temp/replay/"; fi
+          ls "$temp/replay" "$temp/replay/resources"
+      - name: Play
+        run: |
+          base=$(cygpath -m "$RUNNER_TEMP/replay")
+          built=$(cygpath -m "$RUNNER_TEMP/built")
+          bench=tools/native_frame_bench
+          python -B -u $bench/run.py "$base" --seed-with "$built/game-A/horizon-client.exe"
+          python -B -u $bench/entities.py "$base" --populate "$built/game-A/horizon-client.exe"
+          python -B -u $bench/two_builds.py "$base" "$built/mod-same" "$built/game-A" "$built/game-B" \
+            --hook "$built/mod-hook" Hooks::client_tick_post \
+            --used "$built/mod-signature" ClientHost::client_entity_batch \
+            --unused "$built/mod-missing" ClientHost::future_marker
+      - name: The end of each game's log
+        if: failure()
+        run: |
+          find "$RUNNER_TEMP/replay" -name client.log | while read -r log; do echo "== $log"; tail -n 30 "$log"; done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: report
+          path: ${{ runner.temp }}/replay/two-builds/report.json
+          if-no-files-found: error
+          retention-days: 90
