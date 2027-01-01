@@ -4005,10 +4005,10 @@ fn pipeline(
                 .collect();
             if pack.together {
                 if route == prebuilt::Route::Api {
-                    return Err(tr(
-                        "--together needs exact-build mods which really change a function body.",
-                    )
-                    .into());
+                    return Err(Failed::Other(
+                        tr("--together needs exact-build mods which really change a function body.")
+                            .into(),
+                    ));
                 }
                 // One explicitly requested set, with every code dependency, in the actual resolver
                 // order. Compile its real shared patch once, never by independently compiling
