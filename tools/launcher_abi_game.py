@@ -82,15 +82,23 @@ def play(built: Path, scratch: Path) -> dict:
     install(built, scratch / "launcher/versions" / TAG)
     (scratch / "game").mkdir()
 
+    # Except on Windows, a game started by the launcher writes what it says to files of its own run.
+    records = scratch / "launcher/run-records"
+
     def launcher(*args: object, fails: bool = False) -> str:
         """Runs the launcher and gives what it and the game said."""
+        before = set(records.glob("*/stderr.log*"))
         print("$ horizon-launcher", *args, flush=True)
         log = scratch / "run.log"
         with log.open("wb") as output:
             done = subprocess.run([str(built / f"horizon-launcher{EXE}"), *map(str, args)], env=env, cwd=scratch,
                                   stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT, check=False,
                                   timeout=TIMEOUT + 300)
-        said = log.read_text(encoding="utf-8", errors="replace")
+        own = sorted(set(records.glob("*/stderr.log*")) - before)
+        # Without the game's own lines, a mod's missing ones would say nothing.
+        if args[0] == "play" and not EXE and not own:
+            raise SystemExit("what the game said was not found")
+        said = "".join(path.read_text(encoding="utf-8", errors="replace") for path in [log, *own])
         if (done.returncode != 0) != fails:
             print("\n".join(said.splitlines()[-150:]))
             raise SystemExit(f"exit code {done.returncode}")
