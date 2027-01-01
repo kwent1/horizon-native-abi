@@ -13,6 +13,8 @@ host = ["mod_api/native-bridge", "dep:log", "dep:libloading", "dep:horizon-core"
 # Only the standalone shape comparator needs independent registration snapshots.
 # Keep ordinary bridge tests and the production SDK on the process-owned tables.
 shape-fixtures = ["mod_api/testing"]
+# Prints each distinct callback with the host calls it made. For replay runs only.
+trace = ["host"]
 
 [dependencies]
 horizon-core = { path = "../horizon-core", optional = true }

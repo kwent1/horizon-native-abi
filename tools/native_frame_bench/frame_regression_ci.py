@@ -2,6 +2,7 @@
 
 import argparse
 from contextlib import ExitStack, suppress
+from datetime import datetime, timezone
 import hashlib
 import json
 import math
@@ -11,10 +12,13 @@ import platform
 import re
 import shutil
 import signal
+import stat
 import statistics
 import subprocess
 import sys
 import tempfile
+
+import frame_regression_schedule as schedule
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -26,6 +30,13 @@ WITNESS = 'tools/native_frame_bench/frame_witness.rs'
 # This standalone, reviewed test-only source is the ONE intentional overlay.
 WITNESS_SHA = '60db6c06e375aef0bebad9e5257380129ad38b0d2162347a231aac3cfccf5174'
 ORIGIN = 'kwent1/horizon-native-abi'
+WEEKLY_CRON = '17 4 * * 1'  # UTC, identical to the workflow schedule.
+WEEKLY_REASONS = {
+    'compare': 'game_inputs_changed',
+    'skip_no_baseline': 'no_baseline',
+    'skip_no_game_change': 'no_game_change',
+    'skip_not_comparable': 'incompatible_pins',
+}
 SHA = re.compile(r'[0-9a-f]{40}')
 DIGEST = re.compile(r'[0-9a-f]{64}')
 
@@ -43,14 +54,94 @@ def ancestor(repo, old, new):
     return git(repo, 'merge-base', '--is-ancestor', old, new, check=False).returncode == 0
 
 
-def plan(repo, before, after, main):
-    """Reject moving refs, inaccessible objects, unrelated sources and incomparable input pins."""
+def verify_fork(repo):
     url = git(repo, 'remote', 'get-url', 'origin').stdout.decode().strip().removesuffix('.git')
     if url not in {f'https://github.com/{ORIGIN}', f'git@github.com:{ORIGIN}',
                    f'ssh://git@github.com/{ORIGIN}'}:
         raise Invalid('expected the kwent1/horizon-native-abi fork')
+
+
+def full_sha(oid):
+    return isinstance(oid, str) and bool(SHA.fullmatch(oid)) and oid != '0' * 40
+
+
+def workflow_event(repo, env):
+    """Trust only an immutable checkout of this fork main and the GitHub event payload."""
+    kind = env.get('GITHUB_EVENT_NAME')
+    head = env.get('GITHUB_SHA')
+    if (env.get('GITHUB_REPOSITORY') != ORIGIN or env.get('GITHUB_REF') != 'refs/heads/main'
+            or kind not in ('workflow_dispatch', 'schedule') or not full_sha(head)):
+        raise Invalid('workflow event is outside the approved comparison scope')
+    try:
+        path = Path(env['GITHUB_EVENT_PATH'])
+        if path.is_symlink() or not path.is_file() or not 0 < path.stat().st_size <= 8 << 20:
+            raise Invalid('invalid workflow event payload')
+        def unique(entries):
+            obj = dict(entries)
+            if len(obj) != len(entries):
+                raise ValueError('duplicate event field')
+            return obj
+
+        event = json.loads(path.read_bytes(), object_pairs_hook=unique)
+    except (KeyError, ValueError, OSError, RecursionError) as error:
+        raise Invalid('invalid workflow event payload') from error
+    if (type(event) is not dict or type(event.get('repository')) is not dict
+            or event['repository'].get('full_name') != ORIGIN):
+        raise Invalid('workflow event belongs to the wrong repository')
+    verify_fork(repo)
+    if git(repo, 'rev-parse', '--verify', 'HEAD^{commit}').stdout.strip() != head.encode():
+        raise Invalid('checkout is not the immutable workflow revision')
+    if not ancestor(repo, head, 'refs/remotes/origin/main'):
+        raise Invalid('workflow commit must belong to fork main history')
+    return kind, head, event
+
+
+def event_pins(repo, env, *, now_utc=None):
+    """Select and validate revisions before setup/build; skips are not measurements."""
+    kind, main, event = workflow_event(repo, env)
+    if kind == 'workflow_dispatch':
+        inputs = event.get('inputs')
+        if (type(inputs) is not dict or inputs.keys() != {'base_sha', 'head_sha'}
+                or not all(full_sha(inputs.get(k)) for k in ('base_sha', 'head_sha'))):
+            raise Invalid('manual comparison requires full reviewed before and after commit SHAs')
+        before, after = inputs['base_sha'], inputs['head_sha']
+        pin, java = plan(repo, before, after, main)
+        return dict(measure='true', status='manual', reason='reviewed_revision_pair', before=before,
+                    after=after, main=main, as_of_utc='', rust=pin, java=java)
+
+    if event.get('schedule') != WEEKLY_CRON or event.get('inputs') is not None:
+        raise Invalid('unexpected scheduled comparison event')
+    # GitHub schedule payloads supply the cron, not a scheduled timestamp.
+    # Capture the actual execution UTC time once and pass it to history selection.
+    now_utc = datetime.now(timezone.utc) if now_utc is None else now_utc
+    if not isinstance(now_utc, datetime) or now_utc.utcoffset() != timezone.utc.utcoffset(None):
+        raise Invalid('weekly selection requires an explicit UTC execution time')
+    now_utc = now_utc.replace(microsecond=0)
+    try:
+        selected = schedule.select(repo, main, now_utc)
+    except (ValueError, RuntimeError, OSError, subprocess.CalledProcessError) as error:
+        raise Invalid('weekly revision history could not be verified; no performance verdict') from error
+    before = selected.before
+    if (selected.head != main or selected.status not in WEEKLY_REASONS
+            or selected.reason != WEEKLY_REASONS[selected.status]
+            or (selected.status == 'skip_no_baseline') != (before is None)
+            or (before is not None and (not full_sha(before) or not ancestor(repo, before, main)))
+            or (selected.status == 'compare' and before == main)):
+        raise Invalid('invalid weekly revision selection; no performance verdict')
+    outputs = dict(measure='false', status=selected.status, reason=selected.reason,
+                   before=before or '', after=main, main=main,
+                   as_of_utc=now_utc.strftime('%Y-%m-%dT%H:%M:%SZ'))
+    if selected.status == 'compare':
+        pin, java = plan(repo, before, main, main)
+        outputs.update(measure='true', rust=pin, java=java)
+    return outputs
+
+
+def plan(repo, before, after, main):
+    """Reject moving refs, inaccessible objects, unrelated sources and incomparable input pins."""
+    verify_fork(repo)
     for oid in (before, after, main):
-        if not SHA.fullmatch(oid) or git(repo, 'rev-parse', '--verify', oid + '^{commit}',
+        if not full_sha(oid) or git(repo, 'rev-parse', '--verify', oid + '^{commit}',
                                         check=False).stdout.strip() != oid.encode():
             raise Invalid('supply full, locally available commit SHAs (no branch, tag or merge-ref fallback)')
     if not ancestor(repo, main, 'refs/remotes/origin/main') or not ancestor(repo, before, main):
@@ -317,11 +408,15 @@ def invalid_reason(stderr):
     return 'internal'
 
 
-def run_pair(repo, before, after, main, scratch, report):
+def run_pair(repo, before, after, main, scratch, report, *, step_summary=None):
     repo = repo.resolve(strict=True)
     scratch = scratch.resolve(strict=True)
     if scratch.is_relative_to(repo) or os.path.lexists(report) or report.resolve().is_relative_to(repo):
         raise Invalid('use private temporary storage outside the checkout and a new report file')
+    if step_summary is not None and (step_summary.is_symlink() or step_summary.resolve().is_relative_to(repo)
+                                    or step_summary.resolve() == report.resolve()
+                                    or (step_summary.exists() and not step_summary.is_file())):
+        raise Invalid('use a distinct workflow step summary outside the checkout')
     pin, java_major = plan(repo, before, after, main)
     with tempfile.TemporaryDirectory(prefix='horizon-frames-', dir=scratch) as tmp, ExitStack() as cleanup:
         work = Path(tmp)
@@ -380,20 +475,35 @@ def run_pair(repo, before, after, main, scratch, report):
         clean = public_report(summary, result.returncode, before, after, game_hashes=game_hashes, package_hash=package_hash,
                               provenance={'input_set_sha256': original.hex(), 'prepared_resources_sha256': digests[0],
                                           'witness_source_sha256': WITNESS_SHA})
-    # Publish nothing until the measurement succeeded and private scratch/worktree cleanup completed.
+    # The same validated aggregate string, and nothing from the private logs,
+    # goes to all three destinations after private cleanup completed. The
+    # workflow does not read or echo a possibly invalid controller file.
     with report.open('x', encoding='utf-8') as out:
         out.write(clean)
+    if step_summary is not None:
+        block = '### Same-runner whole-game frame comparison\n```json\n' + clean + '```\n'
+        # No symlink or FIFO can replace this explicitly selected output while
+        # the private work is running. Open append-only and verify its type.
+        if step_summary.is_symlink():
+            raise Invalid('invalid workflow step summary destination')
+        flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0)
+        with os.fdopen(os.open(step_summary, flags, 0o600), 'a', encoding='utf-8') as out:
+            if not stat.S_ISREG(os.fstat(out.fileno()).st_mode):
+                raise Invalid('invalid workflow step summary destination')
+            out.write(block)
+        print(block, end='', flush=True)
     return result.returncode
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=('pins', 'run'))
-    parser.add_argument('--base-sha', required=True)
-    parser.add_argument('--head-sha', required=True)
-    parser.add_argument('--main-sha', required=True)
+    parser.add_argument('command', choices=('event-pins', 'pins', 'run'))
+    parser.add_argument('--base-sha')
+    parser.add_argument('--head-sha')
+    parser.add_argument('--main-sha')
     parser.add_argument('--scratch', type=Path, help='existing private parent outside the checkout (run)')
     parser.add_argument('--report', type=Path, help='new destination for the public aggregate only (run)')
+    parser.add_argument('--step-summary', type=Path, help='also emit the validated aggregate to workflow log and summary (run)')
     args = parser.parse_args()
     os.umask(0o077)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(2))  # unwind TemporaryDirectory/worktrees on cancellation
@@ -403,14 +513,25 @@ def main():
 
     signal.signal(signal.SIGALRM, expired)
     try:
+        if args.command == 'event-pins':
+            if any((args.base_sha, args.head_sha, args.main_sha, args.scratch, args.report, args.step_summary)):
+                raise Invalid('event pins must come only from the validated workflow event')
+            for key, value in event_pins(ROOT, os.environ).items():
+                print(f'{key}={value}')
+            return 0
+        if not all((args.base_sha, args.head_sha, args.main_sha)):
+            parser.error('pins and run require --base-sha, --head-sha and --main-sha')
         if args.command == 'pins':
+            if args.step_summary is not None:
+                parser.error('--step-summary is only for run')
             pin, java_major = plan(ROOT, args.base_sha, args.head_sha, args.main_sha)
             print(f'rust={pin}\njava={java_major}')
             return 0
         if not args.scratch or not args.report:
             parser.error('run requires --scratch and --report')
         signal.alarm(330 * 60)
-        return run_pair(ROOT, args.base_sha, args.head_sha, args.main_sha, args.scratch, args.report)
+        return run_pair(ROOT, args.base_sha, args.head_sha, args.main_sha, args.scratch, args.report,
+                        step_summary=args.step_summary)
     except KeyboardInterrupt:
         print('Comparison interrupted; no performance verdict', file=sys.stderr)
         return 130

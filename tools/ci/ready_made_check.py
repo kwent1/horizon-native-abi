@@ -182,11 +182,12 @@ class Computer:
         print("The mods' changes ran in their order.")
 
 
-def sources(into, commit):
-    """The mods as their author has them, made for this commit."""
+def sources(into, commit, more=()):
+    """The mods as their author has them, made for this commit, with those in the folders `more`."""
     mixins = re.search(r'^pub const REV: &str = "(.*)";$',
                        (ROOT / "crates/horizon-mod-package/src/mixins_tool.rs").read_text(), re.M).group(1)
-    shutil.copytree(MODS, into)
+    for mods in (MODS, *more):
+        shutil.copytree(mods, into, dirs_exist_ok=True)
     for manifest in into.glob("*/horizon-mod.toml"):
         text = manifest.read_text(encoding="utf-8")
         expected = tomllib.loads(text)

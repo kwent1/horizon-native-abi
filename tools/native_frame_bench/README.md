@@ -393,6 +393,29 @@ if ($LASTEXITCODE) { throw 'check the logs; do not interpret an incomplete serie
 python -S -B tools/native_frame_bench/full_game.py $work --series abi-series --analyze
 ```
 
+### Measure on a computer without Rust
+
+The workflow [native ABI timing programs](../../.github/workflows/native-abi-timing.yml) does all
+of the building above on GitHub, together with the programs for [single
+calls](../../crates/horizon-mod-native-bridge/README.md#reproduce-the-comparison), and
+uploads one folder, `native-abi-timing`. It has no Minecraft files. Start it by hand, then on the
+computer that measures, with Python 3.11+ and its own prepared resources:
+
+```powershell
+gh run download <run> -R kwent1/horizon-native-abi -n native-abi-timing -D C:\hz-timing
+cd C:\hz-timing
+.\run.ps1 check
+.\run.ps1 calls
+.\run.ps1 short -Resources C:\path\to\resources\26.4.1
+.\run.ps1 full
+```
+
+Every step first checks each file against the list made by the build, the records of the
+fixtures, and that all parts are of one revision. `calls` runs `shapes` three times, `compare startup` and
+the paired comparison. `short` and `full` are the two series described here, in `work\abi-short` and
+`work\abi-series`; `full` needs a short trial of the same files that passed. Both stop at once on battery,
+beside a compiler or with less than 5 GB of free memory, and keep the computer from sleeping. `results` gets the tables and the raw samples without worlds and logs.
+
 The short run uses four independent complete blocks (16 measured processes, after four validation
 launches), two four-second warmups and one two-second timed flight per process; its comparisons
 are diagnostic, never a parity or speedup conclusion. The full run uses three randomized Williams

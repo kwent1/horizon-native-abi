@@ -1,8 +1,11 @@
 """Real temporary Git histories plus synthetic programs; no network, game installation, GPU or build."""
 import contextlib
+from datetime import datetime, timedelta, timezone
+import io
 import hashlib
 import json
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -34,6 +37,259 @@ class ReportContract(unittest.TestCase):
         self.assertIn(accepted['evidence']['render_size'], ([960, 540], [1920, 1080]))
         self.assertEqual(accepted['evidence']['logical_render_size'], [960, 540])
         self.assertEqual((accepted['evidence']['witness_sweeps'], accepted['evidence']['witness_gates']), (5, 15))
+
+
+class WorkflowEvents(unittest.TestCase):
+    NOW = datetime(2027, 1, 11, 4, 17, tzinfo=timezone.utc)
+
+    def setUp(self):
+        self.work = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.repo = self.work / 'repo'
+        self.repo.mkdir()
+        self.event_file = self.work / 'event.json'
+        self.git('init', '-q', '-b', 'main')
+        self.git('config', 'user.name', 'Synthetic weekly fixture')
+        self.git('config', 'user.email', 'weekly@example.invalid')
+        self.git('remote', 'add', 'origin', 'https://github.com/kwent1/horizon-native-abi.git')
+        self.lock = {'minecraft': {'version': '26.4.1', 'java_major': 25,
+                    'manifest_sha1': '1' * 40, 'client_sha1': '2' * 40, 'server_sha1': '3' * 40}}
+        self.write(ci.LOCK, json.dumps(self.lock))
+        self.write(ci.RUST_PIN, '1.99.1\n')
+        self.write(ci.MANIFEST, 'public fixture manifest')
+        self.write(ci.PROBE, 'stock guest')
+        # The old commit can predate the weekly harness itself.
+        for crate in ('horizon-game', 'horizon-prepare', 'cargo-horizon-mod', 'horizon-mod-native-bridge'):
+            path = f'crates/{crate}/Cargo.toml'
+            self.write(path, (ci.ROOT / path).read_text(encoding='utf-8'))
+        self.write('crates/horizon-game/src/main.rs', 'fn main() {}')
+        self.base = self.commit(self.NOW - timedelta(days=8))
+        self.witness = 'reviewed synthetic flight witness'
+        self.write(ci.WITNESS, self.witness)
+        self.enterContext(patch.object(ci, 'WITNESS_SHA', hashlib.sha256(self.witness.encode()).hexdigest()))
+        self.write('crates/horizon-game/src/main.rs', 'fn main() { println!("changed"); }')
+        self.head = self.commit(self.NOW - timedelta(hours=1))
+        self.main(self.head)
+
+    def write(self, path, value):
+        p = self.repo / path
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(value, encoding='utf-8')
+
+    def git(self, *args, env=None):
+        return subprocess.check_output(['git', '-C', self.repo, *args], env=env,
+                                       stderr=subprocess.DEVNULL).decode().strip()
+
+    def commit(self, timestamp):
+        self.git('add', '.')
+        env = dict(os.environ, GIT_AUTHOR_DATE=timestamp.isoformat(), GIT_COMMITTER_DATE=timestamp.isoformat())
+        self.git('commit', '-qm', 'weekly fixture', env=env)
+        return self.git('rev-parse', 'HEAD')
+
+    def main(self, oid):
+        self.git('update-ref', 'refs/remotes/origin/main', oid)
+
+    def event(self, kind='schedule', *, head=None, **changes):
+        oid = head or self.head
+        env = {'GITHUB_REPOSITORY': ci.ORIGIN, 'GITHUB_REF': 'refs/heads/main',
+               'GITHUB_EVENT_NAME': kind, 'GITHUB_SHA': oid,
+               'GITHUB_EVENT_PATH': str(self.event_file)}
+        payload = {'repository': {'full_name': ci.ORIGIN}}
+        if kind == 'schedule':
+            payload['schedule'] = ci.WEEKLY_CRON
+        else:
+            payload['inputs'] = {'base_sha': self.base, 'head_sha': self.head}
+        payload.update(changes)
+        self.event_file.write_text(json.dumps(payload), encoding='utf-8')
+        return env
+
+    def select(self, env):
+        return ci.event_pins(self.repo, env, now_utc=self.NOW)
+
+    def test_manual_retains_full_reviewed_pin_controls(self):
+        out = self.select(self.event('workflow_dispatch'))
+        self.assertEqual(out, {'measure': 'true', 'status': 'manual', 'reason': 'reviewed_revision_pair',
+                              'before': self.base, 'after': self.head, 'main': self.head,
+                              'as_of_utc': '', 'rust': '1.99.1', 'java': 25})
+        for bad in ({'base_sha': 'main', 'head_sha': self.head}, {'base_sha': self.base, 'head_sha': self.head[:7]},
+                    {'base_sha': self.head, 'head_sha': self.head},
+                    {'base_sha': self.base, 'head_sha': self.head, 'surprise': 'private'}):
+            with self.subTest(bad=bad), self.assertRaises(ci.Invalid):
+                self.select(self.event('workflow_dispatch', inputs=bad))
+
+    def test_real_weekly_selection_is_immutable_even_when_origin_main_advances(self):
+        out = self.select(self.event())
+        self.assertEqual(out, {'measure': 'true', 'status': 'compare', 'reason': 'game_inputs_changed',
+                              'before': self.base, 'after': self.head, 'main': self.head,
+                              'as_of_utc': '2027-01-11T04:17:00Z', 'rust': '1.99.1', 'java': 25})
+        self.write('crates/horizon-game/src/main.rs', 'fn main() { println!("later"); }')
+        newest = self.commit(self.NOW)
+        self.main(newest)
+        self.git('checkout', '--detach', self.head)
+        self.assertEqual(self.select(self.event()), out)
+
+    def test_wrong_event_identity_payload_or_checkout_fails_before_selection(self):
+        env = self.event()
+        for update in ({'GITHUB_REPOSITORY': 'fork/horizon-native-abi'}, {'GITHUB_REF': 'refs/pull/4/merge'},
+                       {'GITHUB_REF': 'refs/heads/astra/trial'}, {'GITHUB_EVENT_NAME': 'push'},
+                       {'GITHUB_EVENT_NAME': 'pull_request'}, {'GITHUB_SHA': self.head[:7]},
+                       {'GITHUB_SHA': self.base}, {'GITHUB_SHA': '0' * 40}):
+            with (self.subTest(update=update),
+                  patch.object(ci.schedule, 'select', side_effect=AssertionError('selected')),
+                  self.assertRaises(ci.Invalid)):
+                self.select(dict(env, **update))
+        for update in ({'repository': {'full_name': 'fork/horizon-native-abi'}},
+                       {'schedule': '0 * * * *'}, {'inputs': {'base_sha': self.base, 'head_sha': self.head}},
+                       {'schedule': None}):
+            with (self.subTest(update=update),
+                  patch.object(ci.schedule, 'select', side_effect=AssertionError('selected')),
+                  self.assertRaises(ci.Invalid)):
+                self.select(self.event(**update))
+        env = self.event()
+        self.event_file.write_text('{"repository":' + json.dumps({'full_name': ci.ORIGIN})
+                                   + ',"schedule":"bad","schedule":"17 4 * * 1"}')
+        with self.assertRaisesRegex(ci.Invalid, 'invalid workflow event payload'):
+            self.select(env)
+        self.main(self.base)
+        with self.assertRaisesRegex(ci.Invalid, 'main history'):
+            self.select(self.event())
+
+    def assert_skip(self, out, status, reason, before, after):
+        self.assertEqual(out, {'measure': 'false', 'status': status, 'reason': reason,
+                              'before': before, 'after': after, 'main': after,
+                              'as_of_utc': '2027-01-11T04:17:00Z'})
+
+    def test_recent_history_without_a_seven_day_baseline_skips_before_pins(self):
+        env = dict(os.environ, GIT_AUTHOR_DATE=self.NOW.isoformat(), GIT_COMMITTER_DATE=self.NOW.isoformat())
+        new_root = self.git('commit-tree', self.git('rev-parse', 'HEAD^{tree}'), '-m', 'recent root', env=env)
+        self.git('checkout', '--detach', new_root)
+        self.main(new_root)
+        with patch.object(ci, 'plan', side_effect=AssertionError('skip entered build pin plan')):
+            out = self.select(self.event(head=new_root))
+        self.assert_skip(out, 'skip_no_baseline', 'no_baseline', '', new_root)
+
+    def test_old_main_head_itself_skips_without_remeasuring_an_older_change(self):
+        self.git('checkout', '--detach', self.base)
+        self.write(ci.WITNESS, self.witness)
+        old = self.commit(self.NOW - timedelta(days=7))
+        self.main(old)
+        with patch.object(ci, 'plan', side_effect=AssertionError('skip entered build pin plan')):
+            out = self.select(self.event(head=old))
+        self.assert_skip(out, 'skip_no_game_change', 'no_game_change', old, old)
+
+    def test_harness_only_change_skips_before_pins(self):
+        self.git('checkout', '--detach', self.base)
+        self.write(ci.WITNESS, self.witness)
+        self.write('tools/native_frame_bench/FRAME_REGRESSION.md', 'bench-only change')
+        head = self.commit(self.NOW)
+        self.main(head)
+        with patch.object(ci, 'plan', side_effect=AssertionError('skip entered build pin plan')):
+            out = self.select(self.event(head=head))
+        self.assert_skip(out, 'skip_no_game_change', 'no_game_change', self.base, head)
+
+    def test_actual_incompatible_pins_skip_instead_of_trying_a_younger_revision(self):
+        self.lock['minecraft']['java_major'] = 26
+        self.write(ci.LOCK, json.dumps(self.lock))
+        head = self.commit(self.NOW)
+        self.main(head)
+        with patch.object(ci, 'plan', side_effect=AssertionError('skip entered build pin plan')):
+            out = self.select(self.event(head=head))
+        self.assert_skip(out, 'skip_not_comparable', 'incompatible_pins', self.base, head)
+
+    def test_unverifiable_weekly_history_and_unrecognized_selection_fail_closed(self):
+        with patch.object(ci.schedule, 'select', side_effect=ValueError('private unavailable path')):
+            with self.assertRaisesRegex(ci.Invalid, '^weekly revision history could not be verified; no performance verdict$'):
+                self.select(self.event())
+        from types import SimpleNamespace
+        for selected in (
+                SimpleNamespace(status='compare', before=self.head, head=self.head, reason='game_inputs_changed'),
+                SimpleNamespace(status='skip_no_game_change', before=self.base, head=self.head, reason='private message'),
+                SimpleNamespace(status='skip_no_baseline', before=self.base, head=self.head, reason='no_baseline')):
+            with (self.subTest(selected=selected),
+                  patch.object(ci.schedule, 'select', return_value=selected),
+                  self.assertRaisesRegex(ci.Invalid, 'invalid weekly revision selection')):
+                self.select(self.event())
+        with self.assertRaisesRegex(ci.Invalid, 'explicit UTC'):
+            ci.event_pins(self.repo, self.event(), now_utc=self.NOW.replace(tzinfo=None))
+
+
+
+@unittest.skipUnless(shutil.which('bash'), 'workflow Bash is not installed')
+class WorkflowPublication(unittest.TestCase):
+    def test_skip_step_reports_only_the_selection_and_no_performance_verdict(self):
+        source = (ci.ROOT / '.github/workflows/native-abi-frame-regression.yml').read_text()
+        body = source.split('      - name: Report weekly preflight skip\n', 1)[1].split('        run: |\n', 1)[1]
+        body = body.split('\n      - ', 1)[0]
+        script = '\n'.join(line[10:] for line in body.splitlines())
+        with tempfile.TemporaryDirectory() as tmp:
+            for status, reason in ci.WEEKLY_REASONS.items():
+                if status == 'compare':
+                    continue
+                with self.subTest(status=status):
+                    summary = Path(tmp) / f'{status}.md'
+                    env = dict(os.environ, STATUS=status, REASON=reason,
+                               BEFORE='' if status == 'skip_no_baseline' else '1' * 40,
+                               AFTER='2' * 40, AS_OF='2027-01-11T04:17:00Z', GITHUB_STEP_SUMMARY=str(summary))
+                    result = subprocess.run(['bash', '-c', script], env=env, text=True, capture_output=True)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout, summary.read_text())
+                    self.assertIn(f'{status} ({reason})', result.stdout)
+                    self.assertIn('no performance verdict', result.stdout)
+                    self.assertNotIn('no_clear_regression', result.stdout)
+                    self.assertNotIn('```json', result.stdout)
+
+    def test_compare_step_does_not_echo_partial_or_missing_reports(self):
+        # Drive the real checked-in shell step with a fake trusted driver. The
+        # driver-level tests above independently exercise report validation.
+        source = (ci.ROOT / '.github/workflows/native-abi-frame-regression.yml').read_text()
+        body = source.split('      - name: Compare both release games on this Mac\n', 1)[1].split('        run: |\n', 1)[1]
+        script = '\n'.join(line[10:] for line in body.splitlines())
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            bin_dir = root / 'bin'
+            bin_dir.mkdir()
+            fake = bin_dir / 'python3'
+            fake.write_text(r'''#!/bin/bash
+set -euo pipefail
+while (( $# )); do
+  case "$1" in
+    --report) report=$2; shift 2 ;;
+    --step-summary) summary=$2; shift 2 ;;
+    *) shift ;;
+  esac
+done
+case "$SCENARIO" in
+  missing-zero) exit 0 ;;
+  missing-one) exit 1 ;;
+  partial) printf 'private partial raw diagnostic' > "$report"; exit 2 ;;
+  valid-zero|valid-one)
+    if [[ "$SCENARIO" == valid-zero ]]; then d=inconclusive; rc=0; else d=clear_regression; rc=1; fi
+    printf '{"decision":"%s"}\n' "$d" > "$report"
+    { printf '### Same-runner whole-game frame comparison\n```json\n'; cat "$report"; printf '```\n'; } | tee -a "$summary"
+    exit "$rc" ;;
+esac
+''', encoding='utf-8')
+            fake.chmod(0o700)
+            head = subprocess.check_output(['git', '-C', ci.ROOT, 'rev-parse', 'HEAD'], text=True).strip()
+            for scenario, expected in (('missing-zero', 2), ('missing-one', 2), ('partial', 2),
+                                       ('valid-zero', 0), ('valid-one', 1)):
+                with self.subTest(scenario=scenario):
+                    summary = root / f'{scenario}.md'
+                    env = dict(os.environ, PATH=str(bin_dir) + os.pathsep + os.environ['PATH'],
+                               RUNNER_TEMP=str(root), GITHUB_STEP_SUMMARY=str(summary), GITHUB_SHA=head,
+                               BEFORE='1' * 40, AFTER='2' * 40, MAIN=head, SCENARIO=scenario)
+                    result = subprocess.run(['bash', '-c', script], env=env, cwd=ci.ROOT,
+                                            text=True, capture_output=True)
+                    self.assertEqual(result.returncode, expected, result.stderr)
+                    self.assertEqual(result.stdout, summary.read_text())
+                    if expected == 2:
+                        self.assertIn('No performance verdict', result.stdout)
+                        self.assertNotIn('private partial', result.stdout)
+                        self.assertNotIn('```json', result.stdout)
+                    else:
+                        self.assertEqual(result.stdout.count('```json'), 1)
+                        self.assertIn('inconclusive' if expected == 0 else 'clear_regression', result.stdout)
+                    self.assertFalse(list(root.glob('abi-frames-public.*')))
+
 
 
 class Fixture(unittest.TestCase):
@@ -98,10 +354,11 @@ class Fixture(unittest.TestCase):
         self.after = self.commit()
         self.git('update-ref', 'refs/remotes/origin/astra/fixture', self.after)
 
-    def compare(self):
+    def compare(self, *, summary=None, output=None):
         try:
-            with contextlib.redirect_stdout(None):
-                return ci.run_pair(self.repo, self.base, self.after, self.base, self.scratch, self.report)
+            with contextlib.redirect_stdout(output):
+                return ci.run_pair(self.repo, self.base, self.after, self.base, self.scratch, self.report,
+                                   step_summary=summary)
         finally:
             self.assertEqual(list(self.scratch.iterdir()), [])
             self.assertEqual(self.git('worktree', 'list', '--porcelain').count('worktree '), 1)
@@ -130,6 +387,47 @@ class Fixture(unittest.TestCase):
         self.scenario('noisy')
         self.assertEqual(self.compare(), 0)
         self.assertEqual(json.loads(self.report.read_text())['decision'], 'inconclusive')
+
+    def test_same_validated_aggregate_is_logged_and_summarized_for_every_decision(self):
+        summary = self.work / 'summary.md'
+        for scenario, code, decision in ((None, 0, 'no_clear_regression'), ('slow', 1, 'clear_regression'),
+                                         ('noisy', 0, 'inconclusive')):
+            with self.subTest(decision=decision):
+                if scenario is not None:
+                    self.scenario(scenario)
+                if self.report.exists():
+                    self.report.unlink()
+                if summary.exists():
+                    summary.unlink()
+                log = io.StringIO()
+                self.assertEqual(self.compare(summary=summary, output=log), code)
+                aggregate = self.report.read_text()
+                self.assertEqual(json.loads(aggregate)['decision'], decision)
+                block = '### Same-runner whole-game frame comparison\n```json\n' + aggregate + '```\n'
+                self.assertEqual(summary.read_text(), block)
+                self.assertTrue(log.getvalue().endswith(block))
+                self.assertEqual(log.getvalue().count(block), 1)
+                self.assertNotIn(str(self.work), block)
+                self.assertNotIn('private', block)
+
+    def test_invalid_or_partial_controller_evidence_is_never_emitted(self):
+        summary = self.work / 'summary.md'
+        for scenario in ('crash', 'empty-report', 'nested-private', 'false-clear', 'raw-reason'):
+            with self.subTest(scenario=scenario):
+                self.scenario(scenario)
+                log = io.StringIO()
+                with self.assertRaises(ci.Invalid):
+                    self.compare(summary=summary, output=log)
+                self.assertFalse(self.report.exists())
+                self.assertFalse(summary.exists())
+                self.assertNotIn('```json', log.getvalue())
+                self.assertNotIn(str(self.work), log.getvalue())
+
+    def test_summary_destination_is_distinct_and_outside_the_checkout(self):
+        for summary in (self.report, self.repo / 'notes.md', self.scratch):
+            with self.subTest(summary=summary), self.assertRaisesRegex(ci.Invalid, 'distinct workflow step summary'):
+                self.compare(summary=summary)
+            self.assertFalse(self.report.exists())
 
     def test_invalid_runs_never_publish_a_report(self):
         cases = {'different-resources': 'prepared resources differ', 'changed-inputs': 'changed the shared',

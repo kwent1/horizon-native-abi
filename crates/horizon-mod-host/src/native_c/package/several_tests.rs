@@ -151,7 +151,7 @@ fn several_mods_share_a_game_and_one_that_fails_leaves_the_others() {
         let _setup = api::PhaseOwner::scope(api::ModPhase::Registration);
         mod_api::dispatch_component_types(&RegistrationContext::new(), &mut seen);
     }
-    let all = |id: &&str| format!("{id} sees several_c several_b several_a");
+    let all = |id: &&str| format!("{id}:sees/several_c/several_b/several_a");
     assert_eq!(seen, ids.iter().map(all).collect::<Vec<_>>());
 
     // By priority, each with the line as the one before left it.

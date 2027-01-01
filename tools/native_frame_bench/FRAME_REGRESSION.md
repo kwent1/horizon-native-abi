@@ -1,4 +1,4 @@
-# Same-runner whole-game frame regression (opt in)
+# Same-runner whole-game frame regression
 
 Compare two **source revisions**, not ABI vs Rust/Wasm, and not the Windows four-route FPS acceptance.
 Both release-profile `generated-native` games run on one Apple Silicon Metal runner with the *same*
@@ -27,7 +27,22 @@ frame regression** → **Run workflow**. Select `main` (trusted controller); sup
 40-character `base_sha` and `head_sha`. Base must be on the pinned fork `main` history and an ancestor of
 head; head must be on `main` or a same-repository `astra/*` branch. No fork PRs, synthetic merge refs,
 moving branch inputs, upstream source or release-artifact fallbacks. Do not dispatch while another
-owner acceptance is consuming the Mac budget. This is a manual gate, **not** an automatic PR check.
+owner acceptance is consuming the Mac budget. Manual runs keep these full pin controls; there is **no** automatic PR, label or push trigger.
+
+**Weekly on `main`:** the workflow is scheduled for Monday 04:17 UTC. It uses the
+immutable main commit in the GitHub schedule event, not a newer tip that may arrive
+while the runner queues. Capture the execution UTC time once; the before revision
+is the newest commit on that main commit's first-parent chain committed at least
+seven days earlier (committer timestamps, inclusive cutoff). No younger fallback or
+synthetic merge commit is used. The exact checkout and main ancestry are checked.
+If main itself is already at least seven days old, or the endpoint trees differ only
+in files known not to affect the built game, the preflight skips. If no qualifying
+baseline exists, or the pinned inputs, Rust toolchain, or probe manifest/availability
+cannot be compared, it reports why and skips. Unknown potentially game-affecting
+changes are measured conservatively. Invalid or incomplete Git history is an error,
+not a successful skip. These checks run before Java/Rust setup or any release build;
+a skip has **no performance verdict**. The approved weekly schedule starts only
+after this workflow is merged onto main. It does not activate from a draft PR.
 
 **Before merge:** `gh workflow run --ref <feature-branch>` cannot bootstrap an unregistered workflow
 and the guard intentionally rejects non-main controls. For a separately authorized draft trial, use a
@@ -58,7 +73,12 @@ and equivalent prepared resources, exact witness source hash and verified sweep/
 data, raw traces/logs, worktrees and binaries are temporary;
 there is no artifact or cache upload. Normal exits and handled cancellation clean scratch; a forcibly
 killed local run may leave private scratch/worktree metadata. Destroy its disposable volume rather
-than sharing it. Only the validated aggregate is printed to the hosted job summary. Runner images,
+than sharing it. The exact validated aggregate JSON is emitted to both the hosted job log and step
+summary so it can be read through the Actions log API as well. Invalid or partial
+controller evidence is withheld from both destinations; raw logs and private data
+remain in scratch. A scheduled preflight skip prints only its fixed reason, the
+selected immutable SHAs (if any), UTC selection time and an explicit no-verdict note.
+Runner images,
 Python patch and JDK patch may change between jobs; both arms within a job use the exact same tools.
 
 Exit `0`: no clear regression, **or inconclusive**, as labeled in the report (never proof of a speedup).
@@ -67,8 +87,11 @@ Exit `1`: validated clear frame-time regression. Exit `2` or a failed setup: mea
 intervals, renderer size, transport failure or timeout without exposing the private trace. Investigate
 rather than treating a missing measurement as a pass or a measured slowdown.
 
-**Activation proposal, not implemented:** after an approved hosted trial and owner review of cost/noise,
-opt in only same-repo `astra/*` PRs explicitly labeled for frame testing by a maintainer. Validate the
-exact reviewed base and head with a trusted default-branch controller, deduplicate each SHA pair, and
-exclude docs-only changes, forks, upstream, and routine syncs. Leave existing Mac smoke/acceptance
-checks untouched. Manual/fake-fixture results alone do not close the automated regression checklist row.
+The weekly and manual gates are not automatic pull-request checks. Leave existing
+Mac smoke and other acceptance workflows untouched. A successful green measured
+run may be either no clear regression or inconclusive; the aggregate must be read
+to distinguish them. A clear regression alone is a performance failure (exit 1);
+infra or validation errors are separately reported as no verdict (exit 2), never
+as a measured slowdown. The authorized one-time trial established hosted feasibility
+for two source revisions with no production-code delta; it did not show an optimization.
+Wait for the outstanding owner acceptance before starting another measured manual run.

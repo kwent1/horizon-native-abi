@@ -10,6 +10,8 @@ mod older_tests;
 mod several_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(feature = "trace")]
+mod trace;
 use boundary::{Cx, Frame};
 use link::{Linked, Unanswered};
 use mod_api::{HookId, Listener, profiling::GameScopes};
@@ -283,7 +285,6 @@ impl Module {
         };
         let catalog: wire::CallsAnswer = module.load(wire::CALLS, |_| {}, |r| r.take())?;
         let linked = accepted.game.link(catalog, accepted.prepared_apart)?;
-        linked.report(module.mod_id());
         module
             .inner
             .linked
@@ -308,6 +309,10 @@ impl Module {
     /// Gives the module the game's packages in dispatch order, which its `mods()` answers with.
     /// Once, before its first hook: a module keeps the first list it gets.
     pub fn initialize(&self, packages: &[mod_api::PackageInfo]) -> Result<(), String> {
+        // Not when it is attached: the game has no log yet then.
+        if let Some(linked) = self.inner.linked.get() {
+            linked.report(self.mod_id());
+        }
         self.load(wire::INIT, |w| w.put(packages), |_| Ok(()))
     }
 
@@ -475,6 +480,8 @@ impl Module {
                     return Ok(None);
                 }
                 let output = invoke(self.inner.invoke, token, id, &(*(*call).buffers).args)?;
+                #[cfg(feature = "trace")]
+                trace::callback(self.mod_id(), id, &output);
                 let bytes = output.read().map_err(|_| "bad reply")?;
                 let mut reader = Reader::for_revision(bytes, self.inner.revision);
                 let result = decode(&mut reader).map_err(|_| "invalid reply")?;
@@ -577,6 +584,8 @@ unsafe extern "C" fn serve(token: u64, ordinal: u32, input: Bytes, out: *mut Byt
                 })?;
                 let _resources = boundary::serving_scope(cx);
                 boundary::serve(id, cx, bytes, reply).map_err(|_| REFUSED)?;
+                #[cfg(feature = "trace")]
+                trace::import(id, reply.bytes());
             }
             if let Some(what) = reply.take_left_out() {
                 module.left_out(what);

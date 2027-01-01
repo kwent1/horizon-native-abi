@@ -1,6 +1,9 @@
 name: Native ABI whole-game frame regression
-# Manual activation only: no Mac jobs on pushes, ordinary PRs or forks. See tools/native_frame_bench/FRAME_REGRESSION.md.
+# Weekly main comparison and explicit manual activation only; no push, PR or fork runs.
+# A cheap preflight on this same Mac skips before any release build when appropriate.
 on:
+  schedule:
+    - cron: '17 4 * * 1' # Monday 04:17 UTC
   workflow_dispatch:
     inputs:
       base_sha:
@@ -19,12 +22,11 @@ concurrency:
   cancel-in-progress: false
 jobs:
   compare:
-    if: github.repository == 'kwent1/horizon-native-abi' && github.ref == 'refs/heads/main'
+    if: >-
+      github.repository == 'kwent1/horizon-native-abi' && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')
     runs-on: macos-26
     timeout-minutes: 340
-    env:
-      BEFORE: ${{ inputs.base_sha }}
-      AFTER: ${{ inputs.head_sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -42,13 +44,28 @@ jobs:
           set -euo pipefail
           test "$RUNNER_ARCH" = ARM64
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          python3 -B tools/native_frame_bench/frame_regression_ci.py pins \
-            --base-sha "$BEFORE" --head-sha "$AFTER" --main-sha "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+          python3 -B tools/native_frame_bench/frame_regression_ci.py event-pins >> "$GITHUB_OUTPUT"
+      - name: Report weekly preflight skip
+        if: steps.pins.outputs.measure == 'false'
+        shell: bash
+        env:
+          STATUS: ${{ steps.pins.outputs.status }}
+          REASON: ${{ steps.pins.outputs.reason }}
+          BEFORE: ${{ steps.pins.outputs.before }}
+          AFTER: ${{ steps.pins.outputs.after }}
+          AS_OF: ${{ steps.pins.outputs.as_of_utc }}
+        run: |
+          set -euo pipefail
+          printf '%s\n' "Weekly frame comparison skipped: $STATUS ($REASON)." \
+            "Before: ${BEFORE:-none}; after: $AFTER; UTC selection time: $AS_OF." \
+            'No builds or measurements were run; no performance verdict.' | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        if: steps.pins.outputs.measure == 'true'
         with:
           distribution: temurin
           java-version: ${{ steps.pins.outputs.java }}
       - name: Check tools and synthetic controller tests
+        if: steps.pins.outputs.measure == 'true'
         shell: bash
         env:
           RUST_VERSION: ${{ steps.pins.outputs.rust }}
@@ -63,24 +80,32 @@ jobs:
           python3 -B tools/test_native_abi_game_smoke.py
           python3 -B -m unittest discover -s tools/native_frame_bench -p 'test_frame_regression*.py'
       - name: Compare both release games on this Mac
+        if: steps.pins.outputs.measure == 'true'
         shell: bash
+        env:
+          BEFORE: ${{ steps.pins.outputs.before }}
+          AFTER: ${{ steps.pins.outputs.after }}
+          MAIN: ${{ steps.pins.outputs.main }}
         run: |
           set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           umask 077
           output=$(mktemp -d "$RUNNER_TEMP/abi-frames-public.XXXXXX")
           trap 'rm -rf -- "$output"' EXIT
           rc=0
           python3 -B tools/native_frame_bench/frame_regression_ci.py run \
-            --base-sha "$BEFORE" --head-sha "$AFTER" --main-sha "$GITHUB_SHA" \
-            --scratch "$RUNNER_TEMP" --report "$output/aggregate.json" || rc=$?
-          if [[ -f "$output/aggregate.json" ]]; then
-            {
-              printf '%s\n' '### Same-runner whole-game frame comparison' '```json'
-              cat "$output/aggregate.json"
-              printf '%s\n' '```'
-            } >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo 'Measurement failed or was incomplete. No performance verdict.' >> "$GITHUB_STEP_SUMMARY"
+            --base-sha "$BEFORE" --head-sha "$AFTER" --main-sha "$MAIN" \
+            --scratch "$RUNNER_TEMP" --report "$output/aggregate.json" \
+            --step-summary "$GITHUB_STEP_SUMMARY" || rc=$?
+          # The trusted driver publishes identical validated JSON to the log and summary.
+          # Never cat a raw, partial or unvalidated file, including on an infrastructure error.
+          if [[ "$rc" == 0 || "$rc" == 1 ]]; then
+            if [[ ! -f "$output/aggregate.json" || -L "$output/aggregate.json" || ! -s "$output/aggregate.json" ]]; then
+              rc=2
+            fi
           fi
-          # No upload or cache step: public summary only; data, binaries, controls and raw results stay private.
+          if [[ "$rc" != 0 && "$rc" != 1 ]]; then
+            printf '%s\n' 'Measurement failed or was incomplete. No performance verdict.' | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+          # No artifact or cache step: only validated aggregate output is public.
           exit "$rc"

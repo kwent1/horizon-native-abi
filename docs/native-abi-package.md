@@ -197,6 +197,12 @@ checksummed official inputs in private runner scratch (no sound/music objects) a
 publishes only the path-free smoke evidence on success, and never uploads or caches the input data,
 game binaries, prepared resources, saves, screenshots or raw logs.
 
+[launcher-abi-game.yml](../.github/workflows/launcher-abi-game.yml) starts the same game through the launcher, on
+Linux and Windows computers without Rust: `tools/launcher_abi_game.py` prepares the version, adds the mod with
+`mods add-file`, presses Play and checks the same lines in the log, then switches the mod off in the launcher and plays
+again without it. It uses the launcher's [developer offline mode](launcher-commands.md), so it needs no account, and it
+stages the official inputs as the Mac workflow does.
+
 ### Licences and source
 
 Files at the top of the project whose names start with `README`, `LICENSE`, `LICENCE`, `COPYING` or `NOTICE` always go

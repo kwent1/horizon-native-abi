@@ -13,6 +13,10 @@ impl Hooks for Mod {
         event.types.push(several::packages("several_a", context));
     }
     #[listener(priority = 10)]
+    fn data_pack_files(&self, _: &mut dyn ServerHost, event: &mut DataPackFilesEvent) {
+        several::files("several_a", event);
+    }
+    #[listener(priority = 10)]
     fn client_chat_received(
         &self,
         host: &mut dyn ClientHost,
