@@ -413,8 +413,8 @@ cd C:\hz-timing
 Every step first checks each file against the list made by the build, the records of the
 fixtures, and that all parts are of one revision. `calls` runs `shapes` three times, `compare startup` and
 the paired comparison. `short` and `full` are the two series described here, in `work\abi-short` and
-`work\abi-series`; `full` needs a short trial of the same files that passed. The computer doesn't go
-to sleep during them. `results` gets the tables and the raw samples without worlds and logs.
+`work\abi-series`; `full` needs a short trial of the same files that passed. Both stop at once on battery,
+beside a compiler or with less than 5 GB of free memory, and keep the computer from sleeping. `results` gets the tables and the raw samples without worlds and logs.
 
 The short run uses four independent complete blocks (16 measured processes, after four validation
 launches), two four-second warmups and one two-second timed flight per process; its comparisons

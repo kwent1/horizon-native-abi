@@ -29,6 +29,8 @@ SOURCES = (build_abi.GUEST, build_abi.MANIFEST, "tools/lab.py", "tools/native_br
 TARGET = "full-game"
 # The package holds programs, their records and this repository's sources, so no other kind of file.
 KINDS = {".exe", ".dll", ".json", ".toml", ".txt", ".py", ".rs", ".ps1"}
+# A full memory would make Windows swap during a flight.
+FREE_MIB = 5 * 1024
 SHORT, FULL = "abi-short", "abi-series"
 
 
@@ -112,7 +114,10 @@ def ready():
     after = snapshot()
     require(after["ac"] == 1 and not after["saver"], "plug in the charger and turn battery saver off")
     require(after["compilers"] == 0, "a compiler is running; wait for it or stop it")
-    print(f"Processor {busy(before, after):.0f}% busy, {after['available_mib']} MiB free. Close other programs.")
+    require(after["available_mib"] >= FREE_MIB,
+            f"only {after['available_mib']} MiB of memory is free and {FREE_MIB} are needed; close Roblox, browsers "
+            "and other big programs")
+    print(f"Processor {busy(before, after):.0f}% busy, {after['available_mib']} MiB free. Leave other programs closed.")
 
 
 def resources(work, source):
