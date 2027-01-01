@@ -15,6 +15,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import time
 
 import lab
 import native_abi_mac_inputs as inputs
@@ -59,6 +60,15 @@ class Player:
             raise SystemExit(f"{self.name}: {words} failed")
         return reply
 
+    def ready(self) -> None:
+        """Waits until the game listens, and then until its world runs."""
+        until = time.monotonic() + 300
+        while not (self.folder / "ctl.sock").exists():
+            if self.game.poll() is not None or time.monotonic() > until:
+                raise SystemExit(f"{self.name} did not start listening (exit code {self.game.poll()})")
+            time.sleep(0.2)
+        self("wait-ready", 600)
+
     def said(self) -> str:
         return self.log.read_text(encoding="utf-8", errors="replace")
 
@@ -78,11 +88,11 @@ def prepare(options: argparse.Namespace) -> None:
 def play(options: argparse.Namespace, players: list[Player]) -> None:
     host = Player("Host", options, "--world", "several", "--seed", "1", "--creative")
     players.append(host)
-    host("wait-ready", 600)
+    host.ready()
     port = host("lan", "open", 0, "commands")["port"]
     guest = Player("Guest", options, "--server", f"127.0.0.1:{port}")
     players.append(guest)
-    guest("wait-ready", 600)
+    guest.ready()
     for mod in MODS:
         if f"generated-native id={mod}" not in guest.said():
             raise SystemExit(f"{mod} did not load")
