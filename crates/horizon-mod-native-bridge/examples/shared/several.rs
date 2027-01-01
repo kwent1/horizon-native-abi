@@ -29,10 +29,10 @@ pub fn listen(id: &str, event: &mut AddClientReloadListenersEvent) {
     added.unwrap();
 }
 
-/// The packages this mod sees, as one name.
+/// The packages this mod sees, as one component name.
 pub fn packages(id: &str, context: &RegistrationContext) -> String {
     let seen: Vec<_> = context.mods().ids().collect();
-    format!("{id} sees {}", seen.join(" "))
+    format!("{id}:sees/{}", seen.join("/"))
 }
 
 /// Adds the mod's name to a chat line, and how many reloads it saw when the line asks. Returns the
