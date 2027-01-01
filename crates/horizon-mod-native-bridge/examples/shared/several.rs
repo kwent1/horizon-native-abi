@@ -59,6 +59,7 @@ pub fn files(id: &str, event: &mut DataPackFilesEvent) {
 /// line as it came.
 pub fn sign(event: &mut ClientChatReceivedEvent, name: &str) -> String {
     let line = event.message.plain();
+    eprintln!("several: {name} hears [{line}]");
     if line == format!("no reload in {name}") {
         FAILS.store(true, Ordering::Relaxed);
     }
