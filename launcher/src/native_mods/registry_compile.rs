@@ -253,6 +253,31 @@ fn compiler_plan(
     }
 }
 
+/// A group author build is fresh, including all registry products. Refuse any
+/// unexpected prior stage or Cargo target rather than trusting Cargo timestamps.
+fn require_group_outputs_absent(
+    out: &Path,
+    target_dir: &Path,
+    patching: prebuilt::Patching<'_>,
+) -> Result<(), String> {
+    let Some(group) = patching.group_key() else {
+        return Ok(());
+    };
+    for path in [out, target_dir] {
+        match path.symlink_metadata() {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("{}: {error}", path.display())),
+            Ok(_) => {
+                return Err(format!(
+                    "E_NATIVE_GROUP_OUTPUT_REUSE: group {group}: {} is not a fresh author output",
+                    path.display()
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// `out` is the mods folder's staging folder, rewritten every build; `target_dir` is cargo's build
 /// folder, kept between builds of the same game build (see `prebuilt::compile`).
 #[allow(clippy::too_many_arguments)]
@@ -266,6 +291,7 @@ pub(super) fn compile(
     resolution: &dependencies::Resolution,
     options: Options<'_>,
 ) -> Result<(PathBuf, Vec<PathBuf>), Stopped> {
+    require_group_outputs_absent(out, target_dir, options.patching)?;
     let (patch_name, shared_name) = (
         options.patching.library(),
         options.patching.shared(projects),
@@ -828,6 +854,12 @@ pub(super) fn compile(
             .map(|patch| patch.targets.clone())
             .unwrap_or_default(),
     )?;
+    if let Some(member_changes) = patch
+        .as_ref()
+        .and_then(|patch| patch.member_changes.as_ref())
+    {
+        super::library_record::note_member_patches(&library, member_changes)?;
+    }
     runtime.push(library);
     // Each built library with the SDK providers linked into it: the shared library's when several
     // mods share the provider, otherwise each mod's own library that reaches it.
@@ -1410,5 +1442,30 @@ mod tests {
             streamed_failure("messages file is full".to_string(), &Ok(())),
             "messages file is full"
         );
+    }
+}
+
+#[cfg(test)]
+mod group_output_tests {
+    use super::*;
+
+    #[test]
+    fn group_registry_compile_refuses_existing_targets_but_v1_can_reuse_them() {
+        let root = tempfile::tempdir().unwrap();
+        let stage = root.path().join("stage");
+        let target = root.path().join("target");
+        let key = "a".repeat(64);
+        let group = prebuilt::Patching::for_group(&key);
+        assert!(require_group_outputs_absent(&stage, &target, group).is_ok());
+        fs::create_dir(&target).unwrap();
+        assert!(require_group_outputs_absent(&stage, &target, group)
+            .unwrap_err()
+            .contains("E_NATIVE_GROUP_OUTPUT_REUSE"));
+        assert!(
+            require_group_outputs_absent(&stage, &target, prebuilt::Patching::default()).is_ok()
+        );
+        fs::remove_dir(&target).unwrap();
+        fs::create_dir(&stage).unwrap();
+        assert!(require_group_outputs_absent(&stage, &target, group).is_err());
     }
 }

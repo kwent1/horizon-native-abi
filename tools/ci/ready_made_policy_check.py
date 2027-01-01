@@ -6,7 +6,8 @@ then make a second real body-changing mixin with this script's pack-collision.
 Clean player/CI (not a player's own machine): run this script's play command
 with the local SDK, local package folder, foreign package folder, and the
 collision package. The local SDK from prebuilt_game.py contains no Minecraft
-resources. This test does not start the game or need those resources.
+resources. Only the matching control starts the game, to check the real
+callbacks before its expected missing-resources stop. No game assets are needed.
 
 Example, using the existing ready-made CI artifacts for the same SDK commit:
 
@@ -421,30 +422,70 @@ def verify_result(code, records, output, expected, requests, cache_entries, trac
             "traced_compiler_attempts": compilers, "traced_ip_attempts": connections}
 
 
-def run_case(name, launcher, sdk, selected, expected, *, strace=None):
+def install_selected(player, selected, expected):
+    """Enable the archives for *this case*, including the victim. A filename is not a switch."""
+    require(set(selected) == expected.installed | expected.excluded | expected.collision,
+            "selected package ids do not match the case")
+    mods = player.game_home / "horizon-native-mods"
+    mods.mkdir()
+    enabled = []
+    for identifier, source in sorted(selected.items()):
+        # Mutants and the foreign build often have different filenames and
+        # live outside the author's package folder. Copy the selected bytes,
+        # never restage the original five instead.
+        installed = mods / f"{identifier}.hmod"
+        shutil.copy2(source, installed)
+        actual = package_id(installed)
+        require(actual == identifier, "fixture package id changed unexpectedly")
+        enabled.append(actual)
+    # Same switches as Computer.install / the Mods page, without making a
+    # second copy of every large archive just to stage a per-case directory.
+    (player.game_home / "horizon-mods.txt").write_text(
+        "".join(f"mod.{identifier}:true\n" for identifier in enabled), encoding="utf-8")
+    return enabled
+
+
+def trace_prefix(strace, path):
+    return ([str(Path(strace).resolve()), "-f", "-s", "4096",
+             "-e", "trace=execve,execveat,network", "-o", str(path)] if strace else [])
+
+
+def read_trace(strace, path):
+    if not strace:
+        return ""
+    trace = path.read_text(encoding="utf-8", errors="replace")
+    require(bool(trace.strip()), "requested process trace is missing")
+    return trace
+
+
+def run_case(name, launcher, sdk, selected, expected, *, strace=None, callbacks=False):
     with tempfile.TemporaryDirectory(prefix="ready-policy-", ignore_cleanup_errors=True) as scratch:
         player = positive.Computer(launcher, sdk, Path(scratch), rust=False)
-        mods = player.game_home / "horizon-native-mods"
-        mods.mkdir()
-        for identifier, path in sorted(selected.items()):
-            require(package_id(path) == identifier, "fixture package id changed unexpectedly")
-            shutil.copy2(path, mods / f"{identifier}.hmod")
-        command = [str(Path(launcher).resolve()), "native-build", "--version", positive.VERSION,
-                   "--trust-native-code"]
+        enabled = install_selected(player, selected, expected)
         trace_path = Path(scratch) / "launcher.trace"
-        if strace:
-            command = [str(Path(strace).resolve()), "-f", "-s", "4096",
-                       "-e", "trace=execve,execveat,network", "-o", str(trace_path), *command]
+        command = [*trace_prefix(strace, trace_path), str(Path(launcher).resolve()), "native-build",
+                   "--version", positive.VERSION, "--trust-native-code"]
         with witness() as sink:
             env = player_env(player, sink)
             result = subprocess.run(command, cwd=scratch, env=env, text=True, encoding="utf-8",
                                     errors="replace", stdout=subprocess.PIPE,
                                     stderr=subprocess.STDOUT, timeout=180)
-        requests = len(sink.attempts)
-        trace = trace_path.read_text(encoding="utf-8", errors="replace") if strace else ""
-        require(not strace or bool(trace), "requested process trace is missing")
-        proof = verify_result(result.returncode, state_records(player), result.stdout + "\n" + player.log(),
-                              expected, requests, tool_cache_entries(player, env), trace)
+            records = state_records(player)
+            output = result.stdout + "\n" + player.log()
+            trace = read_trace(strace, trace_path)
+            if callbacks:
+                # Only execute the accepted, full matching control. Reuse the
+                # positive fixture's ordered callback oracle, not a log proxy.
+                require(expected == Expected(IDS, frozenset()), "callbacks require an intact control")
+                verify_result(result.returncode, records, output, expected, len(sink.attempts),
+                              tool_cache_entries(player, env), trace)
+                player.environment = env
+                game_trace = Path(scratch) / "game.trace"
+                output += "\n" + player.start(command_prefix=trace_prefix(strace, game_trace))
+                trace += read_trace(strace, game_trace)
+        proof = verify_result(result.returncode, records, output, expected, len(sink.attempts),
+                              tool_cache_entries(player, env), trace)
+        proof.update(enabled=enabled, callbacks_checked=callbacks)
         print(json.dumps({"case": name, **proof}), flush=True)
         return proof
 
@@ -521,7 +562,8 @@ def play(launcher, sdk, local_dir, foreign_dir, collision, *, strace=None):
 
     # Positive control: the same authentic packages and clean-player
     # environment must be accepted before any mutant is tried.
-    run_case("matching-control", launcher, sdk, selected, Expected(IDS, frozenset()), strace=strace)
+    run_case("matching-control", launcher, sdk, selected, Expected(IDS, frozenset()),
+             strace=strace, callbacks=True)
     with tempfile.TemporaryDirectory(prefix="ready-policy-mutants-", ignore_cleanup_errors=True) as scratch:
         work = Path(scratch)
         missing = ("has no ready-made build",)

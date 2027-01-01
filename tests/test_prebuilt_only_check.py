@@ -4,9 +4,68 @@ from pathlib import Path
 import tempfile
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 import zipfile
 
 from tools.ci import prebuilt_only_check as check
+
+
+class SelectionTests(unittest.TestCase):
+    def test_install_enables_only_the_selected_archives_and_keeps_mutated_bytes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+
+            def hmod(filename, identifier, marker):
+                path = root / filename
+                with zipfile.ZipFile(path, "x") as archive:
+                    archive.writestr("horizon-mod.toml", f'id = "{identifier}"\n')
+                    archive.writestr("payload", marker)
+                return path
+
+            original = hmod("author-first.hmod", "line_first", b"original")
+            other = hmod("author-high.hmod", "line_high", b"other")
+            mutant = hmod("missing-image.hmod", "line_first", b"changed")
+            originals = {package: package.read_bytes() for package in (original, other, mutant)}
+            cases = (
+                ({"line_high": other, "line_first": original}, ["mod.line_first:true", "mod.line_high:true"]),
+                ({"line_high": other, "line_first": mutant}, ["mod.line_first:true", "mod.line_high:true"]),
+                ({"line_first": mutant}, ["mod.line_first:true"]),
+            )
+            for index, (selection, switches) in enumerate(cases):
+                with self.subTest(index=index):
+                    home = root / str(index)
+                    home.mkdir()
+                    # A stale selection must not silently add an approved input.
+                    (home / "horizon-mods.txt").write_text("mod.line_low:true\n")
+                    # Isolate only SDK/base-game setup. clean_player performs the real
+                    # file copy, enablement and offline environment construction.
+                    shell = SimpleNamespace(game_home=home, environment={
+                        "HORIZON_HOME": str(home), "HORIZON_LAUNCHER_HOME": str(home / "launcher"),
+                        "XDG_DATA_HOME": str(home / "xdg-data"), "XDG_CONFIG_HOME": str(home / "xdg-config"),
+                        "PATH": "inherited toolchain", "HTTPS_PROXY": "inherited proxy",
+                    })
+                    with patch.object(check.positive, "Computer", return_value=shell):
+                        player = check.clean_player(root / "launcher", root / "sdk", home, selection)
+                    self.assertEqual(player.environment["PATH"], str(home / "no-programs"))
+                    self.assertEqual(list((home / "no-programs").iterdir()), [])
+                    self.assertNotIn("HTTPS_PROXY", player.environment)
+                    self.assertEqual(player.environment["CARGO_NET_OFFLINE"], "true")
+                    self.assertEqual((home / "horizon-mods.txt").read_text().splitlines(), switches)
+                    installed = {p.name: p.read_bytes() for p in (home / "horizon-native-mods").iterdir()}
+                    self.assertEqual(installed, {f"{k}.hmod": originals[v] for k, v in selection.items()})
+                    # Not hard links: the player cannot alter the author's package or a later case.
+                    (home / "horizon-native-mods/line_first.hmod").write_bytes(b"changed after staging")
+                    self.assertEqual({p: p.read_bytes() for p in originals}, originals)
+
+    def test_mismatched_manifest_cannot_turn_on_a_different_mod(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            wrong = root / "line_first.hmod"
+            with zipfile.ZipFile(wrong, "x") as archive:
+                archive.writestr("horizon-mod.toml", 'id = "line_high"\n')
+            with self.assertRaisesRegex(RuntimeError, "expected line_first.*found line_high"):
+                check.install_selected(root, {"line_first": wrong})
+            self.assertFalse((root / "horizon-mods.txt").exists())
 
 
 class MutationTests(unittest.TestCase):

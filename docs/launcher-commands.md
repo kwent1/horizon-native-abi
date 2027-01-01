@@ -155,6 +155,8 @@ Make ready-made native mods: compile each one for this computer's platform and p
 - `--version`: The installed version to make the mods for (default: the newest installed one). Not for mods with `[abi]`, which aren't made for one version
 - `--add`: Also take the ready-made builds of this .hmod of the same mod, made on another platform or for another version of the game. Can be given more than once
 - `--without-source`: Leave the source out: a mod with `[native]` then plays only on the versions it has builds for
+- `--together`: Compile all selected exact-build native mods into one author-combined patch. Distribute the complete set of packages together
+- `--server`: Author exact-build [native] libraries for the dedicated server SDK, not the client. Combined group packages and [abi] packages are not made by this option
 - `--trust-native-code`: Approve compiling these mods and the crates they use, this once
 - `--verbose`: Print each command and its full output
 
@@ -169,8 +171,8 @@ Native mods (docs/modding/src/how-to/native-mods.md): compile flat Rust mod proj
 - `--sync-internals`: Discover internal uses through compiler diagnostics. Prints resolved declarations as JSON for cargo horizon-mod internals sync; never installs or selects a game
 - `--catalog`
 - `--catalog-output`: Copy discovery catalogs into this caller-owned empty directory
-- `FOLDER`: A mod folder (horizon-mod.toml with [native], Cargo.toml and src/), or a folder of them (default: the native mods installed and turned on in the instance). Server exports also read wasm internals declarations from .hmod packages directly in this folder
-- `--server-output`: Export a standalone dedicated server from FOLDER. Approval stays with the launcher and does not travel with the export
+- `FOLDER`: A mod folder (horizon-mod.toml with [native], Cargo.toml and src/), or a folder of them (default: the native mods installed and turned on in the instance). Server exports also accept a native .hmod directly or .hmod packages beside projects in FOLDER, and read wasm internals declarations from packages in the folder
+- `--server-output`: Export a standalone dedicated server from FOLDER. Approval stays with the launcher and does not travel with the export. With --prebuilt-only, only matching already compiled dedicated-server native libraries are used
 - `--allow-jar-downloads`: Allow exact-hash jar downloads into the local cache for the server export; jar bytes are never included in the exported folder
 - `--instance`: The instance whose installed native mods to build, and which then plays the build (default: the selected one)
 - `--version`: The installed version whose game files the build reuses, and whose commit it builds on when no mod pins one (default: the one the instance plays, so a rebuild stays on its Horizon)

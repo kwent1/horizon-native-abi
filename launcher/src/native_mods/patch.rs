@@ -11,6 +11,8 @@ use crate::rust_toolchain::Toolchain;
 use horizon_platform::mod_build::api_gen;
 use horizon_platform::mod_package::manifest::mixin::{Kind, Mixin};
 use std::collections::{HashMap, HashSet};
+
+mod group;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -27,6 +29,8 @@ pub(super) struct Patch {
     pub installs: Vec<String>,
     /// The game functions those change.
     pub targets: super::library_record::Changes,
+    /// Actual compiler-attributed changes for an author-combined group.
+    pub member_changes: Option<super::library_record::MemberChanges>,
 }
 
 fn install_expression(target: &str, mods: &[&str], install: &str) -> String {
@@ -123,6 +127,11 @@ impl Lines {
             .join("crates/horizon-mod-vocab/src/line_up.rs")
             .is_file()
         {
+            if let Some(group) = patching.group_key() {
+                return Err(format!(
+                    "E_NATIVE_GROUP_LINE_UP_UNSUPPORTED: group {group} requires an SDK with line-up support; update the game"
+                ));
+            }
             if let (None, Some(function)) = (patching.only, lines.with.iter().next()) {
                 return Err(trf(
                     "This version of the game takes changes to {function} from one mod only. Update the game.",
@@ -341,6 +350,8 @@ pub(super) struct Prepared<'a> {
     pub installs: Vec<String>,
     /// The game functions those change.
     pub targets: super::library_record::Changes,
+    /// Compiler attribution of this patch's actual installed functions and lines.
+    pub member_changes: Option<super::library_record::MemberChanges>,
     /// The mods whose helpers the crates may call.
     pub bundles: Vec<&'a Bundle>,
     count: usize,
@@ -403,7 +414,12 @@ pub(super) fn build(
             ids.iter().map(|id| (crates[id].as_str(), &rlibs[id])),
         );
         let saved = rlib.with_extension("fingerprint");
-        if rlib.is_file() && fs::read_to_string(&saved).ok().as_deref() == Some(&fingerprint) {
+        // A combined author publication must not reuse an input-only cached
+        // patch rlib, regardless of what work directory the caller supplied.
+        if patching.group_key().is_none()
+            && rlib.is_file()
+            && fs::read_to_string(&saved).ok().as_deref() == Some(&fingerprint)
+        {
             compiled.push((name.clone(), rlib));
             continue;
         }
@@ -450,6 +466,7 @@ pub(super) fn build(
         rlibs: compiled,
         installs: prepared.installs,
         targets: prepared.targets,
+        member_changes: prepared.member_changes,
     }))
 }
 
@@ -827,22 +844,40 @@ pub(super) fn prepare<'a>(
     progress: &dyn Fn(Step),
     patching: super::prebuilt::Patching<'_>,
 ) -> Result<Option<Prepared<'a>>, String> {
-    let bundles: Vec<&Bundle> = patching
-        .bundles(projects)
-        .into_iter()
-        .filter(|bundle| {
-            bundle.needs_mixins()
-                || bundle.manifest.native.as_ref().is_some_and(|n| {
-                    !n.state.is_empty()
-                        || !n.bridge.is_empty()
-                        || !n.module.is_empty()
-                        || !n.r#loop.is_empty()
-                })
-        })
-        .collect();
-    if bundles.is_empty() {
+    let selected = patching.bundles(projects);
+    let needs_patch = |bundle: &&Bundle| {
+        bundle.needs_mixins()
+            || bundle.manifest.native.as_ref().is_some_and(|n| {
+                !n.state.is_empty()
+                    || !n.bridge.is_empty()
+                    || !n.module.is_empty()
+                    || !n.r#loop.is_empty()
+            })
+    };
+    if !selected.iter().any(needs_patch) {
+        if let Some(group) = patching.group_key() {
+            return Err(format!(
+                "E_NATIVE_GROUP_NO_BODY: group {group} has no changes to combine; use ordinary per-mod ready-made builds"
+            ));
+        }
         return Ok(None);
     }
+    // A group's patch may call any selected member's helpers (including code
+    // dependencies without their own patch), and its startup gate owns all of them.
+    let mut group_ids: Vec<&str> = if patching.group_key().is_some() {
+        selected
+            .iter()
+            .map(|&bundle| bundle.manifest.id.as_str())
+            .collect()
+    } else {
+        Vec::new()
+    };
+    group_ids.sort_unstable();
+    let bundles: Vec<&Bundle> = if patching.group_key().is_some() {
+        selected
+    } else {
+        selected.into_iter().filter(needs_patch).collect()
+    };
     let loops = loop_slots(game, &bundles)?;
     let requests: Vec<(String, String, String)> = bundles
         .iter()
@@ -956,6 +991,7 @@ pub(super) fn prepare<'a>(
     // Each mod's rows, retargeted at the copies, as the tool's bundles.
     let mods = out.join("patch-mods");
     clear_output_dir(&mods)?;
+    let mut applied_rows = Vec::new();
     for bundle in bundles
         .iter()
         .filter(|bundle| !bundle.native().mixin.is_empty())
@@ -970,9 +1006,22 @@ pub(super) fn prepare<'a>(
                 row.options.insert("priority".into(), (*priority).into());
             }
             row.target = match lines.link(bundle, row) {
-                Some(link) => generated.linked[link].id.clone(),
-                None => ids[row.target.as_str()].to_owned(),
-            };
+                Some(link) => generated
+                    .linked
+                    .get(link)
+                    .filter(|made| made.target == row.target)
+                    .map(|made| made.id.clone()),
+                None => ids.get(row.target.as_str()).map(|id| (*id).to_owned()),
+            }
+            .ok_or_else(|| {
+                format!(
+                    "E_MIXIN_GENERATED_TARGET: {}:{}: no prepared target for {}",
+                    bundle.manifest.id, row.id, row.target
+                )
+            })?;
+            if patching.group_key().is_some() {
+                applied_rows.push((bundle.manifest.id.clone(), row.target.clone()));
+            }
             // Launcher-checked pin; horizon-mixins does not accept a `fingerprint` key.
             row.fingerprint = None;
         }
@@ -1029,6 +1078,37 @@ pub(super) fn prepare<'a>(
             ],
         ))?;
     }
+    let (member_changes, targets) = if let Some(group) = patching.group_key() {
+        // The generator produced the target ids and the mixin tool accepted these
+        // retargeted rows. No output is attributed from unchecked manifest kinds.
+        let (members, targets) = group::changes(
+            group,
+            group_ids.iter().copied(),
+            &generated,
+            &applied_rows,
+            &extras.loops,
+        )?;
+        (Some(members), targets)
+    } else {
+        // Preserve the original v1 record format and target spelling.
+        let bodies: Vec<String> = (generated.patched.iter())
+            .filter(|p| p.install.is_some())
+            .map(|p| p.target.clone())
+            .collect();
+        let mut only: Vec<String> = (lines.links.iter())
+            .map(|link| link.target.clone())
+            .filter(|target| !bodies.contains(target))
+            .collect();
+        only.sort();
+        only.dedup();
+        (
+            None,
+            super::library_record::Changes {
+                bodies,
+                lines: only,
+            },
+        )
+    };
     Ok(Some(Prepared {
         dir: patched,
         names: names.iter().map(|name| name.to_string()).collect(),
@@ -1047,6 +1127,9 @@ pub(super) fn prepare<'a>(
                         mods.extend(l.slots.iter().map(|slot| slot.mod_id.as_str()));
                     }
                 }
+                if !group_ids.is_empty() {
+                    mods = group_ids.clone();
+                }
                 mods.sort_unstable();
                 mods.dedup();
                 let install = match &p.parts {
@@ -1061,27 +1144,18 @@ pub(super) fn prepare<'a>(
                     .iter()
                     .zip(&generated.linked)
                     .map(|(link, made)| {
-                        let mods = [link.mod_id.as_str()];
-                        install_expression(&made.target, &mods, &link.expression(&made.parts))
+                        let own = [link.mod_id.as_str()];
+                        let mods = if group_ids.is_empty() {
+                            own.as_slice()
+                        } else {
+                            group_ids.as_slice()
+                        };
+                        install_expression(&made.target, mods, &link.expression(&made.parts))
                     }),
             )
             .collect(),
-        targets: {
-            let bodies: Vec<String> = (generated.patched.iter())
-                .filter(|p| p.install.is_some())
-                .map(|p| p.target.clone())
-                .collect();
-            let mut only: Vec<String> = (lines.links.iter())
-                .map(|link| link.target.clone())
-                .filter(|target| !bodies.contains(target))
-                .collect();
-            only.sort();
-            only.dedup();
-            super::library_record::Changes {
-                bodies,
-                lines: only,
-            }
-        },
+        targets,
+        member_changes,
         bundles,
         count: generated.patched.len() + generated.linked.len(),
         rows: rows.len(),
@@ -1165,6 +1239,35 @@ mod refusal_tests {
             error.starts_with("E_MIXIN_INDEX: functions.json: function `horizon_client::game::f` is in `horizon_client::not a path!`"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn a_group_refuses_old_sdks_without_silently_disabling_line_up() {
+        let source = tempfile::tempdir().unwrap();
+        let key = "a".repeat(64);
+        let index = super::api_gen::functions::FunctionIndex::default();
+        let error = super::Lines::of(
+            source.path(),
+            &index,
+            &[],
+            &[],
+            super::super::prebuilt::Patching::for_group(&key),
+        )
+        .err()
+        .expect("old SDK must refuse the group");
+        assert!(
+            error.contains("E_NATIVE_GROUP_LINE_UP_UNSUPPORTED") && error.contains(&key),
+            "{error}"
+        );
+        let old = super::Lines::of(
+            source.path(),
+            &index,
+            &[],
+            &[],
+            super::super::prebuilt::Patching::for_mod("standalone"),
+        )
+        .unwrap();
+        assert!(old.links.is_empty() && old.with.is_empty());
     }
 
     #[test]

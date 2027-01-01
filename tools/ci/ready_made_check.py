@@ -161,14 +161,14 @@ class Computer:
             sys.exit(f"expected one built version, found {found}")
         return found[0], json.loads((found[0] / "native-mods.json").read_text(encoding="utf-8"))
 
-    def start(self):
+    def start(self, *, command_prefix=()):
         """Starts the built game and checks what the mods changed."""
         folder, _ = self.played()
         game = self.root / "game"
         game.mkdir()
         (game / "eula.txt").write_text("eula=true\n")
         command = [str(folder / f"horizon-client{EXE}"), "--resources", str(self.root / "none"), "--dedicated", "--nogui"]
-        done = subprocess.run(command, cwd=game, env=self.environment, stdout=subprocess.PIPE,
+        done = subprocess.run([*command_prefix, *command], cwd=game, env=self.environment, stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT, encoding="utf-8", errors="replace", timeout=300)
         print(done.stdout, end="")
         starts = re.findall(r"ready: head (.+), dedicated true", done.stdout)
@@ -180,6 +180,7 @@ class Computer:
         if not re.search(r"(?s)game files are missing: no horizon-resources\.json in .*" + re.escape(RESULTS), done.stdout):
             sys.exit(f"the message doesn't end with{RESULTS}")
         print("The mods' changes ran in their order.")
+        return done.stdout
 
 
 def sources(into, commit, more=()):
