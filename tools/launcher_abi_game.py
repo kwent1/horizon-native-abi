@@ -88,7 +88,7 @@ def play(built: Path, scratch: Path) -> dict:
         log = scratch / "run.log"
         with log.open("wb") as output:
             done = subprocess.run([str(built / f"horizon-launcher{EXE}"), *map(str, args)], env=env, cwd=scratch,
-                                  stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT,
+                                  stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT, check=False,
                                   timeout=TIMEOUT + 300)
         said = log.read_text(encoding="utf-8", errors="replace")
         if (done.returncode != 0) != fails:
