@@ -11,9 +11,6 @@ on:
         description: An earlier run of this workflow whose games and mods to replay again, when only the scripts changed
         type: string
         default: ''
-  push:
-    branches: [claude/project-thread-ep0v72]
-    paths: [.github/workflows/two-game-replay.yml]
 permissions:
   contents: read
   actions: read

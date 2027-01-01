@@ -138,7 +138,12 @@ def stop(base, series, name, game, package, changed):
     stops = re.findall(r"native module \S+ stopped: (.*)", log)
     require(older(log) == changed, f"{name}: no warning about {changed}")
     require(len(stops) == 1 and f"`{changed}`" in stops[0], f"{name}: {stops}")
-    require("panicked at" not in log, f"{name}: a panic")
+    # The mod unwinds out of its refused call and the bridge catches that. Nothing else may panic.
+    panics = re.findall(r"panicked at (.*)\n(.*)", log)
+    unwound = [what for at, what in panics
+               if re.search(r"horizon-mod-native-bridge.src.guest\.rs:", at)
+               and "native host refused import" in what]
+    require(len(panics) == len(unwound) == log.count("panicked at"), f"{name}: {panics}")
     require(result["playing"] == "playing", f"{name}: {result['playing']}")
     return result | dict(stopped=stops[0].strip())
 
