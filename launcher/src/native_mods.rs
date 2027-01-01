@@ -3800,21 +3800,30 @@ fn pipeline(
         }
         let installing = std::time::Instant::now();
         let executable = prebuilt::executable(&game);
-        let mut libraries =
-            prebuilt::game_libraries(&prebuilt::identity(&game.runtime)?, &game.runtime)?;
+        let runtime = prebuilt::identity(&game.runtime)?;
+        let mut libraries = prebuilt::game_libraries(&runtime, &game.runtime)?;
         if verified_ready {
             ready::check_sdk_runtime(&game, &sdk_digest, &executable, &libraries)?;
             progress(Step::Install);
         }
         libraries.extend(ready::libraries(&ready_mods, &libraries)?);
         let ordered: Vec<_> = resolution.order.iter().map(|&i| mods[i].clone()).collect();
+        let mut ready_about = about("ready", &internals::Catalog::read(&game.api)?, &[]);
+        if target == Target::Client {
+            runtime.record_ready_client_target(
+                &mut ready_about,
+                &revision,
+                platform.target,
+                ready_mods.iter().map(|(_, build)| build.target.as_str()),
+            )?;
+        }
         install(
             base,
             &version,
             target,
             &executable,
             &libraries,
-            &about("ready", &internals::Catalog::read(&game.api)?, &[]),
+            &ready_about,
             &ordered,
             progress,
         )?;
