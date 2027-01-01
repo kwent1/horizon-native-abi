@@ -433,7 +433,46 @@ impl Package {
     /// The three slices as one folder at `into`, linked file by file (copied where a link can't
     /// be made): the folder the engine and registry routes build against.
     pub(super) fn whole(&self, into: &Path) -> Result<PathBuf, String> {
+        // Windows can still hold a file from an earlier build open. Preserve the legacy route's
+        // best-effort cleanup: a conflicting SDK path is still refused by link_tree below.
         let _ = fs::remove_dir_all(into);
+        self.link_slices(into)
+    }
+
+    /// Author groups assemble their SDK only into a new child of their fresh output unit.
+    /// Refuse any existing destination rather than accepting old compiler inputs.
+    fn whole_fresh(&self, into: &Path) -> Result<PathBuf, String> {
+        fs::create_dir(into).map_err(|error| format!("{}: {error}", into.display()))?;
+        self.link_slices(into)
+    }
+
+    /// Ready-group mixed builds and dedicated package authors still require an empty SDK union;
+    /// a dedicated author can compile several packages into its one private output unit.
+    fn whole_clean(&self, into: &Path) -> Result<PathBuf, String> {
+        if let Err(error) = fs::remove_dir_all(into) {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                return Err(format!("{}: {error}", into.display()));
+            }
+        }
+        self.link_slices(into)
+    }
+
+    fn whole_for_build(
+        &self,
+        into: &Path,
+        author_group: bool,
+        strict_sdk: bool,
+    ) -> Result<PathBuf, String> {
+        if author_group {
+            self.whole_fresh(into)
+        } else if strict_sdk {
+            self.whole_clean(into)
+        } else {
+            self.whole(into)
+        }
+    }
+
+    fn link_slices(&self, into: &Path) -> Result<PathBuf, String> {
         for slice in [&self.runtime, &self.api, &self.engine] {
             link_tree(slice, slice, into)?;
         }
@@ -541,6 +580,28 @@ impl Identity {
     /// The commit the SDK was built from: the source a patched function is copied out of.
     pub(super) fn commit(&self) -> &str {
         &self.commit
+    }
+
+    /// A ready client runs the SDK's already compiled executable. Its target is
+    /// not the optional Cargo target override used for source builds.
+    pub(super) fn record_ready_client_target<'a>(
+        &self,
+        about: &mut serde_json::Value,
+        revision: &str,
+        platform_target: Option<&str>,
+        admitted_targets: impl IntoIterator<Item = &'a str>,
+    ) -> Result<(), String> {
+        let mut admitted = admitted_targets.into_iter();
+        if self.commit != revision
+            || self.side != Target::Client.name()
+            || platform_target.is_some_and(|target| target != self.target)
+            || admitted.next() != Some(self.target.as_str())
+            || admitted.any(|target| target != self.target)
+        {
+            return Err(tr("The ready-made mods and the prebuilt game do not agree on the client build target.").into());
+        }
+        about["rust_target"] = serde_json::json!(self.target.as_str());
+        Ok(())
     }
 
     pub(super) fn facade_crates(&self) -> impl Iterator<Item = &str> {
@@ -872,6 +933,8 @@ pub(super) fn registry_dependency(project: &api::Project<'_>) -> bool {
 pub(super) struct Patching<'a> {
     /// The one mod whose changes are built, for its ready-made build.
     pub only: Option<&'a str>,
+    /// An author-combined build, named by its exact, pre-output plan SHA-256.
+    pub group: Option<&'a str>,
     /// The game functions ([`functions::key`](api_gen::functions::key)s) that ready-made builds
     /// also change: this compile's changes to them line up with those. A ready-made build's own
     /// do for every function, wherever the game can.
@@ -883,11 +946,36 @@ impl<'a> Patching<'a> {
     pub(super) fn for_mod(id: &'a str) -> Self {
         Self {
             only: Some(id),
+            group: None,
             shared_functions: None,
         }
     }
 
+    /// A group compiles all its selected members together, with one stable name
+    /// derived from the plan rather than the output bytes of that same library.
+    pub(super) fn for_group(key: &'a str) -> Self {
+        assert!(
+            key.len() == 64
+                && key
+                    .bytes()
+                    .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)),
+            "a group plan key is a lowercase SHA-256"
+        );
+        Self {
+            only: None,
+            group: Some(key),
+            shared_functions: None,
+        }
+    }
+
+    pub(super) fn group_key(&self) -> Option<&'a str> {
+        self.group
+    }
+
     fn named(&self, name: &str) -> String {
+        if let Some(key) = self.group {
+            return format!("{name}_group_{key}");
+        }
         match self.only {
             Some(id) => format!("{name}_{}", id.replace('-', "_")),
             None => name.to_owned(),
@@ -896,7 +984,9 @@ impl<'a> Patching<'a> {
 
     /// Whether this compile's changes to `function` (a key) line up with other libraries'.
     pub(super) fn lines_up(&self, function: &str) -> bool {
-        self.only.is_some() || self.shared_functions.is_some_and(|f| f.contains(function))
+        self.group.is_some()
+            || self.only.is_some()
+            || self.shared_functions.is_some_and(|f| f.contains(function))
     }
 
     /// The library that installs the changed functions.
@@ -913,6 +1003,9 @@ impl<'a> Patching<'a> {
     /// is the same in each ready-made build made of them.
     pub(super) fn shared(&self, projects: &[api::Project<'_>]) -> String {
         let name = super::registry_compile::SHARED;
+        if self.group.is_some() {
+            return self.named(name);
+        }
         if self.only.is_none() {
             return name.to_owned();
         }
@@ -936,6 +1029,17 @@ impl<'a> Patching<'a> {
             .map(|project| project.bundle)
             .collect()
     }
+}
+
+/// A publication must not bless an old compiler output just because its input
+/// fingerprint (or Cargo's cache) still matches. Use a fresh cache unit for every
+/// author-combined build, including its mod dylibs, patch crates and registry
+/// target. Previous cache units are neither read nor deleted here.
+fn fresh_group_dir(builds: &Path) -> std::io::Result<tempfile::TempDir> {
+    fs::create_dir_all(builds)?;
+    tempfile::Builder::new()
+        .prefix("group-author-")
+        .tempdir_in(builds)
 }
 
 /// Compiles the mods (`resolution`'s order, each with its installed mod dependencies) and the
@@ -967,6 +1071,8 @@ pub(super) fn compile(
     // The steps of copying and patching the game's functions, on the routes that do.
     on_step: &dyn Fn(super::Step),
     patching: Patching<'_>,
+    // Dedicated authors and source builds beside a ready group need strict SDK cleanup.
+    strict_sdk: bool,
 ) -> Result<(PathBuf, Vec<PathBuf>), super::Stopped> {
     let mut names = std::collections::HashSet::new();
     names.insert(dylib_name(&patching.library()).to_ascii_lowercase());
@@ -990,6 +1096,12 @@ pub(super) fn compile(
     // settings): a library reused across builds was always compiled from the same SDK inputs.
     let key = kept_build(rust, package)?;
     if route == Route::Api {
+        if let Some(group) = patching.group_key() {
+            return Err(format!(
+                "E_NATIVE_GROUP_NO_BODY: group {group} has no engine patch to combine; use ordinary per-mod ready-made builds"
+            )
+            .into());
+        }
         let out = &builds.join(format!("api-{key}"));
         let built = super::api_route::compile(
             rust,
@@ -1012,9 +1124,24 @@ pub(super) fn compile(
         }
         return built;
     }
-    let game = &package.whole(&builds.with_file_name("prebuilt-package"))?;
+    // Retain the fresh unit until normal cache cleanup: the caller still needs
+    // its output libraries to assemble and publish the group's exact packages.
+    let group_output = if patching.group_key().is_some() {
+        let fresh = fresh_group_dir(builds).map_err(|e| e.to_string())?;
+        crate::storage::mark_used(fresh.path()).map_err(super::cache_error)?;
+        Some(fresh.keep())
+    } else {
+        None
+    };
+    // Never combine an author SDK into the reusable legacy tree; even an
+    // interrupted cleanup there must not supply extra compiler inputs.
+    let combined = group_output
+        .as_ref()
+        .map(|fresh| fresh.join("sdk"))
+        .unwrap_or_else(|| builds.with_file_name("prebuilt-package"));
+    let game = &package.whole_for_build(&combined, group_output.is_some(), strict_sdk)?;
     if route == Route::Registry {
-        let kept = builds.join(&key);
+        let kept = group_output.clone().unwrap_or_else(|| builds.join(&key));
         // Stamped before it fills, so a build that fails still leaves an aged unit.
         fs::create_dir_all(&kept).map_err(|e| e.to_string())?;
         crate::storage::mark_used(&kept).map_err(super::cache_error)?;
@@ -1047,7 +1174,7 @@ pub(super) fn compile(
         crate::storage::mark_used(&kept).map_err(super::cache_error)?;
         return Ok(built);
     }
-    let out = &builds.join(format!("rustc-{key}"));
+    let out = &group_output.unwrap_or_else(|| builds.join(format!("rustc-{key}")));
     let catalog = internals::Catalog::read(game)?;
     let generated = catalog
         .prepare(projects.iter().map(|project| &project.bundle.manifest))
@@ -1162,8 +1289,11 @@ pub(super) fn compile(
         }
         let fingerprint = format!("{:x}", hash.finalize());
         let saved = library.with_extension("fingerprint");
-        let unchanged =
-            library.is_file() && fs::read_to_string(&saved).ok().as_deref() == Some(&fingerprint);
+        // Combined publications always compile their patch output, even if a
+        // caller accidentally gave this group a previously used work directory.
+        let unchanged = patching.group_key().is_none()
+            && library.is_file()
+            && fs::read_to_string(&saved).ok().as_deref() == Some(&fingerprint);
         let mut cmd = rustc(rust, game, out, "2024");
         cmd.args(["--crate-type", "dylib", "--crate-name", &name]);
         for (name, path) in wrapper_externs(&deps)? {
@@ -1187,6 +1317,9 @@ pub(super) fn compile(
         super::library_record::validate_exports(&library, &name)?;
         super::library_record::stamp(&library, sdk.commit(), &name, "0", true)?;
         super::library_record::note_patches(&library, &patch.targets)?;
+        if let Some(member_changes) = &patch.member_changes {
+            super::library_record::note_member_patches(&library, member_changes)?;
+        }
         installed.push(library);
     }
     if diagnostics.timings {
@@ -1617,6 +1750,184 @@ pub(super) fn game_libraries(sdk: &Identity, game: &Path) -> Result<Vec<PathBuf>
         return Err(tr("The prebuilt game records no runtime libraries.").to_string());
     }
     Ok(runtime)
+}
+
+#[cfg(test)]
+mod group_patching_tests {
+    use super::*;
+
+    #[test]
+    fn combined_sdk_refuses_a_destination_that_cannot_be_cleared() {
+        let root = tempfile::tempdir().unwrap();
+        let package = Package::at(&root.path().join("sdk"));
+        for slice in [&package.runtime, &package.api, &package.engine] {
+            fs::create_dir_all(slice).unwrap();
+        }
+        fs::write(package.runtime.join("runtime.txt"), b"real SDK file").unwrap();
+        let combined = root.path().join("combined");
+        fs::write(&combined, b"unrelated ordinary file").unwrap();
+        assert!(package.whole(&combined).is_err());
+        assert_eq!(fs::read(&combined).unwrap(), b"unrelated ordinary file");
+        fs::remove_file(&combined).unwrap();
+        fs::create_dir(&combined).unwrap();
+        fs::write(combined.join("old.txt"), b"stale").unwrap();
+        package.whole(&combined).unwrap();
+        assert!(!combined.join("old.txt").exists());
+        assert_eq!(
+            fs::read(combined.join("runtime.txt")).unwrap(),
+            b"real SDK file"
+        );
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn ordinary_combined_sdk_survives_an_unrelated_locked_old_file() {
+        let root = tempfile::tempdir().unwrap();
+        let package = Package::at(&root.path().join("sdk"));
+        for slice in [&package.runtime, &package.api, &package.engine] {
+            fs::create_dir_all(slice).unwrap();
+        }
+        fs::write(package.runtime.join("runtime.txt"), b"real SDK file").unwrap();
+        let combined = root.path().join("combined");
+        let stale = combined.join("leftover");
+        let old = stale.join("old.txt");
+        fs::create_dir_all(&stale).unwrap();
+        fs::write(&old, b"old unrelated file").unwrap();
+        #[cfg(windows)]
+        let _lock = {
+            use std::os::windows::fs::OpenOptionsExt;
+            fs::OpenOptions::new()
+                .read(true)
+                // Share read and write, but deny deletion as when a launcher still holds a file.
+                // Allow the test and link_tree to inspect the locked file's metadata.
+                .share_mode(0x1 | 0x2)
+                .open(&old)
+                .unwrap()
+        };
+        #[cfg(unix)]
+        let _lock = {
+            use std::os::unix::fs::PermissionsExt;
+            struct Restore(PathBuf);
+            impl Drop for Restore {
+                fn drop(&mut self) {
+                    let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o700));
+                }
+            }
+            fs::set_permissions(&stale, fs::Permissions::from_mode(0o500)).unwrap();
+            Restore(stale.clone())
+        };
+        let cleared = fs::remove_dir_all(&combined);
+        // Root may bypass Unix directory permissions. Ordinary hosted users and Windows
+        // deny-delete handles must exhibit the actual failing filesystem operation.
+        #[cfg(unix)]
+        if cleared.is_ok() {
+            eprintln!("cannot reproduce a locked-directory removal on this privileged filesystem");
+            return;
+        }
+        assert!(
+            cleared.is_err(),
+            "the old file must actually prevent the cleanup"
+        );
+        // Strict author/mixed group work must fail before adding anything to the incomplete SDK.
+        assert!(package.whole_for_build(&combined, false, true).is_err());
+        assert!(!combined.join("runtime.txt").exists());
+        assert_eq!(
+            package.whole_for_build(&combined, false, false).unwrap(),
+            combined
+        );
+        assert_eq!(
+            fs::read(combined.join("runtime.txt")).unwrap(),
+            b"real SDK file"
+        );
+        assert!(old.exists());
+
+        // A leftover at a path in the current SDK is different: never link against stale bytes.
+        fs::create_dir_all(package.engine.join("leftover")).unwrap();
+        fs::write(package.engine.join("leftover/old.txt"), b"another SDK file").unwrap();
+        let expected = trf(
+            "The prebuilt game's slices both hold {file}.",
+            &[("file", &old.display().to_string())],
+        );
+        assert_eq!(package.whole(&combined).unwrap_err(), expected);
+        drop(_lock);
+        assert_eq!(fs::read(old).unwrap(), b"old unrelated file");
+    }
+
+    #[test]
+    fn group_sdk_requires_an_unoccupied_destination() {
+        let root = tempfile::tempdir().unwrap();
+        let package = Package::at(&root.path().join("sdk"));
+        for slice in [&package.runtime, &package.api, &package.engine] {
+            fs::create_dir_all(slice).unwrap();
+        }
+        fs::write(package.runtime.join("runtime.txt"), b"real SDK file").unwrap();
+        let occupied = root.path().join("occupied");
+        fs::create_dir(&occupied).unwrap();
+        fs::write(occupied.join("old.txt"), b"previous SDK input").unwrap();
+        assert!(package.whole_for_build(&occupied, true, false).is_err());
+        assert!(package.whole_for_build(&occupied, true, true).is_err());
+        assert_eq!(
+            fs::read(occupied.join("old.txt")).unwrap(),
+            b"previous SDK input"
+        );
+        assert!(!occupied.join("runtime.txt").exists());
+        let fresh = root.path().join("fresh");
+        assert_eq!(package.whole_for_build(&fresh, true, true).unwrap(), fresh);
+        let dedicated = root.path().join("dedicated");
+        package.whole_for_build(&dedicated, false, true).unwrap();
+        fs::write(dedicated.join("old.txt"), b"previous package scratch").unwrap();
+        package.whole_for_build(&dedicated, false, true).unwrap();
+        assert!(!dedicated.join("old.txt").exists());
+        assert_eq!(
+            fs::read(dedicated.join("runtime.txt")).unwrap(),
+            b"real SDK file"
+        );
+        assert_eq!(
+            fs::read(fresh.join("runtime.txt")).unwrap(),
+            b"real SDK file"
+        );
+    }
+
+    #[test]
+    fn author_group_publications_never_reuse_an_old_output_unit() {
+        let root = tempfile::tempdir().unwrap();
+        let cache = root.path().join("prebuilt-build");
+        let old = fresh_group_dir(&cache).unwrap();
+        let old_patch = old.path().join("old-patch.dll");
+        fs::write(&old_patch, b"previous output, possibly modified").unwrap();
+        fs::write(old.path().join("old-patch.fingerprint"), b"matching inputs").unwrap();
+        let fresh = fresh_group_dir(&cache).unwrap();
+        assert_ne!(old.path(), fresh.path());
+        assert_eq!(fresh.path().parent(), Some(cache.as_path()));
+        assert_eq!(fs::read_dir(fresh.path()).unwrap().count(), 0);
+        assert_eq!(
+            fs::read(old_patch).unwrap(),
+            b"previous output, possibly modified"
+        );
+    }
+
+    #[test]
+    fn a_group_names_every_patch_crate_uniquely_and_always_lines_up() {
+        let key = "a".repeat(64);
+        let other = "b".repeat(64);
+        let group = Patching::for_group(&key);
+        assert_eq!(group.group_key(), Some(key.as_str()));
+        assert_eq!(group.library(), format!("horizon_patch_group_{key}"));
+        assert_eq!(group.krate(), format!("horizon_patched_group_{key}"));
+        assert_eq!(
+            group.shared(&[]),
+            format!("horizon_registry_deps_group_{key}")
+        );
+        assert!(group.lines_up("any::function"));
+        assert_ne!(group.library(), Patching::for_group(&other).library());
+        let ordinary = Patching::for_mod("my-mod");
+        assert_eq!(ordinary.group_key(), None);
+        assert_eq!(ordinary.library(), "horizon_patch_my_mod");
+        assert_eq!(ordinary.krate(), "horizon_patched_my_mod");
+        assert!(ordinary.lines_up("any::function"));
+        assert_eq!(Patching::default().library(), "horizon_patch");
+        assert!(!Patching::default().lines_up("any::function"));
+    }
 }
 
 #[cfg(test)]

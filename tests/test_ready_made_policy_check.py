@@ -5,11 +5,13 @@ import json
 import os
 from pathlib import Path
 import socket
+import shutil
 import subprocess
 import sys
 import tempfile
 import tomllib
 from types import SimpleNamespace
+from unittest import mock
 import unittest
 import zipfile
 
@@ -44,6 +46,82 @@ def fixture(path, target=LOCAL, identifier=policy.FIRST, *, source=False, link=N
         if source:
             archive.writestr("src/lib.rs", "// source")
     return record
+
+
+@unittest.skipUnless(os.name != "nt" and shutil.which("bash"), "requires a POSIX Bash to reproduce shell expansion")
+class WorkflowArguments(unittest.TestCase):
+    """Execute the actual workflow commands, including glob expansion and optional flags."""
+
+    def setUp(self):
+        root = Path(policy.__file__).resolve().parents[2]
+        # The offline parser is already vendored for workflow tests; no test-only download.
+        with mock.patch("sys.path", [str(root / "tools/ci/vendor/pyyaml-6.0.3.zip"), *sys.path]):
+            import yaml
+        self.workflow = yaml.safe_load((root / ".github/workflows/ready-made-mods.yml").read_text())
+        self.work = Path(self.enterContext(tempfile.TemporaryDirectory()))
+
+    def invoke(self, run, os_name):
+        # Replace only the constant platform expression, as GitHub does before invoking Bash.
+        suffix = ".exe" if os_name == "Windows" else ""
+        run = run.replace("${{ runner.os == 'Windows' && '.exe' || '' }}", suffix)
+        capture = 'python() { "$TEST_PYTHON" -B -c \'import json, os, sys; print(json.dumps([sys.argv[1:], os.getenv("CARGO_BUILD_JOBS")]))\' "$@"; }\n'
+        result = subprocess.run(["bash", "--noprofile", "--norc", "-e", "-o", "pipefail", "-c", capture + run],
+                                cwd=self.work, env={**os.environ, "RUNNER_OS": os_name,
+                                                     "TEST_PYTHON": sys.executable, "CARGO_BUILD_JOBS": "19"},
+                                capture_output=True, text=True, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)
+
+    def test_each_common_launcher_invocation_passes_only_the_platform_executable(self):
+        (self.work / "bin").mkdir()
+        (self.work / "packages/collision").mkdir(parents=True)
+        (self.work / "packages/collision/line_collision-0.1.0.hmod").touch()
+        expected = {
+            "pack": [("ready_made_check.py pack", ["tools/ci/ready_made_check.py", "pack"], ["prebuilt", "packages"], True),
+                     ("ready_made_policy_check.py pack-collision", ["tools/ci/ready_made_policy_check.py", "pack-collision"],
+                      ["prebuilt", "packages/collision"], False)],
+            "play": [("ready_made_check.py play", ["tools/ci/ready_made_check.py", "play"], ["prebuilt", "packages"], True),
+                     ("prebuilt_only_check.py", ["tools/ci/prebuilt_only_check.py"], ["prebuilt", "packages"], False),
+                     ("ready_made_policy_check.py play", ["tools/ci/ready_made_policy_check.py", "play"],
+                      ["prebuilt", "packages", "foreign-packages", "packages/collision/line_collision-0.1.0.hmod"], False)],
+        }
+        for os_name in ("Windows", "Linux", "macOS"):
+            launcher = "bin/horizon-launcher" + (".exe" if os_name == "Windows" else "")
+            for path in (self.work / "bin").iterdir():
+                path.unlink()
+            (self.work / launcher).touch()
+            if os_name == "Windows":
+                # CLI startup cleanup opens the update lock beside the executable, even without updating.
+                (self.work / (launcher + ".lock")).touch()
+            for job, cases in expected.items():
+                for search, prefix, tail, on_mac in cases:
+                    if os_name == "macOS" and not on_mac:
+                        continue
+                    with self.subTest(os=os_name, command=search):
+                        run, = [step["run"] for step in self.workflow["jobs"][job]["steps"]
+                                if search in step.get("run", "")]
+                        trace = ["--strace", "/usr/bin/strace"] if os_name == "Linux" and search.endswith("policy_check.py play") else []
+                        args, _ = self.invoke(run, os_name)
+                        # Exercise the real policy argparse entry point too. Only the expensive author/game
+                        # action is mocked. The old command sends an extra argv and exits before reaching it.
+                        if search.endswith("policy_check.py pack-collision"):
+                            with mock.patch.object(sys, "argv", args), mock.patch.object(
+                                    policy, "pack_collision", return_value=Path("line_collision-0.1.0.hmod")) as pack:
+                                with mock.patch("builtins.print"):
+                                    policy.main()
+                            pack.assert_called_once_with(Path(launcher), Path("prebuilt"), Path("packages/collision"))
+                        elif search.endswith("policy_check.py play"):
+                            with mock.patch.object(sys, "argv", args), mock.patch.object(policy, "play") as play:
+                                policy.main()
+                            play.assert_called_once_with(Path(launcher), *map(Path, tail),
+                                                        strace=Path(trace[1]) if trace else None)
+                        self.assertEqual(args, [*prefix, launcher, *tail, *trace])
+
+    def test_sdk_build_caps_only_linux_and_preserves_mac_and_windows(self):
+        run, = [step["run"] for step in self.workflow["jobs"]["sdk"]["steps"] if step.get("name") == "Build the game"]
+        for os_name, expected in (("Linux", "2"), ("Windows", "19"), ("macOS", "1")):
+            with self.subTest(os=os_name):
+                self.assertEqual(self.invoke(run, os_name), [["tools/prebuilt_game.py", "build", "prebuilt"], expected])
 
 
 class Mutations(unittest.TestCase):
@@ -136,6 +214,19 @@ class Mutations(unittest.TestCase):
             return {file.name: file.read_bytes() for file in (mod / "src/mixins").iterdir()}
         self.assertTrue(bodies(source))
         self.assertEqual(bodies(project), bodies(source))
+        original_cargo = tomllib.loads((source / "Cargo.toml").read_text(encoding="utf-8"))
+        self.assertNotEqual(original["id"], manifest["id"])
+        self.assertNotEqual(original_cargo["package"]["name"], cargo["package"]["name"])
+        # The exact body target and helper are owned by the positive fixture.
+        # A rename is fine; an empty list or different body must not pass.
+        body = [row for row in original["native"]["mixin"] if row["kind"] == "MODIFY_EXPRESSION_VALUE"]
+        self.assertTrue(body, "line_first must change a function body")
+        for row in body:
+            with self.subTest(target=row["target"], helper=row["helper"]):
+                self.assertTrue(row["target"] and row["selector"] and row["require"] >= 1)
+                original_helper = (source / row["helper"]).read_bytes()
+                self.assertTrue(original_helper.strip())
+                self.assertEqual((project / row["helper"]).read_bytes(), original_helper)
 
     def test_collision_pair_rejects_duplicate_library_instead_of_testing_two_causes(self):
         first = self.work / "first.hmod"
@@ -157,6 +248,154 @@ class Mutations(unittest.TestCase):
         fixture(independent)
         with self.assertRaisesRegex(policy.ContractError, "dependency link is missing"):
             policy.dependency_mismatch(independent, self.work / "bad.hmod", REVISION, LOCAL)
+
+
+class SelectedPackages(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.sdk = self.root / "sdk"
+        self.sdk.mkdir()
+        (self.sdk / "horizon-prebuilt.json").write_text(json.dumps({"commit": REVISION, "target": LOCAL}))
+        self.launcher = self.root / "launcher-bin"
+
+    def package_set(self, target):
+        folder = self.root / target
+        folder.mkdir()
+        paths = {}
+        for identifier in sorted(policy.IDS):
+            path = folder / f"{identifier}-0.1.0.hmod"
+            fixture(path, target, identifier, library=f"{identifier}.lib",
+                    link="3" * 64 if identifier == policy.DEPENDENT else None,
+                    patches=["fixture::body"] if identifier == policy.FIRST else [])
+            paths[identifier] = path
+        return paths
+
+    def assert_selection(self, home, selected):
+        self.assertEqual((home / "horizon-mods.txt").read_text().splitlines(),
+                         [f"mod.{name}:true" for name in sorted(selected)])
+        archives = {p.stem: p for p in (home / "horizon-native-mods").glob("*.hmod")}
+        self.assertEqual(set(archives), set(selected))
+        for name, actual in archives.items():
+            self.assertEqual(policy.package_id(actual), name)
+            self.assertEqual(actual.read_bytes(), selected[name].read_bytes())
+
+    def test_all_cases_stage_their_mutations_even_when_filenames_differ(self):
+        local = self.package_set(LOCAL)
+        foreign = self.package_set(FOREIGN)
+        other = self.root / "not-the-mod-id.hmod"
+        fixture(other, LOCAL, policy.COLLISION, library="unique.lib", patches=["fixture::body"])
+        cases = {}
+
+        def record(name, _launcher, _sdk, selected, expected, *, strace=None, callbacks=False):
+            home = self.root / ("player-" + name)
+            home.mkdir()
+            enabled = policy.install_selected(SimpleNamespace(game_home=home), selected, expected)
+            self.assertEqual(enabled, sorted(selected))
+            self.assert_selection(home, selected)
+            changed = {key for key in selected
+                       if key not in local or selected[key].read_bytes() != local[key].read_bytes()}
+            if name == "wrong-target":
+                self.assertEqual(selected[policy.FIRST], foreign[policy.FIRST])
+            if name == "body-collision":
+                self.assertEqual(selected[policy.COLLISION], other)
+            self.assertNotIn(name, cases)
+            cases[name] = (changed, callbacks)
+
+        with mock.patch.object(policy, "run_case", side_effect=record), mock.patch("builtins.print"):
+            policy.play(self.launcher, self.sdk, self.root / LOCAL, self.root / FOREIGN, other)
+        self.assertEqual(cases, {
+            "matching-control": (set(), True),
+            "wrong-revision-record": ({policy.FIRST}, False),
+            "no-matching-revision": ({policy.FIRST}, False),
+            "sdk-mismatch": ({policy.FIRST}, False),
+            "library-digest": ({policy.FIRST}, False),
+            "dependency-build-mismatch": ({policy.DEPENDENT}, False),
+            "wrong-target": ({policy.FIRST}, False),
+            "wrong-platform-image": ({policy.FIRST}, False),
+            "body-collision": ({policy.COLLISION}, False),
+        })
+
+    def test_missing_or_mislabeled_victim_cannot_be_launched(self):
+        selected = self.package_set(LOCAL)
+        expected = policy.Expected(policy.IDS - {policy.FIRST}, frozenset({policy.FIRST}))
+        player = SimpleNamespace(game_home=self.root)
+        victim = selected.pop(policy.FIRST)
+        with self.assertRaisesRegex(policy.ContractError, "ids do not match"):
+            policy.install_selected(player, selected, expected)
+        selected[policy.FIRST] = selected[policy.DEPENDENT]
+        with self.assertRaisesRegex(policy.ContractError, "package id changed"):
+            policy.install_selected(player, selected, expected)
+        self.assertFalse((self.root / "horizon-mods.txt").exists())
+        self.assertEqual(policy.package_id(victim), policy.FIRST)
+
+    def run_control(self, selected, *, missing_callback=False, game_trace=""):
+        # Simulate process outputs only. Exercise the actual Computer.start
+        # oracle and actual isolated selection, not a real launcher or SDK.
+        invoked = []
+
+        def scratch_player(player, launcher, sdk, root, rust):
+            player.root = root
+            player.game_home = root / "mods-home"
+            player.game_home.mkdir()
+            player.home = root / "launcher"
+            player.home.mkdir()
+            player.environment = {"HORIZON_HOME": str(player.game_home), "HORIZON_LAUNCHER_HOME": str(player.home)}
+
+        def process(command, **kwargs):
+            trace = Path(command[command.index("-o") + 1])
+            trace.write_text('execve("/scratch/game-or-launcher", [], []) = 0\n', encoding="utf-8")
+            env = kwargs["env"]
+            self.assertEqual(env["CARGO_NET_OFFLINE"], "true")
+            self.assertEqual(list(Path(env["PATH"]).iterdir()), [])
+            self.assert_selection(Path(env["HORIZON_HOME"]), selected)
+            if "native-build" in command:
+                invoked.append("install")
+                folder = Path(env["HORIZON_LAUNCHER_HOME"]) / "versions" / "ready"
+                folder.mkdir(parents=True)
+                (folder / "native-mods.json").write_text(json.dumps({
+                    "route": "ready", "mods": [{"id": key} for key in sorted(selected)], "left_out": []}))
+                return subprocess.CompletedProcess(command, 0, stdout="ready")
+            self.assertIn("--dedicated", command)
+            self.assertEqual(trace.name, "game.trace")
+            invoked.append("callbacks")
+            if game_trace:
+                trace.write_text(game_trace)
+            output = "\n".join(f"ready: head {name}, dedicated true" for name in policy.positive.STARTS)
+            if missing_callback:
+                output = ""
+            # Exercise both fixture revisions using the same caller.
+            output += ("\nready: made high\nready: made inside\n"
+                       f"game files are missing: no horizon-resources.json in {Path('none') / 'inside'}"
+                       f"\nmessage{policy.positive.RESULTS}")
+            # The no-resources game exits before play, after the callbacks.
+            return subprocess.CompletedProcess(command, 1, stdout=output)
+
+        with mock.patch.object(policy.positive.Computer, "__init__", scratch_player), \
+             mock.patch.object(subprocess, "run", side_effect=process), mock.patch("builtins.print"):
+            proof = policy.run_case("matching-control", self.launcher, self.sdk, selected,
+                                    policy.Expected(policy.IDS, frozenset()), strace=self.root / "strace",
+                                    callbacks=True)
+        self.assertEqual(invoked, ["install", "callbacks"])
+        return proof
+
+    def test_matching_control_checks_callbacks_with_switches_already_enabled(self):
+        selected = self.package_set(LOCAL)
+        proof = self.run_control(selected)
+        self.assertEqual(proof["enabled"], sorted(policy.IDS))
+        self.assertTrue(proof["callbacks_checked"])
+        self.assertTrue(proof["traced"])
+
+    def test_matching_install_is_not_a_substitute_for_a_callback(self):
+        selected = self.package_set(LOCAL)
+        with self.assertRaisesRegex(SystemExit, "changes to the start ran as"):
+            self.run_control(selected, missing_callback=True)
+
+    def test_game_cannot_bypass_the_control_trace(self):
+        selected = self.package_set(LOCAL)
+        with self.assertRaisesRegex(policy.ContractError, "IP connection"):
+            self.run_control(selected, game_trace="connect(4, {sa_family=AF_INET, sin_port=htons(443)}, 16) = -1")
 
 
 class Observations(unittest.TestCase):

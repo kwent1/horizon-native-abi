@@ -133,14 +133,36 @@ def obsolete_source_tool(source, destination):
                         shutil.copyfileobj(inp, file)
 
 
-def clean_player(launcher, sdk, home, mods):
-    player = positive.Computer(launcher, sdk, home, rust=False)
-    into = player.game_home / "horizon-native-mods"
+def install_selected(game_home, mods):
+    """Install precisely the scenario's archives; native-build trusts the staged inputs."""
+    require(bool(mods) and set(mods) <= IDS, "expected a nonempty selection of ready-made fixture ids")
+    into = game_home / "horizon-native-mods"
     into.mkdir()
     for identifier, package in mods.items():
-        shutil.copy2(package, into / f"{identifier}.hmod")
+        # Do not recopy the author's directory: this path may be an intentionally
+        # altered scratch package, and the all-refused case selects only that file.
+        staged = into / f"{identifier}.hmod"
+        shutil.copyfile(package, staged)
+        with zipfile.ZipFile(staged) as archive:
+            actual = tomllib.loads(archive.read("horizon-mod.toml").decode("utf-8"))["id"]
+        require(actual == identifier, f"expected {identifier} in {package}, found {actual}")
+    # Installed archives start disabled. Use the same manifest-id switches as
+    # Computer.install, without duplicating its entire source directory in scratch.
+    (game_home / "horizon-mods.txt").write_text(
+        "".join(f"mod.{identifier}:true\n" for identifier in sorted(mods)), encoding="utf-8",
+    )
+
+
+def clean_player(launcher, sdk, home, mods):
+    player = positive.Computer(launcher, sdk, home, rust=False)
+    install_selected(player.game_home, mods)
     # Keep the exact isolated game/launcher paths but not the runner's personal
     # tool homes, PATH, credentials, or proxy. Use this on a clean offline player.
+    return offline_player_environment(player, home)
+
+
+def offline_player_environment(player, home):
+    """Isolate tools and downloads, independently of which fixture packages were selected."""
     env = {key: value for key, value in player.environment.items()
            if key.startswith(("HORIZON_", "XDG_")) and key in (
                "HORIZON_HOME", "HORIZON_LAUNCHER_HOME", "HORIZON_LAUNCHER_TRASH",

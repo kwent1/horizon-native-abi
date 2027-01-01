@@ -884,6 +884,14 @@ enum Cmd {
         /// builds for
         #[arg(long)]
         without_source: bool,
+        /// Compile all selected exact-build native mods into one author-combined patch.
+        /// Distribute the complete set of packages together.
+        #[arg(long)]
+        together: bool,
+        /// Author exact-build [native] libraries for the dedicated server SDK, not the client.
+        /// Combined group packages and [abi] packages are not made by this option.
+        #[arg(long, conflicts_with = "together")]
+        server: bool,
         /// Approve compiling these mods and the crates they use, this once
         #[arg(long)]
         trust_native_code: bool,
@@ -906,10 +914,12 @@ enum Cmd {
         catalog_output: Option<PathBuf>,
         /// A mod folder (horizon-mod.toml with [native], Cargo.toml and src/), or a folder of them
         /// (default: the native mods installed and turned on in the instance). Server exports
-        /// also read wasm internals declarations from .hmod packages directly in this folder
+        /// also accept a native .hmod directly or .hmod packages beside projects in FOLDER,
+        /// and read wasm internals declarations from packages in the folder
         folder: Option<PathBuf>,
         /// Export a standalone dedicated server from FOLDER. Approval stays with the launcher
-        /// and does not travel with the export
+        /// and does not travel with the export. With --prebuilt-only, only matching already
+        /// compiled dedicated-server native libraries are used
         #[arg(
             long = "server-output",
             value_name = "DIR",
@@ -948,7 +958,7 @@ enum Cmd {
         mixins_from_source: bool,
         #[arg(
             long,
-            conflicts_with_all = ["sync_internals", "catalog", "server_output", "mixins_from_source", "timings"],
+            conflicts_with_all = ["sync_internals", "catalog", "mixins_from_source", "timings"],
             help = tr("Install only matching prebuilt native mod libraries; never compile mod source")
         )]
         prebuilt_only: bool,
@@ -1294,6 +1304,23 @@ fn reject_native_build_json_diagnostics(
     Ok(())
 }
 
+/// Generated ABI packages have their own author route; exact-build author options cannot
+/// silently select that route (including a server/both [abi] manifest).
+fn validate_abi_pack_options(server: bool, together: bool, version: bool) -> Result<(), String> {
+    if server {
+        return Err("--server is only for exact-build [native] mods, not [abi].".into());
+    }
+    if together {
+        return Err("--together is only for exact-build [native] mods, not [abi].".into());
+    }
+    if version {
+        return Err(
+            "A mod with [abi] isn't made for one version of the game: leave --version out.".into(),
+        );
+    }
+    Ok(())
+}
+
 fn validate_cli(cli: &Cli) -> Result<(), String> {
     if let Some(Cmd::NativeBuild {
         timings, verbose, ..
@@ -1403,7 +1430,9 @@ fn steam_refusal(refused: account::NoOwner) -> String {
     match refused.keyring {
         Some(why) => format!(
             "{why} {}",
-            tr("For keyring errors, unlock the keyring in Desktop Mode and check Settings → Accounts before trying again.")
+            tr(
+                "For keyring errors, unlock the keyring in Desktop Mode and check Settings → Accounts before trying again."
+            )
         ),
         None => refused.in_window(),
     }
@@ -1587,16 +1616,18 @@ fn execute(command: Cmd, as_json: bool) -> Result<i32, String> {
             version,
             add,
             without_source,
+            together,
+            server,
             trust_native_code,
             verbose,
         } => {
-            native_permission(trust_native_code)?;
-            let _lists = native_mods::Operation::start();
             let ready = abi_mods::pack::manifests(&folder)?;
             if !ready.is_empty() {
-                if version.is_some() {
-                    return Err("A mod with [abi] isn't made for one version of the game: leave --version out.".into());
-                }
+                validate_abi_pack_options(server, together, version.is_some())?;
+            }
+            native_permission(trust_native_code)?;
+            let _lists = native_mods::Operation::start();
+            if !ready.is_empty() {
                 pack_abi(&ready, &output, &add, !without_source)?;
                 return Ok(0);
             }
@@ -1615,6 +1646,8 @@ fn execute(command: Cmd, as_json: bool) -> Result<i32, String> {
                 &native_mods::Pack {
                     output,
                     source: !without_source,
+                    together,
+                    server,
                     add,
                 },
                 native_mods::Diagnostics {
@@ -1702,6 +1735,7 @@ fn execute(command: Cmd, as_json: bool) -> Result<i32, String> {
                     profile,
                     native_mods::ServerExport {
                         allow_jar_downloads,
+                        prebuilt_only,
                         diagnostics,
                     },
                     steps,
@@ -3279,7 +3313,11 @@ fn mods(action: ModsCmd, as_json: bool) -> Result<(), String> {
                     "{}",
                     trf(
                         "Found {source}. Availability for {id} is unverified (installed {installed}).",
-                        &[("source", &latest.label()), ("id", &o.id), ("installed", &o.label())],
+                        &[
+                            ("source", &latest.label()),
+                            ("id", &o.id),
+                            ("installed", &o.label())
+                        ],
                     )
                 );
                 if !check {
@@ -5164,7 +5202,7 @@ mod tests {
     }
 
     #[test]
-    fn native_build_prebuilt_only_is_an_explicit_client_install_option() {
+    fn native_build_prebuilt_only_supports_explicit_server_and_client_routes() {
         let parse = |args: &[&str]| {
             Cli::try_parse_from([&["horizon-launcher", "native-build"][..], args].concat())
         };
@@ -5182,8 +5220,44 @@ mod tests {
                 ..
             })
         ));
+        assert!(matches!(
+            parse(&[
+                "server_mod.hmod",
+                "--server-output",
+                "server",
+                "--prebuilt-only",
+                "--allow-jar-downloads",
+            ])
+            .unwrap()
+            .command,
+            Some(Cmd::NativeBuild {
+                folder: Some(folder),
+                server_output: Some(output),
+                prebuilt_only: true,
+                allow_jar_downloads: true,
+                ..
+            }) if folder == Path::new("server_mod.hmod") && output == Path::new("server")
+        ));
+        assert!(matches!(
+            parse(&["mods", "--server-output", "server"])
+                .unwrap()
+                .command,
+            Some(Cmd::NativeBuild {
+                prebuilt_only: false,
+                server_output: Some(_),
+                ..
+            })
+        ));
         for conflict in [
-            &["--prebuilt-only", "--server-output", "server", "mods"][..],
+            &["--prebuilt-only", "--server-output", "server"][..],
+            &[
+                "mods",
+                "--prebuilt-only",
+                "--server-output",
+                "server",
+                "--instance",
+                "client",
+            ][..],
             &["--prebuilt-only", "--sync-internals", "mod"][..],
             &[
                 "--prebuilt-only",
@@ -5197,6 +5271,80 @@ mod tests {
         ] {
             assert!(parse(conflict).is_err(), "accepted {conflict:?}");
         }
+    }
+
+    #[test]
+    fn native_pack_together_is_explicit_and_defaults_to_standalone() {
+        let parse = |args: &[&str]| Cli::try_parse_from(args).unwrap().command;
+        assert!(matches!(
+            parse(&[
+                "horizon-launcher",
+                "native-pack",
+                "mods",
+                "--output",
+                "packed"
+            ]),
+            Some(Cmd::NativePack {
+                together: false,
+                server: false,
+                ..
+            })
+        ));
+        assert!(matches!(
+            parse(&[
+                "horizon-launcher",
+                "native-pack",
+                "mods",
+                "--output",
+                "packed",
+                "--together",
+                "--without-source"
+            ]),
+            Some(Cmd::NativePack {
+                together: true,
+                server: false,
+                without_source: true,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn native_pack_server_is_explicit_and_refuses_abi_or_combined_routes() {
+        let parse = |args: &[&str]| {
+            Cli::try_parse_from(
+                [
+                    &[
+                        "horizon-launcher",
+                        "native-pack",
+                        "mods",
+                        "--output",
+                        "packed",
+                    ][..],
+                    args,
+                ]
+                .concat(),
+            )
+        };
+        assert!(matches!(
+            parse(&["--server", "--without-source", "--trust-native-code"])
+                .unwrap()
+                .command,
+            Some(Cmd::NativePack {
+                server: true,
+                together: false,
+                without_source: true,
+                trust_native_code: true,
+                ..
+            })
+        ));
+        assert!(parse(&["--server", "--together"]).is_err());
+        assert!(validate_abi_pack_options(true, false, false)
+            .unwrap_err()
+            .contains("exact-build [native]"));
+        assert!(validate_abi_pack_options(false, true, false).is_err());
+        assert!(validate_abi_pack_options(false, false, true).is_err());
+        assert!(validate_abi_pack_options(false, false, false).is_ok());
     }
 
     #[test]

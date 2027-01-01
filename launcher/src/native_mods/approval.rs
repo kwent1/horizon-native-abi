@@ -202,6 +202,7 @@ mod tests {
                     secs: 0,
                     left_out: skip.to_vec(),
                     packed: Vec::new(),
+                    ready_server: None,
                 })
             },
             &|_| {},
