@@ -254,7 +254,6 @@ impl Module {
         };
         let catalog: wire::CallsAnswer = module.load(wire::CALLS, |_| {}, |r| r.take())?;
         let linked = accepted.game.link(catalog, accepted.prepared_apart)?;
-        linked.report(module.mod_id());
         module
             .inner
             .linked
@@ -277,8 +276,12 @@ impl Module {
     }
 
     /// Gives the module the game's packages in dispatch order, which its `mods()` answers with.
-    /// Once, before its first hook: a module keeps the first list it gets.
+    /// Once, before its first hook: a module keeps the first list it gets. Also logs which of the
+    /// module's calls changed since it was built, as the game attaches modules before its log opens.
     pub fn initialize(&self, packages: &[mod_api::PackageInfo]) -> Result<(), String> {
+        if let Some(linked) = self.inner.linked.get() {
+            linked.report(self.mod_id());
+        }
         self.load(wire::INIT, |w| w.put(packages), |_| Ok(()))
     }
 
