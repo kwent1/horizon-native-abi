@@ -1,0 +1,131 @@
+name: native ABI timing programs
+# Builds the release programs of the Windows timings (tools/native_frame_bench/README.md) in one folder, so that the
+# computer that measures compiles nothing. GitHub's free runners; no secret, read-only token, no Minecraft files,
+# publishes nothing. The game takes hours, so it runs by hand, or for a change to this file or the packer.
+on:
+  pull_request:
+    paths:
+      - .github/workflows/native-abi-timing.yml
+      - tools/native_frame_bench/bundle.py
+      - tools/native_frame_bench/run.ps1
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: native-abi-timing-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_NET_RETRY: "5"
+  HORIZON_TELEMETRY_URL: "off"
+  RUSTC_BOOTSTRAP: "1"
+  RUSTFLAGS: "-Zthreads=2"
+jobs:
+  calls:
+    name: programs for single calls
+    runs-on: windows-2025
+    timeout-minutes: 120
+    defaults: &bash
+      run:
+        shell: bash
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The commit itself, not its merge with main, so that the record names one that stays.
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - &python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - &rust
+        name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          rustc -vV | tr -d '\r' | grep -Fx 'host: x86_64-pc-windows-msvc'
+      - name: Build the bridge's programs and the Rust library they are compared with
+        run: |
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/target"
+          bin="$CARGO_TARGET_DIR/release/examples" out="$RUNNER_TEMP/calls"
+          cargo build --release --locked -p horizon-mod-native-bridge --features host,guest \
+            --example generated_probe --example compare --example shapes_probe --example shapes \
+            --example frame_probe_check --message-format=json-render-diagnostics > "$RUNNER_TEMP/events.jsonl"
+          mkdir "$out"
+          python tools/native_frame_bench/build_bridge_control.py "$RUNNER_TEMP/events.jsonl" "$bin/exact.dll"
+          cp "$bin"/{compare,shapes,frame_probe_check}.exe "$bin"/{generated_probe,shapes_probe,exact}.dll "$out"
+          release=$(rustc -vV | tr -d '\r' | sed -n 's/^release: //p')
+          printf '{"revision": "%s", "release": "%s"}\n' "$(git rev-parse HEAD)" "$release" > "$out/build.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: part-calls
+          path: ${{ runner.temp }}/calls
+          retention-days: 1
+  game:
+    name: game and its two fixtures
+    runs-on: windows-2025
+    timeout-minutes: 350
+    defaults: *bash
+    steps:
+      - *checkout
+      - *python
+      - *rust
+      # The steps of "Generated ABI: matched full-game benchmark", up to the measuring.
+      - name: Build the ABI fixture
+        run: |
+          mkdir "$RUNNER_TEMP/work"
+          python -S -B tools/native_frame_bench/build_abi.py "$RUNNER_TEMP/work"
+      - name: Build the game as released
+        run: |
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/work/full-target"
+          out="$RUNNER_TEMP/work/full-game"
+          mkdir -p "$out/logs" "$out/frame-exe"
+          git rev-parse HEAD > "$out/frame-exe/revision.txt"
+          cargo build --release --locked -j 2 -p horizon-game --no-default-features \
+            --features native-frame-bench,generated-native --bin horizon-client \
+            --message-format=json-render-diagnostics > "$out/logs/frame-events.jsonl"
+          cp "$CARGO_TARGET_DIR/release/horizon-client.exe" "$out/frame-exe"
+      - name: Build the matching Rust fixture
+        run: python -S -B tools/native_frame_bench/build_rust.py "$RUNNER_TEMP/work/full-game" --release --abi-workload
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: part-game
+          path: |
+            ${{ runner.temp }}/work/abi-frame-package
+            ${{ runner.temp }}/work/full-game/frame-exe
+            ${{ runner.temp }}/work/full-game/frame-rust
+          if-no-files-found: error
+          retention-days: 1
+  package:
+    name: one package, tried without Rust
+    needs: [calls, game]
+    runs-on: windows-2025
+    timeout-minutes: 45
+    defaults: *bash
+    steps:
+      - *checkout
+      - *python
+      - name: Remove Rust
+        run: |
+          rustup self uninstall -y || true
+          rm -rf "$HOME/.cargo" "$HOME/.rustup"
+          ! command -v rustc && ! command -v cargo
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: parts
+      - name: Make the package
+        run: python -B tools/native_frame_bench/bundle.py make parts/part-calls parts/part-game native-abi-timing
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-abi-timing
+          path: native-abi-timing
+          if-no-files-found: error
+          retention-days: 30
+      # The game itself needs Minecraft's files, which are not here. Everything else of the package runs.
+      - name: Check it and time the calls, as the other computer will
+        shell: powershell
+        run: |
+          Copy-Item -Recurse native-abi-timing "$env:RUNNER_TEMP\copy"
+          & "$env:RUNNER_TEMP\copy\run.ps1" calls
+          Get-ChildItem "$env:RUNNER_TEMP\copy\results\calls" | ForEach-Object { $_.Name; Get-Content $_.FullName -TotalCount 60 }
