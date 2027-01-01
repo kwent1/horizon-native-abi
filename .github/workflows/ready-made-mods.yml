@@ -226,6 +226,9 @@ jobs:
             # What is left in /usr/bin only starts Xcode's tools.
             sudo mkdir /private/var/no-compilers
             sudo mv /Applications/Xcode*.app /Library/Developer/CommandLineTools /private/var/no-compilers/
+            # Homebrew's rustup would download Rust again.
+            rm -rf /opt/homebrew/opt/rustup/ /opt/homebrew/opt/rustup /opt/homebrew/Cellar/rustup
+            rm -f /opt/homebrew/bin/{rustup,rustc,cargo}
           fi
           for tool in rustc cargo gcc cc clang; do
             if [ "$RUNNER_OS" = macOS ] && ! "$tool" --version; then continue; fi
