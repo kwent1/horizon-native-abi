@@ -437,9 +437,13 @@ impl Launcher {
         }
         self.consent_error = None;
         self.instance_mods_changed();
+        self.ready_next();
     }
 
     pub(crate) fn native_consent(&self, cx: &mut Context<Self>) -> Div {
+        if let Some(PendingConsent::Ready(offer)) = &self.pending_consent {
+            return self.ready_consent(offer, cx);
+        }
         let t = self.theme;
         // The mods asked about, when known (a build with none enabled names none).
         let name = self
@@ -552,6 +556,8 @@ impl Launcher {
                                     this.mods.message = horizon_launcher::browser::java::set_enabled(&this.mods.home(), &m.id, true).err().map(Err);
                                     this.instance_mods_changed();
                                 }
+                                // Its own sheet answers it (`ready_consent`).
+                                PendingConsent::Ready(offer) => this.ready_ask(*offer),
                             } }
                             Ok(None) => {},
                         }

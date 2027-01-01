@@ -4,9 +4,6 @@ name: replay builds
 # against another API.
 # It holds no secrets and publishes only run artifacts.
 on:
-  push:
-    branches: [claude/two-game-replay]
-    paths: [.github/workflows/replay-builds.yml]
   workflow_dispatch:
 permissions:
   contents: read

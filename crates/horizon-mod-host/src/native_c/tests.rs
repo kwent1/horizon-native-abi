@@ -149,3 +149,27 @@ fn packed_output_honours_capacity_and_preserves_canaries() {
     }
     assert_eq!(rows[32], abi::EntityRow::default());
 }
+
+#[test]
+fn unpacked_native_c_prototypes_stay_client_only() {
+    let path = std::env::temp_dir().join(format!("horizon-abi-unpacked-{}", std::process::id()));
+    fs::create_dir_all(&path).unwrap();
+    let mut native = Runtime::default();
+    let mut mods = Vec::new();
+    let game = path.join("game");
+    // This folder has no manifest. A dedicated server must refuse the legacy
+    // route before attempting to inspect its contents or to load native code.
+    let Err(error) = install_paths(
+        path.as_os_str(),
+        Side::Server,
+        &game,
+        &mut native,
+        &mut mods,
+    ) else {
+        panic!("an unpacked client-only prototype reached a dedicated server");
+    };
+    assert!(error.to_string().contains("expected a client launch"));
+    assert!(native.built().is_empty() && mods.is_empty());
+    assert!(!game.exists());
+    fs::remove_dir_all(path).unwrap();
+}

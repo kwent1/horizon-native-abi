@@ -71,9 +71,9 @@ struct Trace {
 fn trace(hooks: &dyn Hooks, bits: usize, batch: Option<(u32, [u32; 64])>) -> Trace {
     let mut w = Case {
         hud: [HudMode::AllVisible, HudMode::NoHud, HudMode::AllHidden][bits % 3],
-        debug: bits / 3 & 1 != 0,
-        paused: bits / 3 & 2 != 0,
-        present: bits / 3 & 4 != 0,
+        debug: (bits / 3) & 1 != 0,
+        paused: (bits / 3) & 2 != 0,
+        present: (bits / 3) & 4 != 0,
         batch,
         calls: Mutex::default(),
     };
@@ -84,7 +84,7 @@ fn trace(hooks: &dyn Hooks, bits: usize, batch: Option<(u32, [u32; 64])>) -> Tra
     let setup = w.hud as u8;
     hooks.client_tick_post(&mut w, &mut ClientTickPostEvent {});
     let mut event = RenderFrameEvent {
-        cancelled: bits / 3 & 8 != 0,
+        cancelled: (bits / 3) & 8 != 0,
     };
     let flow = hooks.render_frame(&w, &mut event);
     Trace {

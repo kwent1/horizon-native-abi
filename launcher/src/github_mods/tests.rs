@@ -378,13 +378,55 @@ fn read_release_for(
     files: &[(&str, &[u8])],
     only: Option<&str>,
 ) -> Result<Packed, String> {
-    fetch_release(found, dir, only, |url| {
+    match read_release_as(found, dir, files, only, Want::Any)? {
+        Fetched::Mods(mut mods) => Ok(mods.remove(0)),
+        Fetched::Ready(ready) => Err(format!("{} is ready-made", ready.asset)),
+    }
+}
+
+fn read_release_as(
+    found: &Resolved,
+    dir: &Path,
+    files: &[(&str, &[u8])],
+    only: Option<&str>,
+    want: Want,
+) -> Result<Fetched, String> {
+    fetch_release(found, dir, only, want, |url| {
         files
             .iter()
             .find(|(name, _)| url.rsplit('/').next() == Some(*name))
             .map(|(_, bytes)| bytes.to_vec())
             .ok_or_else(|| format!("unexpected download {url}"))
     })
+}
+
+/// A release can hold a mod both ways. An update keeps the way the mod was installed.
+#[test]
+fn a_release_gives_the_kind_of_native_mod_that_is_installed() {
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("source");
+    project(&source, "zoom", SHA);
+    let built = pack(&find_mods(&source).unwrap()[0]).unwrap();
+    let mut library = vec![0; 64];
+    library[..6].copy_from_slice(b"\x7fELF\x02\x01");
+    (library[16], library[18]) = (3, 62);
+    let ready = horizon_platform::mod_package::abi::pack(
+        root.path(),
+        "id='zoom'\nname='Zoom'\nversion='1.0.0'\napi='0.2'\nside='client'\ncapabilities=['registries']\n[abi]\nbridge=1\n",
+        &std::collections::BTreeMap::from([("x86_64-unknown-linux-gnu".to_owned(), library)]),
+        false,
+    )
+    .unwrap();
+    let files = [("ready.hmod", &*ready), ("built.hmod", &*built)];
+    let get = |only, want| {
+        let found = release_with(&files);
+        read_release_as(&found, root.path(), &files, only, want)
+    };
+    for want in [Want::Any, Want::Ready] {
+        assert!(matches!(get(Some("zoom"), want), Ok(Fetched::Ready(r)) if r.bytes == ready));
+    }
+    assert!(matches!(get(None, Want::Built), Ok(Fetched::Mods(m)) if m[0].id == "zoom"));
+    assert!(get(Some("other"), Want::Any).is_err());
 }
 
 #[test]
@@ -609,7 +651,7 @@ fn release_checksum_or_validation_failure_does_not_try_a_later_package() {
     }
 
     let found = release_with(&files);
-    let err = fetch_release(&found, &out, None, |url| {
+    let err = fetch_release(&found, &out, None, Want::Any, |url| {
         assert!(url.ends_with("/wasm.hmod"));
         Err("download interrupted".into())
     })

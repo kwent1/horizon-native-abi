@@ -5,6 +5,7 @@ mod append;
 mod borrowed;
 mod calls;
 mod codecs;
+mod conformance;
 mod host;
 mod names;
 mod native;
@@ -134,6 +135,13 @@ pub(super) const REACHED: &[(&str, &str, &str)] = &[
         "BackendMut",
         "server_host_mut",
         "crate::backend_mut_of(h).ok_or_else(|| missing(\"game backend\"))",
+    ),
+    ("ProfilerCalls", "", "Ok(&mod_api::profiling::GameScopes)"),
+    // Every view of one hit reads through the hit's own host.
+    (
+        "LivingReads",
+        "hit_host",
+        "h.victim().or_else(|| h.causing()).map(|view| view.reads()).ok_or_else(|| missing(\"hit entity\"))",
     ),
     (
         "ClientBackendMut",
@@ -621,6 +629,24 @@ pub(super) fn fallible_frame_accessor(method: &Method) -> Option<(&str, bool, &T
         .then_some((name.as_str(), *mutable, &**error))
 }
 
+/// A borrowed frame getter with nothing to lend in some calls sends only whether there is
+/// something. WebAssembly has no such accessor.
+pub(super) fn optional_frame_accessor(method: &Method) -> Option<(&str, bool)> {
+    if !native::active() || !method.params.is_empty() || !imports().contains(&method.owner) {
+        return None;
+    }
+    let Ty::Option(lent) = &method.ret else {
+        return None;
+    };
+    let Ty::Dyn(name, mutable) = &**lent else {
+        return None;
+    };
+    imports()
+        .iter()
+        .any(|owner| owner.rsplit("::").next() == Some(name.as_str()))
+        .then_some((name.as_str(), *mutable))
+}
+
 /// The coverage check: every method of the bound traits crosses to wasm, or its doc says why
 /// not (`/// Not on wasm: <why>.`), and no method that crosses says it doesn't. The game's and
 /// the mods' builds both run it, so the wasm side can't fall behind the API.
@@ -732,8 +758,7 @@ fn method(
 /// Methods the guest proxy computes locally from its own trait impls (no wire call of their own;
 /// their returned handle's methods cross through the backend imports).
 fn computed_in_mod(owner: &str, name: &str) -> bool {
-    matches!((owner, name), ("LevelHost", "block_states"))
-        || native::computed(owner, name).is_some()
+    matches!((owner, name), ("LevelHost", "block_states")) || native::computed(owner, name)
 }
 
 fn hidden(attrs: &[syn::Attribute]) -> bool {

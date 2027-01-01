@@ -14,7 +14,7 @@ mod tests;
 mod trace;
 use boundary::{Cx, Frame};
 use link::{Linked, Unanswered};
-use mod_api::{HookId, Listener};
+use mod_api::{HookId, Listener, profiling::GameScopes};
 use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
@@ -32,6 +32,8 @@ pub(crate) fn put_ids<const N: usize>(w: &mut Writer, answer: Option<(u32, [u32;
         w.put_bytes(ids.map(u32::to_le_bytes).as_flattened());
     }
 }
+
+pub(crate) use wire::take_array;
 
 pub fn inventory() -> &'static str {
     include_str!(concat!(env!("OUT_DIR"), "/coverage.tsv"))
@@ -100,10 +102,11 @@ impl Releases {
             self.any.store(true, Ordering::Release);
         }
     }
+    fn any(&self) -> bool {
+        self.any.load(Ordering::Acquire)
+    }
+    #[cold]
     fn take(&self) -> Vec<Id> {
-        if !self.any.load(Ordering::Acquire) {
-            return Vec::new();
-        }
         self.ids.lock().map_or_else(
             |_| Vec::new(),
             |mut ids| {
@@ -119,15 +122,23 @@ impl Releases {
 struct Local {
     cx: Cx,
     /// Buffers no call is using, one pair per call depth reached.
-    spare: Vec<(Writer, Writer)>,
+    #[expect(
+        clippy::vec_box,
+        reason = "a call takes its pair by pointer instead of moving both writers"
+    )]
+    spare: Vec<Box<Buffers>>,
     /// Gone with the thread, as the module's own table of them is.
     releases: Arc<Releases>,
+}
+/// What one call writes to, boxed so that a call moves a pointer.
+struct Buffers {
+    args: Writer,
+    reply: Writer,
 }
 /// One call in progress: what its imports are served from.
 struct Call {
     local: *mut Local,
-    args: Writer,
-    reply: Writer,
+    buffers: *mut Buffers,
 }
 /// A `Local` at one address for the life of its thread, whatever the list of them does.
 struct Pinned(*mut Local);
@@ -142,6 +153,24 @@ thread_local! {
     static LOCALS:RefCell<Vec<(usize,Pinned)>>=const { RefCell::new(Vec::new()) };
     static ACTIVE:Cell<Option<(u64,*mut Call)>>=const {Cell::new(None)};
     static DEPTH:Cell<usize>=const {Cell::new(0)};
+}
+/// A number no other call of any thread has. A thread takes them in blocks, so that threads do not
+/// share a counter at each call.
+fn next_token() -> Result<u64, &'static str> {
+    const BLOCK: u64 = 1 << 16;
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    thread_local!(static MINE: Cell<(u64, u64)> = const { Cell::new((0, 0)) });
+    let (mut token, mut end) = MINE.get();
+    if token == end {
+        token = NEXT
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+                n.checked_add(BLOCK)
+            })
+            .map_err(|_| "token exhaustion")?;
+        end = token + BLOCK;
+    }
+    MINE.set((token + 1, end));
+    Ok(token)
 }
 /// The game asks a handler something while it serves the module's own call, as when a registration
 /// reads what it was given. Calls nest that way up to here, short of the stack's end.
@@ -186,22 +215,24 @@ struct Scope {
     call: *mut Call,
     module: *const Module,
     active: Option<(u64, *mut Call)>,
+    /// The profiler scopes the module opens during the call come after this one.
+    scopes: u64,
 }
 impl Drop for Scope {
     fn drop(&mut self) {
+        GameScopes::close_since(self.scopes);
         ACTIVE.set(self.active);
         DEPTH.set(DEPTH.get() - 1);
         // SAFETY: the call outlives its scope, and nothing it lent is in use once it returned.
         unsafe {
-            let call = &mut *self.call;
-            let buffers = (
-                std::mem::take(&mut call.args),
-                std::mem::take(&mut call.reply),
-            );
-            let local = &mut *call.local;
+            let Call { local, buffers } = &*self.call;
+            let (local, buffers) = (&mut **local, Box::from_raw(*buffers));
             local.cx.frames.pop();
             local.cx.module = self.module;
-            local.spare.push(buffers);
+            // A panic can leave a writer inside a value, at a depth `clear` doesn't reset.
+            if !thread::panicking() {
+                local.spare.push(buffers);
+            }
         }
     }
 }
@@ -378,28 +409,36 @@ impl Module {
         }
         let frame = frame.for_revision(self.inner.revision);
         let result = (|| {
-            static NEXT: AtomicU64 = AtomicU64::new(1);
-            let token = NEXT
-                .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
-                .map_err(|_| "token exhaustion")?;
-            let mut releases = self.inner.releases.take();
+            let token = next_token()?;
+            let mut releases = Vec::new();
             // SAFETY: as below, for the read of one field.
-            releases.append(&mut unsafe { (*local).releases.take() });
-            // SAFETY: only this thread reaches `local`, and an outer call of the module keeps raw
-            // pointers into it, not borrows, while the game runs.
-            let ((args_buffer, reply), module) = unsafe {
+            let own = unsafe { &(*local).releases };
+            if self.inner.releases.any() || own.any() {
+                releases = self.inner.releases.take();
+                releases.append(&mut own.take());
+            }
+            // SAFETY: `frame` outlives `_scope`, which takes it back out. Only this thread reaches
+            // `local`, and an outer call of the module keeps raw pointers into it, not borrows,
+            // while the game runs.
+            let (buffers, module) = unsafe {
                 let local = &mut *local;
-                local.cx.frames.push(frame);
-                let writer = || Writer::for_revision(self.inner.revision);
+                local.cx.frames.push(&raw const frame);
+                let new = || {
+                    let writer = || Writer::for_revision(self.inner.revision);
+                    Box::new(Buffers {
+                        args: writer(),
+                        reply: writer(),
+                    })
+                };
                 (
-                    (local.spare.pop()).unwrap_or_else(|| (writer(), writer())),
+                    (local.spare.pop()).unwrap_or_else(new),
                     std::mem::replace(&mut local.cx.module, self),
                 )
             };
             let mut call = Call {
                 local,
-                args: args_buffer,
-                reply,
+                // `_scope` takes it back.
+                buffers: Box::into_raw(buffers),
             };
             let call = std::ptr::from_mut(&mut call);
             DEPTH.set(depth + 1);
@@ -407,6 +446,7 @@ impl Module {
                 call,
                 module,
                 active: ACTIVE.replace(Some((token, call))),
+                scopes: GameScopes::mark(),
             };
             // SAFETY: Scope restores the frame after the resource codec drops.
             let _resources =
@@ -415,26 +455,31 @@ impl Module {
             // borrows only the reply and the context.
             unsafe {
                 if !releases.is_empty() {
-                    (*call).args.clear();
-                    (*call).args.put(&releases);
-                    let result = invoke(self.inner.invoke, token, wire::RELEASE, &(*call).args)?;
+                    (*(*call).buffers).args.clear();
+                    (*(*call).buffers).args.put(&releases);
+                    let result = invoke(
+                        self.inner.invoke,
+                        token,
+                        wire::RELEASE,
+                        &(*(*call).buffers).args,
+                    )?;
                     if result.len != 0 {
                         return Err("invalid release reply");
                     }
                 }
-                (*call).args.clear();
+                (*(*call).buffers).args.clear();
                 if let Some(h) = handler {
-                    (*call).args.put(&h);
+                    (*(*call).buffers).args.put(&h);
                 }
-                args(&mut (*call).args);
-                if let Some(what) = (*call).args.take_left_out() {
+                args(&mut (*(*call).buffers).args);
+                if let Some(what) = (*(*call).buffers).args.take_left_out() {
                     self.left_out(what);
                 }
-                if let Some(WireError::Newer(what)) = (*call).args.error() {
+                if let Some(WireError::Newer(what)) = (*(*call).buffers).args.error() {
                     self.left_out(what);
                     return Ok(None);
                 }
-                let output = invoke(self.inner.invoke, token, id, &(*call).args)?;
+                let output = invoke(self.inner.invoke, token, id, &(*(*call).buffers).args)?;
                 #[cfg(feature = "trace")]
                 trace::callback(self.mod_id(), id, &output);
                 let bytes = output.read().map_err(|_| "bad reply")?;
@@ -518,7 +563,7 @@ unsafe extern "C" fn serve(token: u64, ordinal: u32, input: Bytes, out: *mut Byt
         // Only the context and reply may be borrowed. The input writer is still lent.
         unsafe {
             let cx = std::ptr::addr_of_mut!((*(*call).local).cx);
-            let reply = &mut (*call).reply;
+            let reply = &mut (*(*call).buffers).reply;
             reply.clear();
             let bytes = input.read()?;
             let module = (*cx).module.as_ref().ok_or(BAD_CALL)?;
@@ -537,7 +582,7 @@ unsafe extern "C" fn serve(token: u64, ordinal: u32, input: Bytes, out: *mut Byt
                     }
                     BAD_CALL
                 })?;
-                let _resources = boundary::resource_scope(cx, false);
+                let _resources = boundary::serving_scope(cx);
                 boundary::serve(id, cx, bytes, reply).map_err(|_| REFUSED)?;
                 #[cfg(feature = "trace")]
                 trace::import(id, reply.bytes());
@@ -563,14 +608,10 @@ fn changed(name: &str) -> String {
 fn checked_hook(module: &Module, owner: &str, name: &str) -> Result<HookId, String> {
     let key = format!("{owner}::{name}");
     let linked = module.inner.linked.get().ok_or("unlinked native module")?;
-    let known = boundary::export_id(owner, name).and_then(|id| {
-        boundary::EXPORT_NAMES
-            .iter()
-            .find(|(n, _)| *n == id)
-            .map(|(_, name)| *name)
-    });
+    let known = boundary::export_id(owner, name)
+        .filter(|id| boundary::EXPORT_NAMES.iter().any(|(known, _)| known == id));
     if boundary::UNSUPPORTED_EXPORTS.contains(&key.as_str())
-        || !known.is_some_and(|n| linked.exports.contains(n))
+        || !known.is_some_and(|id| linked.unanswered(id).is_none())
     {
         return Err(changed(&key));
     }

@@ -1005,6 +1005,7 @@ impl Package {
         let mut has_cargo = false;
         let mut has_source = false;
         let has_wasm;
+        let has_prebuilt;
         let toml = if metadata.is_dir() {
             for old in LEGACY_PATHS {
                 if std::fs::symlink_metadata(path.join(old)).is_ok() {
@@ -1042,6 +1043,7 @@ impl Package {
             check_folder_file(path, MANIFEST)?;
             has_wasm = std::fs::symlink_metadata(path.join(WASM)).is_ok();
             check_folder_contents(path, &crate::content::folder_files(path)?)?;
+            has_prebuilt = !crate::prebuilt::folder_files(path)?.is_empty();
             read_manifest_text(
                 std::fs::File::open(path.join(MANIFEST)).map_err(|e| format!("{MANIFEST}: {e}"))?,
             )?
@@ -1061,6 +1063,8 @@ impl Package {
                 return Self::read_zip_with(&mut zip, rules);
             }
         };
+        // A native mod with ready-made builds may leave its source out.
+        has_source |= has_cargo && has_prebuilt;
         let mut package =
             Self::from_parts(&toml, rules, icon, has_cargo, has_source, has_wasm, unbuilt)?;
         match std::fs::File::open(path.join(crate::layouts::FILE)) {
@@ -1109,6 +1113,11 @@ impl Package {
         if zip.index_for_name(crate::abi::RECORD).is_some() {
             return Err(ABI_REFUSED.into());
         }
+        // The ZIP index keeps only one entry for identical names; the case-folded path check
+        // below cannot see the ones it replaced. Refuse an ambiguous central directory first.
+        if zip.has_duplicate_names() {
+            return Err("duplicate package path in ZIP archive".into());
+        }
         let mut icon = None;
         let mut has_cargo = false;
         let mut has_source = false;
@@ -1116,6 +1125,7 @@ impl Package {
         let mut entries = Vec::new();
         let mut layouts = None;
         let mut uses = false;
+        let mut prebuilt = Vec::new();
         let mut folded = std::collections::HashSet::new();
         for i in 0..zip.len() {
             let mut entry = zip.by_index(i).map_err(|e| e.to_string())?;
@@ -1137,6 +1147,15 @@ impl Package {
                 return Err(format!("{name}: unsupported package path"));
             }
             has_source |= first == "src";
+            // Compiled libraries, in their own folder only; [`crate::prebuilt`] says which files.
+            if crate::prebuilt::holds(&name)
+                && !entry.is_dir()
+                && matches!(mode & 0o170000, 0 | 0o100000)
+            {
+                crate::prebuilt::check_entry(&name, entry.size())?;
+                prebuilt.push(entry.size());
+                continue;
+            }
             if entry.is_dir() && matches!(mode & 0o170000, 0 | 0o040000) {
                 continue;
             }
@@ -1185,8 +1204,17 @@ impl Package {
             zip.by_name(MANIFEST)
                 .map_err(|e| format!("{MANIFEST}: {e}"))?,
         )?;
+        // A native mod with ready-made builds may leave its source out.
+        has_source |= has_cargo && !prebuilt.is_empty();
         let mut package =
             Self::from_parts(&toml, rules, icon, has_cargo, has_source, has_wasm, false)?;
+        if !prebuilt.is_empty() && !package.is_native() {
+            return Err(format!(
+                "only a mod with [native] has {}/",
+                crate::prebuilt::FOLDER
+            ));
+        }
+        crate::prebuilt::check_total(prebuilt)?;
         if uses && package.manifest.native.is_none() && package.manifest.wasm.is_none() {
             return Err(format!("a content mod has no code, so no {USES_FILE}"));
         }
@@ -1243,6 +1271,7 @@ impl Package {
                         && !(name == WASM && package.manifest.wasm.is_some())
                         && !name.starts_with("assets/")
                         && !name.starts_with("data/")
+                        && !crate::prebuilt::holds(&name)
                         && !source_file(&name)
                     {
                         return Err(format!("unexpected package path: {name}"));
@@ -1387,6 +1416,12 @@ impl Package {
             let (mut source_bytes, mut source_count) = (0, 0);
             walk(root, root, &mut files, &mut source_bytes, &mut source_count)?
         }
+        if self.is_native() {
+            for (name, _) in crate::prebuilt::folder_files(root)? {
+                let bytes = std::fs::read(root.join(&name)).map_err(|e| format!("{name}: {e}"))?;
+                files.insert(name, bytes);
+            }
+        }
         let file =
             std::fs::File::open(root.join(MANIFEST)).map_err(|e| format!("{MANIFEST}: {e}"))?;
         files.insert(MANIFEST.to_owned(), read_manifest_text(file)?.into_bytes());
@@ -1470,6 +1505,11 @@ impl Package {
                 if bytes.len() as u64 > MAX_USES {
                     return Err(format!("{USES_FILE} exceeds {} MiB", MAX_USES >> 20));
                 }
+                put(name, bytes)?;
+                continue;
+            }
+            if manifest.native.is_some() && crate::prebuilt::holds(name) {
+                crate::prebuilt::check_entry(name, bytes.len() as u64)?;
                 put(name, bytes)?;
                 continue;
             }

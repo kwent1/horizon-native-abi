@@ -5,6 +5,18 @@ mod allocations;
 mod conformance;
 #[path = "shared/probe.rs"]
 mod reference;
+#[cfg(feature = "shape-fixtures")]
+#[path = "shared/tests/shape_exports.rs"]
+mod shape_exports;
+#[cfg(feature = "shape-fixtures")]
+#[path = "shared/tests/shape_imports.rs"]
+mod shape_imports;
+#[cfg(feature = "shape-fixtures")]
+#[path = "shared/tests/shape_parts.rs"]
+mod shape_parts;
+#[cfg(feature = "shape-fixtures")]
+#[path = "shared/tests/shape_special.rs"]
+mod shape_special;
 use horizon_mod_native_bridge::Module;
 use mod_api::{
     prelude::{ClientViewClientHost, EntitiesHost},
@@ -13,7 +25,7 @@ use mod_api::{
 use sha2::{Digest, Sha256};
 use std::{
     hint::black_box,
-    path::Path,
+    path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
     time::Instant,
 };
@@ -130,13 +142,18 @@ fn sample(hooks: &dyn Hooks, w: &mut World, render: bool, n: u64) -> f64 {
     elapsed.as_secs_f64() * 1e9 / n as f64
 }
 
-fn load(path: &str, digest: &str) -> &'static libloading::Library {
+/// The library at `path`, once its bytes are those of `digest`.
+fn trusted(path: &str, digest: &str) -> PathBuf {
     let path = Path::new(path).canonicalize().unwrap();
     let bytes = std::fs::read(&path).unwrap();
     assert_eq!(
         format!("{:x}", Sha256::digest(bytes)),
         digest.to_lowercase()
     );
+    path
+}
+
+fn open(path: PathBuf) -> &'static libloading::Library {
     // SAFETY: this tool accepts only trusted, freshly built probes of matching provenance.
     let library: libloading::Library = unsafe {
         #[cfg(windows)]
@@ -153,19 +170,90 @@ fn load(path: &str, digest: &str) -> &'static libloading::Library {
     Box::leak(Box::new(library))
 }
 
-fn main() {
-    mod_api::__private::initialize().expect("install Horizon's phase and resource providers");
-    let _world = mod_api::__private::PhaseOwner::scope(mod_api::__private::ModPhase::World);
+fn load(path: &str, digest: &str) -> &'static libloading::Library {
+    open(trusted(path, digest))
+}
+
+#[cfg(feature = "shape-fixtures")]
+fn compare_shapes(args: &[String]) {
+    use horizon_mod_native_bridge::conformance::{conformance_shapes, missing_conformance_shapes};
+    struct Print;
+    impl log::Log for Print {
+        fn enabled(&self, _: &log::Metadata<'_>) -> bool {
+            true
+        }
+        fn log(&self, record: &log::Record<'_>) {
+            eprintln!("{}", record.args());
+        }
+        fn flush(&self) {}
+    }
+    log::set_logger(&Print).unwrap();
+    log::set_max_level(log::LevelFilter::Warn);
     assert_eq!(
-        mod_api::__private::current_phase(),
-        mod_api::__private::ModPhase::World
-    );
-    let args = std::env::args().skip(1).collect::<Vec<_>>();
-    assert!(
-        matches!(args.len(), 2 | 4),
-        "generated DLL, SHA256 [, pinned DLL, SHA256]"
+        args.len(),
+        4,
+        "ABI fixture, SHA256, exact Rust fixture, SHA256"
     );
     let library = load(&args[0], &args[1]);
+    let package = PackageInfo::new(
+        "shape_probe".into(),
+        "1.0.0".into(),
+        PackageKind::Code,
+        Side::Both,
+        vec!["shape_probe".into()],
+        vec![],
+    );
+    // SAFETY: both images are freshly built and digest-verified local probes.
+    let generated = unsafe {
+        Module::attach(
+            library,
+            include_bytes!("shared/tests/shape_manifest.toml"),
+            package.id(),
+        )
+    }
+    .unwrap();
+    generated.initialize(&[package]).unwrap();
+    mod_api::__private::resolve_items(["minecraft:stick"]).unwrap();
+
+    let pinned = load(&args[2], &args[3]);
+    let make_control = unsafe {
+        pinned
+            .get::<unsafe fn() -> Box<dyn Hooks>>(b"fixture_hooks\0")
+            .unwrap()
+    };
+    let control = unsafe { make_control() };
+    let mut exercised = shape_exports::compare(&*control, &generated);
+    eprintln!("hook exports passed");
+    exercised.extend(shape_exports::compare_append(
+        unsafe { make_control() },
+        &generated,
+    ));
+    eprintln!("append-only event dispatch passed");
+    exercised.extend(shape_imports::compare(&*control, &generated));
+    eprintln!("host and held imports passed");
+    exercised.extend(shape_parts::compare(control, &generated));
+    eprintln!("registered callbacks and resource ownership passed");
+    assert!(!generated.is_stopped());
+    let claims = exercised.len();
+    let coverage = exercised
+        .iter()
+        .map(|&(_, label)| label)
+        .collect::<std::collections::BTreeSet<_>>()
+        .len();
+    let missing = missing_conformance_shapes(exercised).unwrap();
+    assert!(
+        missing.is_empty(),
+        "untested native ABI shapes: {}",
+        missing.join(", ")
+    );
+    println!(
+        "native ABI and pinned Rust shape fixture traces passed: {coverage} shape labels ({claims} explicit claims, catalog of {} reachable directional methods)",
+        conformance_shapes().len()
+    );
+}
+
+/// The probe of `library`, checked and ready for its first hook.
+fn attach(library: &'static libloading::Library) -> Module {
     let package = PackageInfo::new(
         "bridge_probe".into(),
         "1.0.0".into(),
@@ -184,6 +272,49 @@ fn main() {
     }
     .unwrap();
     generated.initialize(&[package]).unwrap();
+    generated
+}
+
+/// The hooks of the exact Rust control.
+fn pin(control: &'static libloading::Library) -> Box<dyn Hooks> {
+    // SAFETY: the control must come from the same compiler, graph, SDK and source.
+    unsafe {
+        control
+            .get::<unsafe fn() -> Box<dyn Hooks>>(b"benchmark_hooks\0")
+            .unwrap()()
+    }
+}
+
+#[path = "shared/startup.rs"]
+mod startup;
+
+fn main() {
+    mod_api::__private::initialize().expect("install Horizon's phase and resource providers");
+    let _world = mod_api::__private::PhaseOwner::scope(mod_api::__private::ModPhase::World);
+    assert_eq!(
+        mod_api::__private::current_phase(),
+        mod_api::__private::ModPhase::World
+    );
+    let mut args = std::env::args().skip(1).collect::<Vec<_>>();
+    if args.first().is_some_and(|arg| arg == "startup") {
+        startup::run(&args.split_off(1));
+        return;
+    }
+    if args.first().map(String::as_str) == Some("--shape-fixtures") {
+        #[cfg(feature = "shape-fixtures")]
+        {
+            compare_shapes(&args[1..]);
+            return;
+        }
+        #[cfg(not(feature = "shape-fixtures"))]
+        panic!("build compare with --features host,shape-fixtures");
+    }
+    assert!(
+        matches!(args.len(), 2 | 4),
+        "generated DLL, SHA256 [, pinned DLL, SHA256]"
+    );
+    let library = load(&args[0], &args[1]);
+    let generated = attach(library);
     if args.len() == 2 {
         verify(&generated);
         let cases = conformance::compare(&*reference::hooks(), &generated);
@@ -195,12 +326,7 @@ fn main() {
         return;
     }
     let control = load(&args[2], &args[3]);
-    // SAFETY: the control must come from the same compiler, graph, SDK and source.
-    let pinned = unsafe {
-        control
-            .get::<unsafe fn() -> Box<dyn Hooks>>(b"benchmark_hooks\0")
-            .unwrap()()
-    };
+    let pinned = pin(control);
     let cases = conformance::compare(&*pinned, &generated);
     eprintln!("{cases} Rust dylib comparisons passed");
     // SAFETY: both probes export this exact, non-mutating C function.

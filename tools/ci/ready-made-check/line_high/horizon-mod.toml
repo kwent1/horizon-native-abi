@@ -1,0 +1,36 @@
+id = "line_high"
+name = "Ready-made check: high"
+version = "0.1.0"
+description = "The same changes with a higher importance, and code another mod uses"
+authors = []
+api = "0.2"
+side = "both"
+capabilities = ["registries"]
+
+[native]
+game = "GAME"
+horizon = "HEAD"
+mixins = "MIXINS"
+
+[[native.mixin]]
+id = "returned"
+target = "horizon_client::game::loading_screen::missing_resources"
+kind = "RETURN"
+priority = 200
+helper = "src/mixins/returned.rs"
+bindings = [{ name = "value", ty = "Option<String>", value = "$value" }]
+
+[[native.mixin]]
+id = "head"
+target = "horizon_client::game::startup_progress::install"
+kind = "HEAD"
+priority = 200
+helper = "src/mixins/head.rs"
+bindings = [{ name = "dedicated", ty = "bool", value = "dedicated" }]
+
+[[native.mixin]]
+id = "made"
+target = "horizon_client::game::startup_progress::ModProgress::new"
+kind = "HEAD"
+helper = "src/mixins/made.rs"
+bindings = [{ name = "dedicated", ty = "bool", value = "dedicated" }]

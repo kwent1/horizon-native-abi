@@ -3,11 +3,13 @@
 use mod_api::*;
 use std::sync::{
     Arc,
-    atomic::{AtomicU32, Ordering},
+    atomic::{AtomicBool, AtomicU32, Ordering},
 };
 
 /// How many resource reloads reached this mod: each library has its own.
 static RELOADS: AtomicU32 = AtomicU32::new(0);
+/// Whether a chat line asked this mod to fail in the next reload.
+static FAILS: AtomicBool = AtomicBool::new(false);
 
 struct Files;
 impl ClientReloadListener for Files {
@@ -15,6 +17,7 @@ impl ClientReloadListener for Files {
         &self,
         _: &ClientReloadContext,
     ) -> Result<Box<dyn ReloadApply>, ReloadResourceError> {
+        assert!(!FAILS.load(Ordering::Relaxed), "asked to fail");
         Ok(<dyn ReloadApply>::new(|| {
             RELOADS.fetch_add(1, Ordering::Relaxed);
         }))
@@ -39,6 +42,9 @@ pub fn packages(id: &str, context: &RegistrationContext) -> String {
 /// line as it came.
 pub fn sign(event: &mut ClientChatReceivedEvent, name: &str) -> String {
     let line = event.message.plain();
+    if line == format!("no reload in {name}") {
+        FAILS.store(true, Ordering::Relaxed);
+    }
     let count = line
         .contains("reloads")
         .then(|| RELOADS.load(Ordering::Relaxed));

@@ -9,6 +9,7 @@ use super::{api, prebuilt::Identity, Bundle, Step};
 use crate::i18n::trf;
 use crate::rust_toolchain::Toolchain;
 use horizon_platform::mod_build::api_gen;
+use horizon_platform::mod_package::manifest::mixin::{Kind, Mixin};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -24,10 +25,209 @@ pub(super) const CRATE: &str = "horizon_patched";
 pub(super) struct Patch {
     pub rlibs: Vec<(String, PathBuf)>,
     pub installs: Vec<String>,
+    /// The game functions those change.
+    pub targets: super::library_record::Changes,
 }
 
 fn install_expression(target: &str, mods: &[&str], install: &str) -> String {
     format!("({target:?}, &{mods:?}, {install})")
+}
+
+const LINE_UP: &str = "mod_api::__private::native::line_up";
+
+/// Puts the changed body of `target` at the end of its line.
+fn last_expression(target: &str, mods: &[&str], parts: &str) -> String {
+    let target = api_gen::functions::key(target);
+    format!("{LINE_UP}::last({target:?}, &{mods:?}, {parts})")
+}
+
+/// A `HEAD` or `RETURN` row that is a link of its function's line.
+struct Link {
+    mod_id: String,
+    row: String,
+    target: String,
+    result: bool,
+    priority: i32,
+    before: Vec<String>,
+}
+
+impl Link {
+    fn expression(&self, parts: &str) -> String {
+        let Self {
+            mod_id,
+            row,
+            target,
+            result,
+            priority,
+            before,
+        } = self;
+        let target = api_gen::functions::key(target);
+        format!(
+            "{LINE_UP}::link({target:?}, {result}, {LINE_UP}::Place {{ mod_id: {mod_id:?}, row: {row:?}, priority: {priority}, before: &{before:?} }}, {parts})"
+        )
+    }
+}
+
+/// How this compile's changes line up with those of other libraries.
+struct Lines {
+    links: Vec<Link>,
+    /// The functions (keys) that have a line.
+    with: HashSet<String>,
+}
+
+/// A row's `priority`, horizon-mixins' default without one.
+fn priority(row: &Mixin) -> i32 {
+    let written = row
+        .options
+        .get("priority")
+        .and_then(toml::Value::as_integer);
+    written.and_then(|n| n.try_into().ok()).unwrap_or(100)
+}
+
+/// Whether `row` may be a link: a `HEAD` or `RETURN` that says nothing about places inside the
+/// function.
+pub(super) fn may_link(row: &Mixin) -> bool {
+    matches!(row.kind, Kind::Head | Kind::Return)
+        && (row.options.keys())
+            .all(|key| ["bindings", "cancellable", "priority"].contains(&key.as_str()))
+}
+
+impl Lines {
+    fn of(
+        source: &Path,
+        index: &api_gen::functions::FunctionIndex,
+        bundles: &[&Bundle],
+        loops: &[api_gen::patch::LoopSlots],
+        patching: super::prebuilt::Patching<'_>,
+    ) -> Result<Self, String> {
+        let rows = || {
+            let of = |bundle: &'_ &Bundle| bundle.native().mixin.clone();
+            (bundles.iter())
+                .flat_map(move |bundle| of(bundle).into_iter().map(move |row| (*bundle, row)))
+        };
+        let with: HashSet<String> = rows()
+            .map(|(_, row)| api_gen::functions::key(&row.target))
+            .chain(
+                loops
+                    .iter()
+                    .map(|l| api_gen::functions::key(&l.published.entry)),
+            )
+            .filter(|function| patching.lines_up(function))
+            .collect();
+        let mut lines = Self {
+            links: Vec::new(),
+            with,
+        };
+        // Games made before changes could line up.
+        if !source
+            .join("crates/horizon-mod-vocab/src/line_up.rs")
+            .is_file()
+        {
+            if let (None, Some(function)) = (patching.only, lines.with.iter().next()) {
+                return Err(trf(
+                    "This version of the game takes changes to {function} from one mod only. Update the game.",
+                    &[("function", function)],
+                ));
+            }
+            lines.with.clear();
+            return Ok(lines);
+        }
+        // Mods compiled here together share one body, but a `RETURN` can't always be put in it.
+        let returned: Vec<String> = rows()
+            .filter(|(_, row)| row.kind == Kind::Return && may_link(row))
+            .map(|(_, row)| row.target)
+            .collect();
+        lines.with.extend(
+            api_gen::patch::with_macros(source, index, returned.iter().map(String::as_str))
+                .into_iter()
+                .map(api_gen::functions::key),
+        );
+        let mut asked = Vec::new();
+        for (bundle, row) in rows() {
+            if !may_link(&row) || !lines.with.contains(&api_gen::functions::key(&row.target)) {
+                continue;
+            }
+            let bindings = row.options.get("bindings").and_then(toml::Value::as_array);
+            let value = |binding: &toml::Value| {
+                let value = binding.get("value").and_then(toml::Value::as_str);
+                value.unwrap_or("$").to_owned()
+            };
+            asked.push(api_gen::patch::LinkRow {
+                target: row.target.clone(),
+                result: row.kind == Kind::Return,
+                bindings: bindings.into_iter().flatten().map(value).collect(),
+            });
+            lines.links.push(Link {
+                mod_id: bundle.manifest.id.clone(),
+                row: row.id.clone(),
+                priority: priority(&row),
+                result: row.kind == Kind::Return,
+                target: row.target,
+                before: bundle.manifest.load_before.clone(),
+            });
+        }
+        let mut can = api_gen::patch::links(source, index, loops, &asked).into_iter();
+        lines.links.retain(|_| can.next().unwrap_or(false));
+        Ok(lines)
+    }
+
+    /// The link that is `bundle`'s `row`.
+    fn link(&self, bundle: &Bundle, row: &Mixin) -> Option<usize> {
+        let own = |link: &Link| link.mod_id == bundle.manifest.id && link.row == row.id;
+        self.links.iter().position(own)
+    }
+
+    /// New priorities, by mod and row, for the rows of functions where a mod asks to run before
+    /// another one that is here too: horizon-mixins only knows numbers.
+    fn priorities(&self, bundles: &[&Bundle]) -> HashMap<(String, String), i64> {
+        use horizon_platform::mod_package::line_up;
+        let mut functions: std::collections::BTreeMap<String, Vec<(&Bundle, &Mixin)>> =
+            Default::default();
+        for bundle in bundles {
+            for row in &bundle.native().mixin {
+                if self.link(bundle, row).is_none() {
+                    let function = api_gen::functions::key(&row.target);
+                    functions.entry(function).or_default().push((*bundle, row));
+                }
+            }
+        }
+        let mut out = HashMap::new();
+        for rows in functions.values() {
+            let asks = |bundle: &Bundle, other: &Bundle| {
+                bundle.manifest.load_before.contains(&other.manifest.id)
+            };
+            if !(rows.iter()).any(|(bundle, _)| rows.iter().any(|(other, _)| asks(bundle, other))) {
+                continue;
+            }
+            let before: Vec<Vec<&str>> = rows
+                .iter()
+                .map(|(bundle, _)| {
+                    bundle
+                        .manifest
+                        .load_before
+                        .iter()
+                        .map(String::as_str)
+                        .collect()
+                })
+                .collect();
+            let places: Vec<line_up::Place<'_>> = rows
+                .iter()
+                .zip(&before)
+                .map(|((bundle, row), before)| line_up::Place {
+                    mod_id: &bundle.manifest.id,
+                    row: &row.id,
+                    priority: priority(row),
+                    before,
+                })
+                .collect();
+            for (at, index) in line_up::order(&places).into_iter().enumerate() {
+                let (bundle, row) = rows[index];
+                let key = (bundle.manifest.id.clone(), row.id.clone());
+                out.insert(key, (rows.len() - at) as i64);
+            }
+        }
+        out
+    }
 }
 
 /// Preserve every requester at the launcher boundary; the generator only knows targets.
@@ -139,6 +339,8 @@ pub(super) struct Prepared<'a> {
     pub dir: PathBuf,
     pub names: Vec<String>,
     pub installs: Vec<String>,
+    /// The game functions those change.
+    pub targets: super::library_record::Changes,
     /// The mods whose helpers the crates may call.
     pub bundles: Vec<&'a Bundle>,
     count: usize,
@@ -163,8 +365,9 @@ pub(super) fn build(
     rustc: impl Fn(&str) -> std::process::Command,
     verbose: bool,
     progress: &dyn Fn(Step),
+    patching: super::prebuilt::Patching<'_>,
 ) -> Result<Option<Patch>, super::Stopped> {
-    let Some(prepared) = prepare(rust, game, out, projects, sdk, verbose, progress)
+    let Some(prepared) = prepare(rust, game, out, projects, sdk, verbose, progress, patching)
         .map_err(super::Stopped::preparing_patch)?
     else {
         return Ok(None);
@@ -246,6 +449,7 @@ pub(super) fn build(
     Ok(Some(Patch {
         rlibs: compiled,
         installs: prepared.installs,
+        targets: prepared.targets,
     }))
 }
 
@@ -426,7 +630,6 @@ impl Prepared<'_> {
 /// replaces or redirects a filled loop's entry (anything but `HEAD` and `RETURN`, which compose
 /// around the loop), are refused by name.
 fn loop_slots(game: &Path, bundles: &[&Bundle]) -> Result<Vec<api_gen::patch::LoopSlots>, String> {
-    use horizon_platform::mod_package::manifest::mixin::Kind;
     let rows: Vec<(
         &Bundle,
         &horizon_platform::mod_package::manifest::loops::Loop,
@@ -568,7 +771,6 @@ fn check_overwrite_fingerprints(
     bundles: &[&Bundle],
     index: &api_gen::functions::FunctionIndex,
 ) -> Result<(), String> {
-    use horizon_platform::mod_package::manifest::mixin::Kind;
     let mut refusals = Vec::new();
     for bundle in bundles {
         for mixin in &bundle.native().mixin {
@@ -611,6 +813,10 @@ fn check_overwrite_fingerprints(
 
 /// Copies, generates and transforms the patch crates for `projects` into `out`, without
 /// compiling them; `None` when no mod has a mixin, module, bridge or loop.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each is one separate input of the build"
+)]
 pub(super) fn prepare<'a>(
     rust: &Toolchain,
     game: &Path,
@@ -619,10 +825,11 @@ pub(super) fn prepare<'a>(
     sdk: &Identity,
     verbose: bool,
     progress: &dyn Fn(Step),
+    patching: super::prebuilt::Patching<'_>,
 ) -> Result<Option<Prepared<'a>>, String> {
-    let bundles: Vec<&Bundle> = projects
-        .iter()
-        .map(|project| project.bundle)
+    let bundles: Vec<&Bundle> = patching
+        .bundles(projects)
+        .into_iter()
         .filter(|bundle| {
             bundle.needs_mixins()
                 || bundle.manifest.native.as_ref().is_some_and(|n| {
@@ -666,9 +873,12 @@ pub(super) fn prepare<'a>(
     check_overwrite_fingerprints(&bundles, &index)?;
     // A filled loop's entry, or one whose loop function has rows, is copied like a mixin's target,
     // with the loop's body.
-    let targets: Vec<String> = rows
+    let lines = Lines::of(&source, &index, &bundles, &loops, patching)?;
+    let targets: Vec<String> = bundles
         .iter()
-        .cloned()
+        .flat_map(|bundle| bundle.native().mixin.iter().map(move |row| (bundle, row)))
+        .filter(|(bundle, row)| lines.link(bundle, row).is_none())
+        .map(|(_, row)| row.target.clone())
         .chain(loops.iter().map(|l| l.published.entry.clone()))
         .collect();
     let loop_count = loops.iter().filter(|l| !l.slots.is_empty()).count();
@@ -676,7 +886,12 @@ pub(super) fn prepare<'a>(
     // The generator refuses targets the staged game cannot replace.
     let mut extras = extras(&bundles)?;
     extras.loops = loops;
-    let generated = api_gen::patch::generate(&source, CRATE, &targets, &extras, &index);
+    extras.links = lines.links.iter().map(|link| link.target.clone()).collect();
+    extras.lined = (targets.iter())
+        .filter(|target| lines.with.contains(&api_gen::functions::key(target)))
+        .cloned()
+        .collect();
+    let generated = api_gen::patch::generate(&source, &patching.krate(), &targets, &extras, &index);
     let refusals: Vec<String> = match &generated {
         Ok(_) => Vec::new(),
         Err(refused) => refused
@@ -748,8 +963,16 @@ pub(super) fn prepare<'a>(
         let dir = mods.join(&bundle.manifest.id);
         super::package::copy_tool_input(bundle, &dir)?;
         let mut rows = bundle.native().mixin.clone();
+        let priorities = lines.priorities(&bundles);
         for row in &mut rows {
-            row.target = ids[row.target.as_str()].to_owned();
+            let own = (bundle.manifest.id.clone(), row.id.clone());
+            if let Some(priority) = priorities.get(&own) {
+                row.options.insert("priority".into(), (*priority).into());
+            }
+            row.target = match lines.link(bundle, row) {
+                Some(link) => generated.linked[link].id.clone(),
+                None => ids[row.target.as_str()].to_owned(),
+            };
             // Launcher-checked pin; horizon-mixins does not accept a `fingerprint` key.
             row.fingerprint = None;
         }
@@ -826,11 +1049,41 @@ pub(super) fn prepare<'a>(
                 }
                 mods.sort_unstable();
                 mods.dedup();
-                Some(install_expression(&p.target, &mods, p.install.as_ref()?))
+                let install = match &p.parts {
+                    Some(parts) => &last_expression(&p.target, &mods, parts),
+                    None => p.install.as_ref()?,
+                };
+                Some(install_expression(&p.target, &mods, install))
             })
+            .chain(
+                lines
+                    .links
+                    .iter()
+                    .zip(&generated.linked)
+                    .map(|(link, made)| {
+                        let mods = [link.mod_id.as_str()];
+                        install_expression(&made.target, &mods, &link.expression(&made.parts))
+                    }),
+            )
             .collect(),
+        targets: {
+            let bodies: Vec<String> = (generated.patched.iter())
+                .filter(|p| p.install.is_some())
+                .map(|p| p.target.clone())
+                .collect();
+            let mut only: Vec<String> = (lines.links.iter())
+                .map(|link| link.target.clone())
+                .filter(|target| !bodies.contains(target))
+                .collect();
+            only.sort();
+            only.dedup();
+            super::library_record::Changes {
+                bodies,
+                lines: only,
+            }
+        },
         bundles,
-        count: generated.patched.len(),
+        count: generated.patched.len() + generated.linked.len(),
         rows: rows.len(),
         started,
         copied,

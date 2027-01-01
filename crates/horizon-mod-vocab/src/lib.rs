@@ -9,6 +9,10 @@ use std::sync::{Arc, OnceLock};
 use serde_json::{Map, Value};
 use std::time::Duration;
 
+// hidden: the launcher, the generated code and the host put mixins in line with it; mods don't call it.
+#[doc(hidden)]
+pub mod line_up;
+
 mod generated_host {
     include!(concat!(env!("OUT_DIR"), "/mod_api_generated_host.rs"));
 }

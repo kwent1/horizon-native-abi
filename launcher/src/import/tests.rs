@@ -120,6 +120,11 @@ fn says_what_a_dropped_file_is() {
             (p, Ok(Dropped::DataPack))
         },
         {
+            let p = dir.join("ready.hmod");
+            zip_file(&p, &[("horizon-mod.toml", b""), ("abi.json", b"{}")]);
+            (p, Ok(Dropped::ReadyMod))
+        },
+        {
             let p = dir.join("sp.zip");
             zip_file(&p, &[("shaders/final.fsh", b"")]);
             (p, Ok(Dropped::Pack(packs::Kind::Shader)))

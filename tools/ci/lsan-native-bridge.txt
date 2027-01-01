@@ -1,0 +1,10 @@
+# What the native bridge keeps on purpose, for the `memory` job of .github/workflows/abi.yml.
+# A contained panic's payload is forgotten: dropping it could panic again.
+leak:PanicPayload
+leak:StringPayload
+leak:begin_panic
+# A module's hook tables live as long as the process, as the module does.
+leak:Module>::connect
+leak:older_tests::connect
+# The game keeps the entity id of each part with saved state for its refusals: one per declaration, at startup.
+leak:declare_entity_part_state

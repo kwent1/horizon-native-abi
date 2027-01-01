@@ -64,6 +64,9 @@ pub(super) const IMPORTS: &[&str] = &[
     "BehaviorRegistrarBackend",
     "BehaviorCxCalls",
     "BakedModelCalls",
+    "HitHost",
+    "LivingReads",
+    "ProfilerCalls",
 ];
 
 /// Traits only a native module implements.
@@ -83,6 +86,8 @@ pub(super) const EXPORTS: &[&str] = &[
     "__private::ErasedHolderSetKind",
     "FaceSpritePicker",
     "InventorySlot",
+    "BiomeMapperType",
+    "BiomeMapper",
 ];
 
 /// The methods a native module has by a permission its manifest asks for, the check on
@@ -106,22 +111,52 @@ pub(super) const SUBSCRIBED: (&str, &str) = ("EntityPart", "entity_subscribed");
 
 /// Whether a `#[doc(hidden)]` method is one a native module calls.
 pub(super) fn hidden_call(owner: &str, name: &str) -> bool {
-    active() && (owner, name) == ("ChunkBiomes", "__native_fill")
+    active()
+        && matches!(
+            (owner, name),
+            ("ChunkBiomes", "__native_fill")
+                | ("Registrar", "add_biome_mapper_type")
+                | ("LevelRandomHost", "hit_host" | "hit_host_mut")
+                | ("HitHost", "__native_party")
+                | ("LivingReads", "__native_hand_item")
+        )
 }
 
-/// The guest's whole definition of a method it answers through others.
-pub(super) fn computed(owner: &str, name: &str) -> Option<&'static str> {
-    (active() && (owner, name) == ("ChunkBiomes", "fill_biomes_from_noise")).then_some(
-        "fn fill_biomes_from_noise(&mut self, resolver: &mut dyn FnMut([i32; 3]) -> std::borrow::Cow<'static, str>) { let (palette, cells) = crate::native_calls::resolve_biomes(self, resolver); crate::ChunkBiomes::__native_fill(self, palette, cells); }\n",
-    )
+/// The methods the guest answers through others, each with its whole definition.
+const COMPUTED: &[(&str, &str, &str)] = &[
+    (
+        "ChunkBiomes",
+        "fill_biomes_from_noise",
+        "fn fill_biomes_from_noise(&mut self, resolver: &mut dyn FnMut([i32; 3]) -> std::borrow::Cow<'static, str>) { let (palette, cells) = crate::native_calls::resolve_biomes(self, resolver); crate::ChunkBiomes::__native_fill(self, palette, cells); }",
+    ),
+    (
+        "HitHost",
+        "victim",
+        "fn victim(&self) -> Option<crate::LivingView<'_>> { crate::HitHost::__native_party(self, crate::LivingParty::Victim).then(|| crate::LivingView::new(self, crate::LivingParty::Victim)) }",
+    ),
+    (
+        "HitHost",
+        "causing",
+        "fn causing(&self) -> Option<crate::LivingView<'_>> { crate::HitHost::__native_party(self, crate::LivingParty::Causing).then(|| crate::LivingView::new(self, crate::LivingParty::Causing)) }",
+    ),
+    (
+        "LivingReads",
+        "living_view_with_hand_item",
+        "fn living_view_with_hand_item(&self, party: crate::LivingParty, hand: crate::Hand, read: &mut dyn FnMut(Option<&crate::ItemStack>)) { read(crate::LivingReads::__native_hand_item(self, party, hand).as_ref()); }",
+    ),
+];
+
+/// Whether the guest answers a method through others.
+pub(super) fn computed(owner: &str, name: &str) -> bool {
+    active() && COMPUTED.iter().any(|(o, n, _)| (*o, *n) == (owner, name))
 }
 
 /// The definitions the guest answers `owner` with, beyond its calls.
-pub(super) fn computed_in(owner: &str) -> &'static str {
-    match owner {
-        "ChunkBiomes" => computed(owner, "fill_biomes_from_noise").unwrap_or(""),
-        _ => "",
-    }
+pub(super) fn computed_in(owner: &str) -> String {
+    (COMPUTED.iter())
+        .filter(|(o, ..)| active() && *o == owner)
+        .flat_map(|(.., definition)| [definition, "\n"])
+        .collect()
 }
 
 /// Whether handlers of trait `owner` may be called and dropped on any thread: it is `Send` and

@@ -12,6 +12,9 @@ guest = ["mod_api/native-guest"]
 host = ["mod_api/native-bridge", "dep:log", "dep:libloading", "dep:horizon-core", "dep:serde_json", "dep:horizon-mod-api-gen"]
 # Prints each distinct callback with the host calls it made. For replay runs only.
 trace = ["host"]
+# Only the standalone shape comparator needs independent registration snapshots.
+# Keep ordinary bridge tests and the production SDK on the process-owned tables.
+shape-fixtures = ["mod_api/testing"]
 
 [dependencies]
 horizon-core = { path = "../horizon-core", optional = true }
@@ -21,6 +24,7 @@ log = { version = "0.4", optional = true }
 libloading = { version = "0.8", optional = true }
 
 [dev-dependencies]
+horizon-mod-runtime = { path = "../horizon-mod-runtime" }
 sha2 = "0.10"
 
 [build-dependencies]
@@ -60,5 +64,57 @@ required-features = ["guest"]
 
 [[example]]
 name = "pinned_probe"
+crate-type = ["dylib"]
+required-features = ["guest"]
+
+[[example]]
+name = "shapes"
+required-features = ["host"]
+
+[[example]]
+name = "shapes_probe"
+crate-type = ["cdylib"]
+required-features = ["guest"]
+
+[[example]]
+name = "shape_probe"
+crate-type = ["cdylib"]
+required-features = ["guest"]
+
+[[example]]
+name = "pinned_shape_probe"
+crate-type = ["cdylib"]
+required-features = ["guest"]
+
+[[example]]
+name = "sided_server"
+crate-type = ["cdylib"]
+required-features = ["guest"]
+
+[[example]]
+name = "sided_both"
+crate-type = ["cdylib"]
+required-features = ["guest"]
+
+[[example]]
+name = "generated_frame_probe"
+crate-type = ["cdylib"]
+required-features = ["guest"]
+
+[[example]]
+name = "frame_probe_check"
+required-features = ["host"]
+
+[[example]]
+name = "batch_crossing"
+required-features = ["host"]
+
+[[example]]
+name = "batch_crossing_probe"
+crate-type = ["cdylib"]
+required-features = ["guest"]
+
+[[example]]
+name = "batch_crossing_pinned"
 crate-type = ["dylib"]
 required-features = ["guest"]

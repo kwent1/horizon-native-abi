@@ -35,6 +35,9 @@ pub mod modpack;
 #[cfg(feature = "runtime-process")]
 pub mod output;
 pub mod packages;
+/// The order of several mods' changes to one game function, for the launcher.
+pub use mod_vocab::line_up;
+pub mod prebuilt;
 pub mod runtime;
 #[cfg(feature = "runtime-process")]
 pub mod runtime_leases;

@@ -201,6 +201,7 @@ mod tests {
                     profile: Profile::default(),
                     secs: 0,
                     left_out: skip.to_vec(),
+                    packed: Vec::new(),
                 })
             },
             &|_| {},

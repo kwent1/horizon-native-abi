@@ -1731,13 +1731,13 @@ pub trait LevelRandomHost: LevelHost {
 }
 
 impl dyn LevelRandomHost + '_ {
-    /// Live hit views during native damage callbacks. Unavailable on guest hosts.
+    /// Live hit views during native damage callbacks. `None` for a WebAssembly mod.
     pub fn hit(&self) -> Option<&dyn HitHost> {
         self.hit_host()
     }
     /// [`Self::hit`] with its writes, during `living_incoming_damage`, `living_shield_block`,
     /// `living_damage_pre` and `living_damage_post` on a server. `None` in every other hook and
-    /// on guest hosts.
+    /// for a WebAssembly mod.
     pub fn hit_mut(&mut self) -> Option<&mut dyn HitHost> {
         self.hit_host_mut()
     }
@@ -1745,9 +1745,8 @@ impl dyn LevelRandomHost + '_ {
 
 /// Which party of a hit a [`LivingView`] reads.
 // hidden: internal selector between `HitHost::victim` and `HitHost::causing`.
-// no wire: native-only internal selector behind LivingView.
 #[doc(hidden)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, horizon_mod_api_macros::Wire)]
 // exhaustive: internal hidden two-party selector (victim or causing)
 pub enum LivingParty {
     Victim,
@@ -1780,6 +1779,17 @@ pub trait LivingReads {
         read: &mut dyn FnMut(Option<&crate::ItemStack>),
     );
     fn living_view_no_ai(&self, party: LivingParty) -> Option<bool>;
+    // hidden: native transport of `living_view_with_hand_item`.
+    #[doc(hidden)]
+    fn __native_hand_item(
+        &self,
+        party: LivingParty,
+        hand: crate::Hand,
+    ) -> Option<crate::ItemStack> {
+        let mut held = None;
+        self.living_view_with_hand_item(party, hand, &mut |stack| held = stack.cloned());
+        held
+    }
 }
 
 /// A read-only view over a live living entity lent by a damage hook ([`HitHost::victim`],
@@ -1832,6 +1842,12 @@ impl<'a> LivingView<'a> {
     #[doc(hidden)]
     pub fn new(reads: &'a dyn LivingReads, party: LivingParty) -> Self {
         Self { reads, party }
+    }
+    /// The host behind the view.
+    // hidden: native transport of the view's reads.
+    #[doc(hidden)]
+    pub fn reads(self) -> &'a dyn LivingReads {
+        self.reads
     }
     /// The viewed entity's [`EntityRef`], mirroring [`LivingRef::entity`].
     pub fn entity(&self) -> crate::EntityRef {
@@ -1927,6 +1943,14 @@ pub trait HitHost: LevelRandomHost {
     /// Not on wasm: borrows live entity storage directly for native damage listeners.
     fn causing(&self) -> Option<LivingView<'_>> {
         None
+    }
+    // hidden: native transport of `victim` and `causing`, whose views read through more calls.
+    #[doc(hidden)]
+    fn __native_party(&self, party: LivingParty) -> bool {
+        match party {
+            LivingParty::Victim => self.victim().is_some(),
+            LivingParty::Causing => self.causing().is_some(),
+        }
     }
     /// Add `delta` to `entity`'s velocity, as `EntityRef::push` does (`Entity.push`).
     ///

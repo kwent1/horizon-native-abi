@@ -101,6 +101,8 @@ pub(super) struct UpdateMemo {
 pub(super) enum ModKind {
     /// Rust compiled into the game.
     Native,
+    /// A library its author compiled for this platform: native, but never built here.
+    Ready,
     /// A sandboxed `mod.wasm`: never needs a build.
     Wasm,
     /// Data and assets only.
@@ -122,6 +124,7 @@ impl ModKind {
     pub(super) fn hint(self) -> &'static str {
         match self {
             Self::Native => tr("Has its own program code. It runs inside your game and is built on this computer, so it needs your permission first."),
+            Self::Ready => tr("Has its own program code, ready to run on this computer. It runs inside your game, so it needs your permission first. It never needs a build."),
             Self::Wasm => tr("Has its own program code, run in a protected sandbox. It never needs a build."),
             Self::Content => tr("Only data and pictures, no program code. It never needs a build."),
         }
@@ -130,6 +133,7 @@ impl ModKind {
     pub(super) fn label(self) -> &'static str {
         match self {
             Self::Native => tr("Native"),
+            Self::Ready => tr("Native, ready-made"),
             Self::Wasm => tr("WebAssembly"),
             Self::Content => tr("Content"),
         }

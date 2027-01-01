@@ -1,5 +1,6 @@
 //! One deferred native-code action. Declining never invokes its installer or builder.
 use horizon_launcher::{
+    abi_mods::{self, clean, Offer},
     backend::Settings,
     browser::{installed::Entry, java},
     github_mods::Resolved,
@@ -11,39 +12,6 @@ use std::path::{Path, PathBuf};
 pub(super) struct NamedMod {
     pub(super) id: String,
     pub(super) name: String,
-}
-
-/// A display name as the consent sheet may show it: whitespace runs (including the newlines
-/// and control characters a side-loaded manifest could embed) collapsed to one space, trimmed,
-/// and capped, so an untrusted name can neither forge lines in the prompt nor flood it.
-fn clean(raw: &str) -> String {
-    let mut out = String::new();
-    let mut spaced = true;
-    for ch in raw.chars() {
-        if ch.is_whitespace()
-            || ch.is_control()
-            || matches!(ch, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-        {
-            if !spaced && !out.is_empty() {
-                out.push(' ');
-            }
-            spaced = true;
-        } else {
-            out.push(ch);
-            spaced = false;
-        }
-    }
-    let trimmed = out.trim();
-    if trimmed.chars().count() > 80 {
-        trimmed
-            .chars()
-            .take(80)
-            .collect::<String>()
-            .trim_end()
-            .to_owned()
-    } else {
-        trimmed.to_owned()
-    }
 }
 
 impl NamedMod {
@@ -104,6 +72,8 @@ pub(super) enum PendingConsent {
     Install(crate::mods_page::InstallRequest),
     Github(Resolved, Option<String>),
     Local(NamedMod),
+    /// A package with ready-made libraries: nothing of it is installed yet.
+    Ready(Box<Offer>),
 }
 
 impl PendingConsent {
@@ -154,6 +124,7 @@ impl PendingConsent {
             Self::Install(request) => request.display_name().to_owned(),
             Self::Local(m) => m.display_name().to_owned(),
             Self::Github(found, _) => found.label(),
+            Self::Ready(offer) => offer.title(),
         }
     }
 }
@@ -170,6 +141,13 @@ pub(super) fn resolve(
 ) -> Result<Option<PendingConsent>, String> {
     if pending.is_none() {
         return Ok(None);
+    }
+    // It needs no compiler, and its permission is for these bytes only, not for every native mod.
+    if let Some(PendingConsent::Ready(offer)) = pending.as_ref() {
+        if allow {
+            abi_mods::trust(offer, settings)?;
+        }
+        return Ok(pending.take().filter(|_| allow));
     }
     if allow {
         if !supported {
@@ -226,7 +204,9 @@ pub(super) fn resolve(
                         .into_iter()
                         .collect()
                 }
-                PendingConsent::Install(..) | PendingConsent::Github(..) => Vec::new(),
+                PendingConsent::Install(..)
+                | PendingConsent::Github(..)
+                | PendingConsent::Ready(..) => Vec::new(),
             });
         if let Some(PendingConsent::Build(build)) = pending.as_ref() {
             // A stale decision is spent even on error. A fresh question must
@@ -253,7 +233,9 @@ pub(super) fn resolve(
                 }
             }
             PendingConsent::Local(m) => java::set_enabled(home, &m.id, false)?,
-            PendingConsent::Install(..) | PendingConsent::Github(..) => {}
+            PendingConsent::Install(..)
+            | PendingConsent::Github(..)
+            | PendingConsent::Ready(..) => {}
         }
     }
     Ok(None)
@@ -509,5 +491,63 @@ mod tests {
                 .is_some());
             assert!(Settings::load().native_mod_consented("gems", &digest()));
         }
+    }
+
+    /// Allowing a ready-made mod is for its exact file. It never lets other native mods build.
+    #[test]
+    fn a_ready_made_mod_is_allowed_alone() {
+        if std::env::var_os("HORIZON_CONSENT_TEST_CHILD").is_none() {
+            let home = tempfile::tempdir().unwrap();
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "--include-ignored",
+                    "native_consent::tests::a_ready_made_mod_is_allowed_alone",
+                ])
+                .env("HORIZON_CONSENT_TEST_CHILD", "1")
+                .env("HORIZON_LAUNCHER_HOME", home.path())
+                .env("HORIZON_HOME", home.path())
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+        let home = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let mut library = vec![0; 64];
+        library[..6].copy_from_slice(b"\x7fELF\x02\x01");
+        (library[16], library[18]) = (3, 62);
+        let target = "x86_64-unknown-linux-gnu";
+        let file = project.path().join("solo.hmod");
+        horizon_platform::mod_package::abi::pack_to(
+            project.path(),
+            "id='solo'\nname='Solo'\nversion='1.0.0'\napi='0.2'\nside='client'\ncapabilities=['registries']\n[abi]\nbridge=1\n",
+            &std::collections::BTreeMap::from([(target.to_owned(), library)]),
+            false,
+            &file,
+        )
+        .unwrap();
+        let game = abi_mods::Game::Opens(abi_mods::Support {
+            bridge: vec![1],
+            target: target.into(),
+        });
+        let mut settings = Settings::default();
+        let offer = abi_mods::offer(home.path(), &file, &game, &settings).unwrap();
+        let ask = || Some(PendingConsent::Ready(Box::new(offer.clone())));
+
+        // Even where nothing can be built.
+        let mut declined = ask();
+        let answer = resolve(&mut declined, false, false, &mut settings, home.path()).unwrap();
+        assert!(answer.is_none() && declined.is_none());
+        assert!(!abi_mods::any_trusted(&Settings::load()));
+
+        let mut allowed = ask();
+        let answer = resolve(&mut allowed, true, false, &mut settings, home.path()).unwrap();
+        assert!(matches!(answer, Some(PendingConsent::Ready(o)) if o.id == "solo"));
+        let saved = Settings::load();
+        assert!(abi_mods::trusted(&saved, "solo", &offer.sha256));
+        assert!(saved.native_mods_allowed_at.is_none());
+        Settings::load().revoke_native_mods().unwrap();
+        assert!(!abi_mods::any_trusted(&Settings::load()));
     }
 }
