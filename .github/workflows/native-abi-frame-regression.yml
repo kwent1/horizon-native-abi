@@ -1,0 +1,95 @@
+name: Native ABI whole-game frame regression
+# TEMPORARY owner-approved one-time trial. Remove the push stanza and all trial
+# guard/input changes after the first hosted attempt; do not rerun or recreate the branch.
+on:
+  push:
+    branches: ['astra/frame-regression-trial62']
+  workflow_dispatch:
+    inputs:
+      base_sha:
+        description: 'Before: full 40-character commit on fork main history'
+        required: true
+        type: string
+      head_sha:
+        description: 'After: full reviewed descendant on fork main or astra/*'
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  # At most one of these expensive paired jobs per fork; never cancel a measured run for a duplicate.
+  group: native-abi-whole-game-frame-regression-${{ github.repository }}
+  cancel-in-progress: false
+jobs:
+  compare:
+    if: >-
+      github.repository == 'kwent1/horizon-native-abi' &&
+      ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'push' && github.ref == 'refs/heads/astra/frame-regression-trial62' &&
+       github.event.created == true && github.event.deleted == false && github.event.forced == false &&
+       github.event.before == '0000000000000000000000000000000000000000' &&
+       github.event.after == github.sha && github.run_attempt == '1'))
+    runs-on: macos-26
+    timeout-minutes: 340
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0 # Validate local ancestry and same-fork branch reachability before executing either revision.
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+          architecture: arm64
+      - name: Validate exact revisions and common pins
+        id: pins
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ARCH" = ARM64
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 -B tools/native_frame_bench/frame_regression_ci.py event-pins >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: ${{ steps.pins.outputs.java }}
+      - name: Check tools and synthetic controller tests
+        shell: bash
+        env:
+          RUST_VERSION: ${{ steps.pins.outputs.rust }}
+        run: |
+          set -euo pipefail
+          rustup toolchain install "$RUST_VERSION-aarch64-apple-darwin" --profile minimal --no-self-update
+          rustc +"$RUST_VERSION" -vV
+          java --version
+          python3 --version
+          sw_vers
+          python3 -B tools/test_native_abi_mac_inputs.py
+          python3 -B tools/test_native_abi_game_smoke.py
+          python3 -B -m unittest discover -s tools/native_frame_bench -p 'test_frame_regression*.py'
+      - name: Compare both release games on this Mac
+        shell: bash
+        env:
+          BEFORE: ${{ steps.pins.outputs.before }}
+          AFTER: ${{ steps.pins.outputs.after }}
+          MAIN: ${{ steps.pins.outputs.main }}
+        run: |
+          set -euo pipefail
+          umask 077
+          output=$(mktemp -d "$RUNNER_TEMP/abi-frames-public.XXXXXX")
+          trap 'rm -rf -- "$output"' EXIT
+          rc=0
+          python3 -B tools/native_frame_bench/frame_regression_ci.py run \
+            --base-sha "$BEFORE" --head-sha "$AFTER" --main-sha "$MAIN" \
+            --scratch "$RUNNER_TEMP" --report "$output/aggregate.json" || rc=$?
+          if [[ -f "$output/aggregate.json" ]]; then
+            {
+              printf '%s\n' '### Same-runner whole-game frame comparison' '```json'
+              cat "$output/aggregate.json"
+              printf '%s\n' '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo 'Measurement failed or was incomplete. No performance verdict.' >> "$GITHUB_STEP_SUMMARY"
+          fi
+          # No upload or cache step: public summary only; data, binaries, controls and raw results stay private.
+          exit "$rc"
