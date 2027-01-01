@@ -1,4 +1,4 @@
-"""Stage only the pinned official inputs for the private ABI game runs (macOS, Linux and Windows).
+"""Stage only the pinned official inputs for a private ABI game run on a Mac, on Windows or on Linux.
 
 Developer CI helper, not a player's download path. The caller needs permission
 to use Minecraft; no login, credentials, prepared resources or archive uploads.
@@ -19,6 +19,8 @@ import tempfile
 import urllib.parse
 import urllib.request
 
+import lab
+
 HOSTS = frozenset({
     "piston-meta.mojang.com", "piston-data.mojang.com", "launcher.mojang.com",
     "launchermeta.mojang.com", "libraries.minecraft.net", "resources.download.minecraft.net",
@@ -29,8 +31,6 @@ MAX_TOTAL = 2 << 30
 MAX_MANIFEST = 2 << 20
 MAX_INDEX = 20 << 20
 WORKERS = 6
-# Minecraft's names of the systems a run can be on.
-SYSTEMS = {"Darwin": "osx", "Linux": "linux", "Windows": "windows"}
 
 
 @dataclass(frozen=True)
@@ -108,15 +108,15 @@ def download(item, root):
         temporary.unlink(missing_ok=True)
 
 
-def library_allowed(library, arch, release, system="osx"):
-    """Mirror horizon-prepare's OS rules (last matching rule wins)."""
+def library_allowed(library, arch, release):
+    """Mirror horizon-prepare's OS rules (last matching rule wins) on a native Mac."""
     aliases = ("arm64", "aarch64") if arch == "arm64" else ("x86_64", "amd64", "x64")
     rules = library.get("rules", [])
     allowed = not rules
     for rule in rules:
         host = rule.get("os", {})
-        name = host.get("name", system)
-        if name != system and not (name == f"{system}-arm64" and arch == "arm64"):
+        name = host.get("name", "osx")
+        if name != "osx" and not (name == "osx-arm64" and arch == "arm64"):
             continue
         if "arch" in host and not any(re.fullmatch(host["arch"], alias) for alias in aliases):
             continue
@@ -179,8 +179,9 @@ def unique_inputs(items):
 
 def prepare(lock_path, root, arch, release, fetch=download, system="osx"):
     """Create an isolated launcher-shaped input directory. No real account files are read."""
-    if arch not in ("arm64", "x86_64"):
-        raise ValueError("expected an ARM64 or x86-64 computer")
+    if (system, arch) not in (("osx", "arm64"), ("osx", "x86_64"), ("windows", "x86_64"),
+                              ("linux", "x86_64")):
+        raise ValueError("expected native macOS ARM64 or Intel, or Windows or Linux x64")
     root = root.resolve()
     if root.is_relative_to(Path(__file__).resolve().parents[1]):
         raise ValueError("official inputs require private scratch outside the checkout")
@@ -208,8 +209,13 @@ def prepare(lock_path, root, arch, release, fetch=download, system="osx"):
     names = {library["name"] for library in libraries}
     for library in libraries:
         artifact = library.get("downloads", {}).get("artifact")
-        if (artifact and library_allowed(library, arch, release, system)
-                and native_library_matches(library["name"], names, arch)):
+        if system == "osx":
+            wanted = (library_allowed(library, arch, release)
+                      and native_library_matches(library["name"], names, arch))
+        else:
+            wanted = (lab.library_allowed(library, system, arch)
+                      and lab.native_library_matches(library, arch, names))
+        if artifact and wanted:
             items.append(descriptor(artifact, "libraries/" + safe_path(artifact["path"])))
     index_data = metadata["assetIndex"]
     index_id = safe_path(index_data["id"])
@@ -235,9 +241,9 @@ def prepare(lock_path, root, arch, release, fetch=download, system="osx"):
 
 def prepare_here(lock_path, root):
     """`prepare` for the computer this runs on."""
-    machine = platform.machine().lower()
-    arch = {"amd64": "x86_64", "aarch64": "arm64"}.get(machine, machine)
-    return prepare(lock_path, root, arch, platform.release(), system=SYSTEMS[platform.system()])
+    system = {"Darwin": "osx", "Windows": "windows", "Linux": "linux"}[platform.system()]
+    arch = "x86_64" if platform.machine() == "AMD64" else platform.machine()
+    return prepare(lock_path, root, arch, platform.release(), system=system)
 
 
 def main():
