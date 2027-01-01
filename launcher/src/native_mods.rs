@@ -4035,6 +4035,7 @@ fn pipeline(
                 &|done, total| progress(Step::PrebuiltMods(Some((done, total)))),
                 progress,
                 patching,
+                server_author || grouped_ready,
             )
         };
         let shared_functions = ready::functions(&ready);

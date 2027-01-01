@@ -48,36 +48,23 @@ pub(super) fn retained_digest(files: &BTreeMap<String, Vec<u8>>) -> String {
     format!("{:x}", hash.finalize())
 }
 
-/// A grouped package cannot fall back to compiling a partial source set. Retain this fact
-/// even if its current SDK/image is missing or unusable.
+/// Only a record explicitly declaring the group format is evidence of an
+/// author-combined package. Unknown formats and orphan libraries may be ordinary
+/// packages. The version is intent, never proof that an image can be used.
+/// The player's usable v1 image takes precedence later, in `GroupOffer::for_build`.
 fn group_required(files: &BTreeMap<String, Vec<u8>>) -> bool {
     #[derive(serde::Deserialize)]
     struct Version {
         version: u32,
     }
-    // An orphaned/unknown client image is not evidence of a standalone v1
-    // package either. Valid server slots are independent: they can never turn a
-    // client package into a combined group or supply its missing client image.
-    if files.keys().filter(|name| format::holds(name)).any(|name| {
-        name.rsplit_once('/').is_none_or(|(folder, _)| {
-            let server = folder
-                .rsplit_once('/')
-                .and_then(|(_, slot)| format::parse_slot(slot))
-                .is_some_and(|(_, side)| side == Side::Server);
-            !server && !files.contains_key(&format!("{folder}/{}", format::RECORD))
-        })
-    }) {
-        return true;
-    }
-    places(files).into_iter().any(|(revision, slot)| {
-        if format::parse_slot(&slot).is_some_and(|(_, side)| side == Side::Server) {
+    places(files).into_iter().any(|(revision, target)| {
+        if !format::parse_slot(&target).is_some_and(|(_, side)| side == Side::Client) {
             return false;
         }
-        let record = format!("{}{}", format::folder(&revision, &slot), format::RECORD);
+        let record = format!("{}{}", format::folder(&revision, &target), format::RECORD);
         files.get(&record).is_some_and(|bytes| {
             serde_json::from_slice::<Version>(bytes)
-                .ok()
-                .is_none_or(|record| record.version != format::RECORD_VERSION)
+                .is_ok_and(|record| record.version == format::GROUP_RECORD_VERSION)
         })
     })
 }
@@ -125,7 +112,8 @@ fn group_members(
 }
 
 /// An all-refused group must not be retried through a stock compile in the
-/// normal player path. This check has no compiler, SDK or selected revision.
+/// normal player path. Retain declared group intent here: a selected v1 may
+/// have been rejected by the actual SDK check on the previous attempt.
 pub(super) fn requires_group(bundle: &Bundle) -> bool {
     bundle.dir.join(format::FOLDER).is_dir()
         && super::package::checked_files(bundle).map_or(true, |files| group_required(&files))
@@ -221,6 +209,18 @@ pub(super) struct GroupOffer {
     members: Vec<String>,
 }
 
+impl GroupOffer {
+    /// The selected v1 has passed all checks, including the caller's actual
+    /// SDK fingerprint filter. Other builds in the package cannot displace it.
+    fn for_build(self, build: Option<&Build>) -> Self {
+        if build.is_some_and(|build| build.version == format::RECORD_VERSION) {
+            Self::default()
+        } else {
+            self
+        }
+    }
+}
+
 pub(super) struct Offer {
     pub build: Result<Option<Build>, String>,
     pub group: GroupOffer,
@@ -255,8 +255,8 @@ pub(super) fn offer_for(bundle: &Bundle, revision: &str, side: Side) -> Offer {
     }
     match super::package::checked_files(bundle) {
         Ok(files) => offer_files(bundle, revision, side, &files),
-        // This package has prebuilt files but cannot be checked; we cannot safely infer that
-        // its unknown record was standalone v1 and fall back to a partial compilation.
+        // The entire package could not be checked; unlike a successfully
+        // read unknown record, it is not safe evidence of standalone source.
         Err(error) => Offer {
             build: Err(error),
             group: GroupOffer {
@@ -288,14 +288,24 @@ fn offer_files(
     side: Side,
     files: &BTreeMap<String, Vec<u8>>,
 ) -> Offer {
+    offer_in_files(&bundle.manifest, files, revision, side)
+}
+
+fn offer_in_files(
+    manifest: &Manifest,
+    files: &BTreeMap<String, Vec<u8>>,
+    revision: &str,
+    side: Side,
+) -> Offer {
+    let build = in_files_for(manifest, files, revision, side);
     let required = group_required(files);
     Offer {
-        build: in_files_for(&bundle.manifest, files, revision, side),
+        build,
         group: GroupOffer {
             required,
             retained_sha256: required.then(|| retained_digest(files)),
             members: if required {
-                group_members(&bundle.manifest, files, revision)
+                group_members(manifest, files, revision)
             } else {
                 Vec::new()
             },
@@ -325,12 +335,11 @@ pub(crate) fn in_files_for(
     revision: &str,
     side: Side,
 ) -> Result<Option<Build>, String> {
-    let group = group_required(files);
     if side == Side::Server {
         if manifest.side == horizon_platform::mod_package::manifest::Side::Client {
             return Err(tr("a client-only mod cannot play on a dedicated server").into());
         }
-        if group {
+        if group_required(files) {
             return Err(tr("author-combined ready-made groups are client-only; dedicated-server groups are not supported").into());
         }
     }
@@ -359,9 +368,6 @@ pub(crate) fn in_files_for(
     let build = read(files, revision, &slot)?;
     if build.side() != side {
         return Err(tr("it was made for the other game role").into());
-    }
-    if group && build.group.is_none() {
-        return Err(tr("an author-combined package requires its matching group record").into());
     }
     if let Some(group) = &build.group {
         let (input, _) = group
@@ -463,6 +469,7 @@ impl Candidate {
         unusable_reason: Option<String>,
     ) -> Self {
         let native = bundle.native();
+        let group = group.for_build(build.as_ref());
         Self {
             id: bundle.manifest.id.clone(),
             source: !sourceless(&bundle.dir),

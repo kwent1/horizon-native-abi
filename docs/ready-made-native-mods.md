@@ -103,12 +103,15 @@ manifest says `side = "both"` or `side = "server"`. A client-only native package
 is refused on a dedicated server. No missing image, stale compiler/SDK/profile,
 wrong role, mismatched dependency or unsupported combination is retried through
 Rust, a linker, or source tools in strict mode. Even without the explicit flag,
-an intended prebuilt dedicated-server slot (including an incomplete slot) requires
-the entire selected set to be ready; a legacy server source project with no
-intended server variant can still be compiled ordinarily. The v1 client slot never
-satisfies dedicated-server admission. There is no partial server export or instance
-selection: failure leaves the requested export path absent. The executable is
-`horizon-engine` (`.exe` on Windows), with the verified runtime files and
+any `prebuilt/<game commit>/<platform>-server/` slot in a selected mod declares
+ready-made server intent, including an empty slot, one without `build.json`, or
+one for an older game commit or another platform. A valid matching server variant
+can still be used; if any selected mod lacks a matching valid variant, the entire
+export is refused rather than compiling, even with source present. Without server
+intent or the strict flag, legacy server source projects can still compile normally.
+The v1 client slot never satisfies dedicated-server admission. There is no partial
+server export or instance selection: failure leaves the requested export path absent.
+The executable is `horizon-engine` (`.exe` on Windows), with the verified runtime files and
 `native-mods.json` identifying `target: server`, `route: ready`, and the precise
 SDK/compiler/profile. Pinned SDK runtime libraries can still be fetched; any
 exact-hash jar downloads still require `--allow-jar-downloads` as before.

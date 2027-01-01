@@ -409,7 +409,9 @@ class HostedWorkflow(unittest.TestCase):
         self.assertIn("inputs.server && !inputs.sdk_run && !inputs.macos", dedicated)
         self.assertIn("matrix: *systems", dedicated)
         self.assertIn("*game-rust", dedicated)
-        self.assertIn("python tools/prebuilt_game.py build prebuilt-server --server", dedicated)
+        cap = 'if [ "$RUNNER_OS" = Linux ]; then export CARGO_BUILD_JOBS="2"; fi'
+        build = "python tools/prebuilt_game.py build prebuilt-server --server"
+        self.assertLess(dedicated.index(cap), dedicated.index(build))
         self.assertIn("sdk-server-${{ matrix.name }}", dedicated)
         self.assertIn("needs: [sdk, server-sdk, launcher]", pack)
         self.assertIn("if: ${{ !cancelled() && needs.launcher.result == 'success' }}", pack)
@@ -419,10 +421,12 @@ class HostedWorkflow(unittest.TestCase):
         self.assertIn("if: inputs.server", download)
         self.assertIn("sdk-server-${{ matrix.name }}", download)
         self.assertNotIn("run-id:", download)
-        self.assertIn("prebuilt_server_check.py pack", pack)
+        executable = "\"bin/horizon-launcher${{ runner.os == 'Windows' && '.exe' || '' }}\""
+        self.assertIn(f"prebuilt_server_check.py pack {executable} prebuilt prebuilt-server server-packages", pack)
         self.assertIn("server-packages-${{ matrix.name }}", pack)
         self.assertIn("network_guard.c -ldl -o server-packages/network-guard.so", pack)
         self.assertLess(play.index("Take Rust and the compilers away"), play.index("prebuilt_server_check.py play"))
+        self.assertIn(f"prebuilt_server_check.py play {executable} prebuilt prebuilt-server", play)
         self.assertIn("*get-server-sdk", play)
         self.assertIn("server-packages-${{ matrix.name }}", play)
         self.assertIn("--network-guard", play)
