@@ -46,27 +46,20 @@ pub(super) fn retained_digest(files: &BTreeMap<String, Vec<u8>>) -> String {
     format!("{:x}", hash.finalize())
 }
 
-/// A grouped package cannot fall back to compiling a partial source set. Retain this fact
-/// even if its current SDK/image is missing or unusable.
+/// Only a record explicitly declaring the group format is evidence of an
+/// author-combined package. Unknown formats and orphan libraries may be ordinary
+/// packages. The version is intent, never proof that an image can be used.
+/// The player's usable v1 image takes precedence later, in `GroupOffer::for_build`.
 fn group_required(files: &BTreeMap<String, Vec<u8>>) -> bool {
     #[derive(serde::Deserialize)]
     struct Version {
         version: u32,
     }
-    // A slotted image without its build.json is not evidence of a standalone v1
-    // package either. Refuse it even if the author also included source.
-    if files.keys().filter(|name| format::holds(name)).any(|name| {
-        name.rsplit_once('/')
-            .is_none_or(|(slot, _)| !files.contains_key(&format!("{slot}/{}", format::RECORD)))
-    }) {
-        return true;
-    }
     places(files).into_iter().any(|(revision, target)| {
         let record = format!("{}{}", format::folder(&revision, &target), format::RECORD);
         files.get(&record).is_some_and(|bytes| {
             serde_json::from_slice::<Version>(bytes)
-                .ok()
-                .is_none_or(|record| record.version != format::RECORD_VERSION)
+                .is_ok_and(|record| record.version == format::GROUP_RECORD_VERSION)
         })
     })
 }
@@ -111,7 +104,8 @@ fn group_members(
 }
 
 /// An all-refused group must not be retried through a stock compile in the
-/// normal player path. This check has no compiler, SDK or selected revision.
+/// normal player path. Retain declared group intent here: a selected v1 may
+/// have been rejected by the actual SDK check on the previous attempt.
 pub(super) fn requires_group(bundle: &Bundle) -> bool {
     bundle.dir.join(format::FOLDER).is_dir()
         && super::package::checked_files(bundle).map_or(true, |files| group_required(&files))
@@ -122,6 +116,18 @@ pub(super) struct GroupOffer {
     required: bool,
     retained_sha256: Option<String>,
     members: Vec<String>,
+}
+
+impl GroupOffer {
+    /// The selected v1 has passed all checks, including the caller's actual
+    /// SDK fingerprint filter. Other builds in the package cannot displace it.
+    fn for_build(self, build: Option<&Build>) -> Self {
+        if build.is_some_and(|build| build.version == format::RECORD_VERSION) {
+            Self::default()
+        } else {
+            self
+        }
+    }
 }
 
 pub(super) struct Offer {
@@ -144,28 +150,31 @@ pub(super) fn offer(bundle: &Bundle, revision: &str) -> Offer {
         return Offer::empty();
     }
     match super::package::checked_files(bundle) {
-        Ok(files) => {
-            let required = group_required(&files);
-            Offer {
-                build: in_files(&bundle.manifest, &files, revision),
-                group: GroupOffer {
-                    required,
-                    retained_sha256: required.then(|| retained_digest(&files)),
-                    members: if required {
-                        group_members(&bundle.manifest, &files, revision)
-                    } else {
-                        Vec::new()
-                    },
-                },
-            }
-        }
-        // This package has prebuilt files but cannot be checked; we cannot safely infer that
-        // its unknown record was standalone v1 and fall back to a partial compilation.
+        Ok(files) => offer_in_files(&bundle.manifest, &files, revision),
+        // The entire package could not be checked; unlike a successfully
+        // read unknown record, it is not safe evidence of standalone source.
         Err(error) => Offer {
             build: Err(error),
             group: GroupOffer {
                 required: true,
                 ..GroupOffer::default()
+            },
+        },
+    }
+}
+
+fn offer_in_files(manifest: &Manifest, files: &BTreeMap<String, Vec<u8>>, revision: &str) -> Offer {
+    let build = in_files(manifest, files, revision);
+    let required = group_required(files);
+    Offer {
+        build,
+        group: GroupOffer {
+            required,
+            retained_sha256: required.then(|| retained_digest(files)),
+            members: if required {
+                group_members(manifest, files, revision)
+            } else {
+                Vec::new()
             },
         },
     }
@@ -194,9 +203,6 @@ pub(crate) fn in_files(
         return Ok(None);
     }
     let build = read(files, revision, host.target)?;
-    if group_required(files) && build.group.is_none() {
-        return Err(tr("an author-combined package requires its matching group record").into());
-    }
     if let Some(group) = &build.group {
         let (input, _) = group
             .member(&build.id)
@@ -274,6 +280,7 @@ impl Candidate {
         unusable_reason: Option<String>,
     ) -> Self {
         let native = bundle.native();
+        let group = group.for_build(build.as_ref());
         Self {
             id: bundle.manifest.id.clone(),
             source: !sourceless(&bundle.dir),

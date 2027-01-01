@@ -317,6 +317,221 @@ fn a_packed_mod_is_ready_until_a_file_of_it_changes() {
     fs::remove_dir_all(folder.parent().unwrap()).unwrap();
 }
 
+fn with_standalone_image(name: &str, test: impl FnOnce(&Manifest, BTreeMap<String, Vec<u8>>)) {
+    let (folder, libraries, game) = compiled(name);
+    let packed = packed(&folder, &libraries, &game, true);
+    let read = horizon_platform::mod_package::index::native::Bundle::read(&packed.path).unwrap();
+    test(&read.manifest, read.files);
+    fs::remove_dir_all(folder.parent().unwrap()).unwrap();
+}
+
+fn foreign_slot() -> String {
+    format::folder(OTHER, "aarch64-apple-darwin")
+}
+
+fn assert_standalone_selected(manifest: &Manifest, files: &BTreeMap<String, Vec<u8>>) {
+    let offer = offer_in_files(manifest, files, GAME);
+    let build = offer.build.unwrap().unwrap();
+    let group = offer.group.for_build(Some(&build));
+    assert!(!group.required);
+    assert!(group.members.is_empty());
+    assert_eq!(build.version, format::RECORD_VERSION);
+    assert!(build.group.is_none());
+    let input = || Candidate {
+        build: Some(build.clone()),
+        ..made(&manifest.id, &[])
+    };
+    assert!(choose(vec![input()]).unwrap().contains_key(&manifest.id));
+    assert!(choose_prebuilt_only(vec![input()], &HashMap::new())
+        .unwrap()
+        .contains_key(&manifest.id));
+}
+
+#[test]
+fn a_valid_own_v1_ignores_an_unknown_foreign_record_format() {
+    with_standalone_image("ready-foreign-version", |manifest, mut files| {
+        files.insert(
+            format!("{}{}", foreign_slot(), format::RECORD),
+            br#"{"version":4}"#.to_vec(),
+        );
+        assert_standalone_selected(manifest, &files);
+    });
+}
+
+#[test]
+fn a_valid_own_v1_ignores_a_foreign_library_without_a_record() {
+    with_standalone_image("ready-foreign-orphan", |manifest, mut files| {
+        files.insert(
+            format!("{}liborphan.dylib", foreign_slot()),
+            b"unused foreign image".to_vec(),
+        );
+        assert_standalone_selected(manifest, &files);
+    });
+}
+
+#[test]
+fn no_usable_ordinary_image_keeps_source_fallback_but_not_strict_compile() {
+    with_standalone_image("ready-ordinary-fallback", |manifest, mut files| {
+        let selected = format!(
+            "{}{}",
+            format::folder(GAME, rust_toolchain::host().unwrap().target),
+            format::RECORD,
+        );
+        files.remove(&selected);
+        files.insert(
+            format!("{}{}", foreign_slot(), format::RECORD),
+            br#"{"version":4}"#.to_vec(),
+        );
+        files.insert(
+            format!("{}liborphan.dylib", foreign_slot()),
+            b"unused foreign image".to_vec(),
+        );
+        // Both a missing own record and a refused unknown own record behave as
+        // a standalone package on the normal path. Neither can compile in strict mode.
+        for unknown in [false, true] {
+            if unknown {
+                files.insert(selected.clone(), br#"{"version":4}"#.to_vec());
+            }
+            let offer = offer_in_files(manifest, &files, GAME);
+            assert!(!offer.group.required);
+            assert_eq!(offer.build.is_err(), unknown);
+            let reason = offer.build.as_ref().err().cloned();
+            let input = || Candidate {
+                build: None,
+                group_required: offer.group.required,
+                unusable_reason: reason.clone(),
+                ..made(&manifest.id, &[])
+            };
+            assert!(choose(vec![input()]).unwrap().is_empty());
+            assert_eq!(
+                choose_prebuilt_only(vec![input()], &HashMap::new())
+                    .unwrap_err()
+                    .id,
+                manifest.id
+            );
+        }
+    });
+}
+
+#[test]
+fn explicitly_grouped_but_malformed_records_cannot_authorize_partial_source() {
+    with_standalone_image("ready-mixed-group-intent", |manifest, mut files| {
+        let foreign = format!("{}{}", foreign_slot(), format::RECORD);
+        files.insert(foreign, br#"{"version":2}"#.to_vec());
+        // Even explicit group format elsewhere must not displace this checked v1.
+        assert_standalone_selected(manifest, &files);
+        let filtered = offer_in_files(manifest, &files, GAME);
+        assert!(filtered.build.as_ref().unwrap().is_some());
+        // The actual SDK check happens after offer(): a mismatched SDK filters
+        // the otherwise-valid v1 before Candidate::of. The retained v2 evidence
+        // must still prevent partial source compilation and stock fallback.
+        let group = filtered.group.for_build(None);
+        assert!(group.required);
+        let after_sdk = || Candidate {
+            build: None,
+            group_required: group.required,
+            unusable_reason: Some("it was made with another compile of this game".into()),
+            ..made(&manifest.id, &[])
+        };
+        assert!(choose(vec![after_sdk()]).is_err());
+        assert!(choose_prebuilt_only(vec![after_sdk()], &HashMap::new()).is_err());
+
+        // Now invalidate the matching image, leaving its actual ordinary record.
+        let build = in_files(manifest, &files, GAME).unwrap().unwrap();
+        files.insert(
+            build.path(&build.library(Role::Mod).unwrap().file),
+            b"broken".to_vec(),
+        );
+        let offer = offer_in_files(manifest, &files, GAME);
+        assert!(offer.build.is_err());
+        assert!(offer.group.required);
+        // A format tag is NOT a checked member roster or an admitted image.
+        assert!(offer.group.members.is_empty());
+        let input = || Candidate {
+            build: None,
+            group_required: offer.group.required,
+            unusable_reason: offer.build.as_ref().err().cloned(),
+            ..made(&manifest.id, &[])
+        };
+        assert_eq!(
+            choose(vec![input()]).unwrap_err().group,
+            [manifest.id.clone()]
+        );
+        assert!(choose_prebuilt_only(vec![input()], &HashMap::new()).is_err());
+    });
+}
+
+#[test]
+fn whole_package_read_failure_is_not_evidence_of_safe_source_fallback() {
+    let root = dir("ready-unreadable-package");
+    write_bundle(&root, "greeter", "");
+    let bundle = super::super::bundle_in(&root).unwrap().unwrap();
+    fs::create_dir_all(root.join(format::FOLDER)).unwrap();
+    // The earlier Bundle is valid, but reading the current package now fails.
+    fs::write(
+        root.join(super::super::NATIVE_MANIFEST),
+        b"invalid manifest = [",
+    )
+    .unwrap();
+    let offer = offer(&bundle, GAME);
+    assert!(offer.build.is_err());
+    assert!(offer.group.required);
+    assert!(requires_group(&bundle));
+    assert!(choose(vec![Candidate {
+        build: None,
+        group_required: offer.group.required,
+        ..made("greeter", &[])
+    }])
+    .is_err());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn the_all_refused_retry_guard_keeps_explicit_v2_intent_not_unknown_slots() {
+    with_standalone_image("ready-retry-intent", |manifest, mut files| {
+        let root = dir("ready-retry-intent-copy");
+        let foreign = format!("{}{}", foreign_slot(), format::RECORD);
+        files.insert(foreign.clone(), br#"{"version":4}"#.to_vec());
+        for (name, bytes) in &files {
+            let path = root.join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, bytes).unwrap();
+        }
+        let bundle = super::super::bundle_in(&root).unwrap().unwrap();
+        assert!(!requires_group(&bundle));
+        fs::write(root.join(&foreign), br#"{"version":2}"#).unwrap();
+        assert!(requires_group(&bundle));
+        // The initial player path still picks the checked standalone image.
+        let offer = offer(&bundle, GAME);
+        assert!(offer.build.as_ref().unwrap().is_some());
+        assert_eq!(bundle.manifest.id, manifest.id);
+        let admitted = Candidate::of(
+            &bundle,
+            &[],
+            &BTreeSet::from([manifest.id.as_str()]),
+            offer.build.unwrap(),
+            offer.group,
+            None,
+        );
+        assert!(!admitted.group_required);
+        assert!(choose(vec![admitted]).unwrap().contains_key(&manifest.id));
+        let filtered = || {
+            Candidate::of(
+                &bundle,
+                &[],
+                &BTreeSet::from([manifest.id.as_str()]),
+                None,
+                super::offer(&bundle, GAME).group,
+                Some("it was made with another compile of this game".into()),
+            )
+        };
+        assert!(filtered().group_required);
+        assert!(choose(vec![filtered()]).is_err());
+        assert!(choose_prebuilt_only(vec![filtered()], &HashMap::new()).is_err());
+        fs::remove_dir_all(root).unwrap();
+    });
+}
+
 #[test]
 fn a_mod_can_be_packed_without_its_source() {
     let (folder, libraries, game) = compiled("ready-closed");
@@ -427,7 +642,10 @@ fn author_group_publishes_and_admits_every_member_as_one_checked_unit() {
         })
         .collect();
     assert!(read.iter().all(|bundle| {
-        group_required(&bundle.files) && !bundle.files.keys().any(|name| name.starts_with("src/"))
+        offer_in_files(&bundle.manifest, &bundle.files, GAME)
+            .group
+            .required
+            && !bundle.files.keys().any(|name| name.starts_with("src/"))
     }));
     let inputs = || {
         read.iter()
@@ -499,9 +717,13 @@ fn author_group_publishes_and_admits_every_member_as_one_checked_unit() {
     let mut orphan = read[0].files.clone();
     orphan.remove(&alpha.path(format::RECORD));
     assert!(
-        group_required(&orphan),
-        "orphan image must not look like ordinary source"
+        !group_required(&orphan),
+        "an orphan image without a v2 record must not invent a group"
     );
+    let other_game = offer_in_files(&read[0].manifest, &read[0].files, OTHER);
+    assert!(other_game.build.unwrap().is_none());
+    assert!(other_game.group.required);
+    assert_eq!(other_game.group.members, ["alpha", "beta"]);
     let mut tampered = read[0].files.clone();
     tampered
         .get_mut(super::super::NATIVE_MANIFEST)
