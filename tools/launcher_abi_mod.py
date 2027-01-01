@@ -80,7 +80,15 @@ mod_api = {{ package = "horizon-mod-api", path = {json.dumps(api)} }}
         "impl mod_api::Hooks for Check {}\n", encoding="utf-8")
 
 
-def build(out: Path, sdk: Path | None) -> None:
+def quick(mod: Path, mod_id: str) -> None:
+    """Leaves the optimizer out of this mod's library. The launcher drops Cargo's variables, so it is
+    said in a configuration beside the crate that the launcher writes for the mod."""
+    config = mod / "target/horizon-abi" / mod_id / ".cargo/config.toml"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text('[profile.release]\nopt-level = 0\nlto = "off"\ncodegen-units = 16\n', encoding="utf-8")
+
+
+def build(out: Path, sdk: Path | None, fast: bool = False) -> None:
     out.mkdir(parents=True, exist_ok=True)
     audit = ("--example", "abi_imports") if EXE else ()
     launcher = cargo("--locked", "--manifest-path", "launcher/Cargo.toml",
@@ -107,6 +115,8 @@ def build(out: Path, sdk: Path | None) -> None:
                 f'id = "{mod_id}"\nname = "Clean check"\nversion = "{version}"\napi = "0.2"\n'
                 'side = "client"\nlicense = "MIT"\ncapabilities = ["registries"]\n\n'
                 "[abi]\nbridge = 1\n", encoding="utf-8")
+            if fast:
+                quick(folder, mod_id)
             # As its author makes it: one command, with the launcher's own Rust.
             subprocess.run([str(out / ("horizon-launcher" + EXE)), "native-pack", str(manifest),
                             "--output", str(folder), "--without-source", "--trust-native-code"],
@@ -202,8 +212,9 @@ if __name__ == "__main__":
     parser.add_argument("action", choices=["build", "check"])
     parser.add_argument("folder", type=Path, help="where the built files are")
     parser.add_argument("--sdk", type=Path, metavar="FILE", help="build: an API source to make an SDK of")
+    parser.add_argument("--quick", action="store_true", help="build: don't optimize the mods")
     args = parser.parse_args()
     if args.action == "build":
-        build(args.folder.resolve(), args.sdk and args.sdk.resolve())
+        build(args.folder.resolve(), args.sdk and args.sdk.resolve(), args.quick)
     else:
         check(args.folder.resolve())
