@@ -127,8 +127,8 @@ def several(game: Path, mods: Path, broken: Path) -> None:
         print(f"Several ready-made mods, {'one failing' if failing else 'all well'}", flush=True)
         output = start(game, mods, packages[0], broken, *packages[1:], world=True,
                        **({"HORIZON_ABI_SEVERAL_FAILS": failing} if failing else {}))
-        require(output, *(f"generated-native id={name}" for name in (a, b, c)), "native mod left out: ", f"{broken}: invalid Zip archive",
-                panics=failing is not None)
+        require(output, *(f"generated-native id={name}" for name in (a, b, c)), "native mod left out: ",
+                f"{broken}: invalid Zip archive", panics=failing is not None)
         registered = re.findall(r"several: (\w+) registers", output)
         # By the listeners' priorities, not in the order above; each finds what those before it added.
         files = re.findall(r"several: (\w+) time (\d+) after \[(.*)\]", output)

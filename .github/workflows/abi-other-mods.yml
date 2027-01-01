@@ -6,7 +6,7 @@ name: native ABI beside other mods
 # runs only for what it checks.
 on:
   push:
-    branches: [main, claude/project-thread-q3lsai]
+    branches: [main]
     paths: &paths
       - .github/workflows/abi-other-mods.yml
       - crates/cargo-horizon-mod/**
