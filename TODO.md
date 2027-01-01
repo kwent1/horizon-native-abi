@@ -4,7 +4,7 @@
 
 **For the ABI route** — A mod author writes ordinary Rust against `mod_api` and compiles once per supported platform. Players can run the same binary on compatible Horizon builds without installing Rust or Cargo. Preserve behavior and aim to match or beat the current native Rust dylib on equivalent workloads.
 
-**Next task** — Record the evidence of the two-game-build replay, then repeat it on builds of `main`. Keep `generated-native` opt-in while this work is in progress.
+**Next task** — Run the full game with several packages at once (phase 4), then measure the performance gap. Keep `generated-native` opt-in while this work is in progress.
 
 [Build guide](crates/horizon-mod-native-bridge/README.md) · [Baseline results](prototype/results.md) · [Method inventory](prototype/coverage.tsv) · [Replay evidence](prototype/replay.csv) · [Repository rules](AGENTS.md)
 
