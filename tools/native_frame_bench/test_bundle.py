@@ -21,6 +21,7 @@ class BundleTests(unittest.TestCase):
         self.write(self.work / build_abi.PACKAGE / "mod.dll", "guest")
         self.write(self.work / "full-game/frame-exe/revision.txt", "a" * 40)
         self.write(self.work / "full-game/frame-rust/fixture.dll", "rust")
+        self.write(self.work / "full-game/frame-rust/fixture.dll.lib", "left by the linker")
         self.write(self.work / "full-game/logs/frame-events.jsonl", "a build log")
 
     def write(self, path, text):
@@ -35,7 +36,7 @@ class BundleTests(unittest.TestCase):
         on_disk = {p.relative_to(out).as_posix() for p in out.rglob("*") if p.is_file()} - {"bundle.json"}
         self.assertEqual(set(listed["files"]), on_disk)
         self.assertIn("repo/" + build_abi.GUEST, on_disk)
-        self.assertFalse([name for name in on_disk if "logs" in name])
+        self.assertFalse([name for name in on_disk if "logs" in name or name.endswith(".lib")])
         self.write(out / "work/full-game/frame-rust/fixture.dll", "other")
         with self.assertRaisesRegex(SystemExit, "missing or changed: work/full-game/frame-rust/fixture.dll"):
             bundle.check(out)

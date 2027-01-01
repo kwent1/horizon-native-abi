@@ -50,7 +50,9 @@ def make(calls, work, out, *, repo=build_abi.REPO):
     require({p.name for p in (out / "calls").iterdir()} == {*CALLS, "build.json"}, "missing or extra call programs")
     shutil.copytree(work / build_abi.PACKAGE, out / "work" / build_abi.PACKAGE)
     for part in ("frame-exe", "frame-rust"):
-        shutil.copytree(work / TARGET / part, out / "work" / TARGET / part)
+        # Without what the linker leaves beside a library.
+        shutil.copytree(work / TARGET / part, out / "work" / TARGET / part,
+                        ignore=shutil.ignore_patterns("*.exp", "*.lib", "*.pdb"))
     scripts = [p.relative_to(repo).as_posix() for p in (repo / "tools/native_frame_bench").iterdir()
                if p.suffix in (".py", ".rs") and not p.name.startswith("test_")]
     for name in (*SOURCES, *scripts):
