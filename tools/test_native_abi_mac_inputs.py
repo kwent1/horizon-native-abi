@@ -121,6 +121,12 @@ class InputsTest(unittest.TestCase):
                          and inputs.native_library_matches(entry["name"], names, "x86_64")]
                 self.assertEqual(taken, ["org.test:common:1", f"org.test:native:1:natives-{system}"])
 
+    def test_windows_gets_its_own_libraries(self):
+        fetch, seen, _ = self.fixture()
+        inputs.prepare(self.root / "lock.json", self.root / "windows", "x86_64", "", fetch, "windows")
+        libraries = {item.url.removeprefix(LIB) for item in seen if item.url.startswith(LIB)}
+        self.assertEqual(libraries, {"org.test:common:1", "org.test:windows:1"})
+
     def test_pin_and_existing_directory_fail_before_jar_download(self):
         fetch, seen, _ = self.fixture(wrong_pin=True)
         with self.assertRaisesRegex(ValueError, "research lock"):
