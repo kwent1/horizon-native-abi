@@ -50,12 +50,13 @@ jobs:
           rustup toolchain install stable --profile minimal --no-self-update
           rustup default stable
           rustc -vV
-      - name: Libraries the game needs, and room for its largest crate
+      - name: Libraries the game and the launcher need, and room for its largest crate
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libasound2-dev libudev-dev cmake \
-            libxcursor-dev libxi-dev libxrandr-dev libxss-dev libxtst-dev
+            libxcursor-dev libxi-dev libxrandr-dev libxss-dev libxtst-dev \
+            libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libfontconfig-dev libvulkan-dev
           sudo fallocate -l 16G /swap-abi
           sudo chmod 600 /swap-abi
           sudo mkswap /swap-abi
@@ -100,7 +101,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends libasound2t64 libudev1 \
+          sudo apt-get install -y -qq --no-install-recommends libasound2t64 libudev1 libfontconfig1 libx11-xcb1 \
             mesa-vulkan-drivers libvulkan1 xvfb x11-utils libx11-6 libxcursor1 libxrandr2 libxi6 libxinerama1 \
             libxkbcommon0 libxkbcommon-x11-0 libgl1 libegl1 > /dev/null
           icd=$(find /usr/share/vulkan/icd.d -maxdepth 1 -name 'lvp_icd*.json' -print -quit)
