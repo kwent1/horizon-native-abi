@@ -264,6 +264,7 @@ fn bare(key: usize, invoke: Invoke) -> Module {
             invoke,
             revision: wire::REVISION,
             linked: OnceLock::new(),
+            packet_filters: OnceLock::new(),
             left_out: Mutex::default(),
             stopped: AtomicBool::new(false),
             clipboard: AtomicBool::new(false),

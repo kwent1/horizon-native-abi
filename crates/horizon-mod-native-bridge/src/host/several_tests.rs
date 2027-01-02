@@ -19,6 +19,7 @@ fn module(id: &str, invoke: Invoke, import: &str) -> Module {
             invoke,
             revision: wire::REVISION,
             linked,
+            packet_filters: OnceLock::new(),
             left_out: Mutex::default(),
             stopped: AtomicBool::new(false),
             clipboard: AtomicBool::new(false),

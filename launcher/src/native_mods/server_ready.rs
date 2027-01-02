@@ -62,13 +62,18 @@ pub(super) fn check_input_path(source: &Path, incoming: &Path) -> Result<(), Str
 }
 
 pub(super) fn check_manifest_sides(mods: &[Bundle]) -> Result<(), String> {
-    for bundle in mods {
-        if bundle.manifest.side == manifest::Side::Client {
-            return Err(trf(
-                "Native mod {mod} is client-only and cannot be used on a dedicated server.",
-                &[("mod", &bundle.manifest.id)],
-            ));
-        }
+    mods.iter()
+        .try_for_each(|bundle| check_manifest_side(&bundle.manifest))
+}
+
+/// The manifest side is independent of the two SDK artifact roles. BothOptional
+/// is usable on either side without imposing a network requirement on peers.
+pub(super) fn check_manifest_side(manifest: &manifest::Manifest) -> Result<(), String> {
+    if manifest.side == manifest::Side::Client {
+        return Err(trf(
+            "Native mod {mod} is client-only and cannot be used on a dedicated server.",
+            &[("mod", &manifest.id)],
+        ));
     }
     Ok(())
 }
@@ -730,7 +735,10 @@ mod tests {
             dir: std::path::PathBuf::new(),
         }
         };
-        assert!(check_manifest_sides(&[bundle("both"), bundle("server")]).is_ok());
+        assert!(
+            check_manifest_sides(&[bundle("both"), bundle("both_optional"), bundle("server")])
+                .is_ok()
+        );
         assert!(check_manifest_sides(&[bundle("client")])
             .unwrap_err()
             .contains("example"));

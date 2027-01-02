@@ -7,6 +7,8 @@
     expect(dead_code, unused_imports, reason = "only a side uses them")
 )]
 use mod_api::wire;
+#[cfg(any(feature = "guest", feature = "host"))]
+mod packet_filters;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 #[cfg(feature = "guest")]

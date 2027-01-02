@@ -1021,8 +1021,13 @@ impl Cx {
             }
             if receiver == "WasmMod" && group == "Hooks" {
                 code.push_str(
-                    "fn listeners(&self) -> &'static [mod_api::Listener] { self.listeners }\n",
+                    "fn listeners(&self) -> &'static [mod_api::Listener] { self.listeners }\nfn client_packet_body_packets(&self) -> Option<&[String]> { self.selected_client_packets() }\n",
                 );
+                if native {
+                    // The C bridge reads both declared packet filters at attach, without calling the
+                    // module on every packet. Legacy guests without selections remain unfiltered.
+                    code.push_str("fn serverbound_packet_body_packets(&self) -> Option<&'static [&'static str]> { self.selected_serverbound_packets() }\n");
+                }
             }
             for (id, m) in surface
                 .methods

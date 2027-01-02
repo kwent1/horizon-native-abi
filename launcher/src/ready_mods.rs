@@ -51,6 +51,7 @@ pub(super) fn rows(home: &Path, tag: Option<&str>) -> Vec<ModRow> {
                 kind: Some((ModKind::Ready, installed.id.clone())),
                 required_by: Vec::new(),
                 missing_deps: Vec::new(),
+                stamp: None, // Only the WebAssembly refusal cache uses this stamp.
                 ready: Some(Arc::new(ReadyRow {
                     held: held
                         .iter()

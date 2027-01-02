@@ -674,6 +674,8 @@ pub struct Knock {
 pub struct ArmorWeapon {
     pub stack: crate::items::ItemStack,
     pub enchantments: std::sync::Arc<crate::enchant::Enchantments>,
+    /// The damaged player's level and position for enchantment requirements.
+    pub place: Box<horizon_world::loot::LootPlace>,
     /// The causing and direct entity's type id: one entity swung.
     pub attacker: String,
     /// `DamageSource.isDirect`: the causing entity swung itself.
@@ -760,6 +762,9 @@ pub type Held = [Option<crate::items::ItemStack>; 2];
 pub struct Attack {
     /// The attacking entity's id, 0 for none.
     pub attacker: i32,
+    /// The attacker is a creative player (`DamageSource.isCreativePlayer`): its hits get past a
+    /// victim's `Invulnerable` flag.
+    pub creative_player: bool,
     /// The living cause resolved by the level for an explicit source.
     /// Unlike `player_uuid`, this also identifies guests and non-player mobs.
     pub living_cause: Option<crate::mobs::Who>,
@@ -772,11 +777,16 @@ pub struct Attack {
     pub projectile_is_arrow: bool,
     /// `LargeFireball`, not the small fireball that shares its damage type.
     pub projectile_is_large_fireball: bool,
+    /// Whether that actual projectile extends `AbstractThrownPotion`.
+    pub projectile_is_potion: bool,
     /// An explicit direct entity can be living without being the causing one.
     pub direct_is_living: bool,
     /// An explicitly supplied direct entity, including 0 for no direct entity.
     /// None uses the normal melee/projectile factory rules.
     pub direct: Option<i32>,
+    /// The explicit damage type's `#no_hurt_sound` membership. Several command
+    /// types share a combat kind, so that kind alone cannot answer the question.
+    pub explicit_no_hurt_sound: Option<bool>,
     /// `DamageSource.getSourcePosition`, as supplied by the hit's factory.
     pub position: Option<[f64; 3]>,
     /// An arrow's fired-from weapon or a thrown trident's complete stack.
@@ -793,13 +803,16 @@ pub struct Attack {
 /// The attack of a hit nobody started: environment damage, falls, a level built outside a hit.
 pub static NO_ATTACK: Attack = Attack {
     attacker: 0,
+    creative_player: false,
     living_cause: None,
     projectile: None,
     projectile_entity: None,
     projectile_is_arrow: false,
     projectile_is_large_fireball: false,
+    projectile_is_potion: false,
     direct_is_living: false,
     direct: None,
+    explicit_no_hurt_sound: None,
     position: None,
     projectile_weapon: None,
     player_uuid: None,
@@ -1980,6 +1993,7 @@ impl<'a> ArmorWorld for Environment<'a> {
             // `Enchantment.damageContext`: ORIGIN is the victim's (the
             // player's) position.
             origin: Some(self.victim.position),
+            place: Some(&weapon.place),
             ..Default::default()
         };
         Ok(weapon.enchantments.modify_value(
@@ -2454,6 +2468,10 @@ impl HurtWorld for Environment<'_> {
     /// `Player.playSound` leaves the player itself out: others hear this one.
     /// `hurtServer` plays it whether or not the item blocking stopped the hit.
     fn hurt_sound(&mut self, _: &mut State) -> io::Result<()> {
+        // LivingEntity.getHurtSoundForDamage can leave makeSound with no sound.
+        if self.source.in_tag("minecraft:no_hurt_sound") {
+            return Ok(());
+        }
         let sound = hurt_sound(&self.source.definition().effects);
         self.events.push(MotionEvent::HurtSound(sound));
         self.phase("hurt-sound")

@@ -225,6 +225,196 @@ fn a_mod_stays_out_when_its_file_changed_or_its_permission_is_gone() {
 }
 
 #[test]
+fn picker_admits_exact_trusted_ready_packages_without_needing_a_native_build() {
+    use crate::browser::horizon::wanted::Wanted;
+
+    let mut home = Home::new();
+    let base = home.path().join("horizon-mods/base");
+    fs::create_dir_all(&base).unwrap();
+    let manifest = |id| {
+        format!(
+            "id = \"{id}\"\nname = \"Base\"\nversion = \"1.0.0\"\napi = \"0.2\"\ncapabilities = [\"registries\"]\n"
+        )
+    };
+    fs::write(base.join("horizon-mod.toml"), manifest("base")).unwrap();
+    java::set_enabled(home.path(), "base", true).unwrap();
+    let deps = "[dependencies]\nbase = \"^1\"\n";
+    let first = home.add("ready", "1.0.0", deps);
+
+    // Packages and switches are real; the explicit reply describes a candidate
+    // executable's reported ABI support, not a test launch of that executable.
+    let snapshot = Wanted::read_with(home.path(), || Ok(home.settings.clone())).unwrap();
+    assert!(!snapshot.empty());
+    assert!(!snapshot.native());
+    let candidate = |bridge, target, api: Option<serde_json::Value>| {
+        let mut reply = serde_json::json!({
+            "content": {"native_abi": {"bridge": [bridge], "target": target}}
+        });
+        if let Some(api) = api {
+            reply["content"]["mod"] = serde_json::json!({"api": api});
+        }
+        PickerGame::from_reply(&reply)
+    };
+    let api = || Some(serde_json::json!(["0.2"]));
+    assert_eq!(
+        snapshot.ready_fits_for_game(&candidate(1, HERE, api())),
+        Ok(true)
+    );
+    assert_eq!(
+        snapshot.ready_fits_for_game(&candidate(1, ARM, api())),
+        Ok(false)
+    );
+    assert_eq!(
+        snapshot.ready_fits_for_game(&candidate(2, HERE, api())),
+        Ok(false)
+    );
+    assert_eq!(
+        snapshot.ready_fits_for_game(&PickerGame::from_reply(
+            &serde_json::json!({"content": {"mod": {"api": ["0.2"]}}})
+        )),
+        Ok(false)
+    );
+    assert_eq!(
+        snapshot.ready_fits_for_game(&candidate(1, HERE, Some(serde_json::json!(["9.9"])))),
+        Ok(false)
+    );
+    for unsupported in [
+        None,
+        Some(serde_json::json!("0.2")),
+        Some(serde_json::json!([1])),
+    ] {
+        assert!(snapshot
+            .ready_fits_for_game(&candidate(1, HERE, unsupported))
+            .is_err());
+    }
+    assert!(snapshot
+        .ready_fits_for_game(&PickerGame::unknown())
+        .is_err());
+    assert!(Wanted::read_with(home.path(), || Ok(Settings::default())).is_err());
+
+    java::set_enabled(home.path(), "base", false).unwrap();
+    assert!(Wanted::read_with(home.path(), || Ok(home.settings.clone())).is_err());
+    java::set_enabled(home.path(), "base", true).unwrap();
+
+    // No duplicate id in the ordinary and Ready inventories.
+    let duplicate = home.path().join("horizon-mods/ready");
+    fs::create_dir_all(&duplicate).unwrap();
+    fs::write(duplicate.join("horizon-mod.toml"), manifest("ready")).unwrap();
+    assert!(Wanted::read_with(home.path(), || Ok(home.settings.clone())).is_err());
+    fs::remove_dir_all(duplicate).unwrap();
+
+    // A same-version replacement is still a different exact file.
+    let replacement = home.package("ready", "1.0.0", &[HERE], &format!("{deps}# changed\n"));
+    let offer = home.offer(&replacement).unwrap();
+    assert_ne!(offer.sha256, first.current.sha256);
+    home.allow("ready", &offer.sha256);
+    let second = install(&offer, &home.settings).unwrap();
+    let updated = Wanted::read_with(home.path(), || Ok(home.settings.clone())).unwrap();
+    assert_ne!(snapshot.files, updated.files);
+    assert!(!updated.native());
+    drop(snapshot);
+    drop(updated);
+
+    let current = home.path().join(second.file());
+    let mut changed = fs::read(&current).unwrap();
+    changed[0] ^= 1;
+    fs::write(&current, &changed).unwrap();
+    assert!(Wanted::read_with(home.path(), || Ok(home.settings.clone())).is_err());
+    fs::remove_file(current).unwrap();
+    assert!(Wanted::read_with(home.path(), || Ok(home.settings.clone())).is_err());
+
+    let record = home.path().join(DIR).join("ready").join(RECORD);
+    fs::write(&record, b"malformed").unwrap();
+    assert!(Wanted::read_with(home.path(), || Ok(home.settings.clone())).is_err());
+    fs::remove_file(record).unwrap();
+    assert!(Wanted::read_with(home.path(), || Ok(home.settings.clone())).is_err());
+
+    // Turning the missing Ready package off leaves the ordinary choice intact.
+    java::set_enabled(home.path(), "ready", false).unwrap();
+    let ordinary = Wanted::read_with(home.path(), || Ok(home.settings.clone())).unwrap();
+    assert!(!ordinary.empty());
+    assert!(!ordinary.native());
+    assert_eq!(
+        ordinary.ready_fits_for_game(&PickerGame::unknown()),
+        Ok(true)
+    );
+}
+
+/// A real bounded launch-API probe, using only a tiny benign fixture executable.
+/// The display cache may have an answer for these exact metadata; it must not
+/// turn the version picker's fresh incompatible answer into a compatible one.
+#[cfg(unix)]
+#[test]
+fn picker_rechecks_replaced_games_even_with_the_old_length_and_mtime() {
+    use crate::browser::horizon::wanted::Wanted;
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut home = Home::new();
+    home.add("ready", "1.0.0", "");
+    let snapshot = Wanted::read_with(home.path(), || Ok(home.settings.clone())).unwrap();
+    let program = home.path().join("candidate");
+    let fixture = |bridge, api| {
+        format!(
+            "#!/bin/sh\n[ \"$1\" = \"--launch-api\" ] || exit 1\nprintf '%s\\n' '{{\"content\":{{\"mod\":{{\"api\":[\"{api}\"]}},\"native_abi\":{{\"bridge\":[{bridge}],\"target\":\"{HERE}\"}}}}}}'\n"
+        )
+    };
+    fs::write(&program, fixture(1, "0.2")).unwrap();
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+    let before = fs::metadata(&program).unwrap();
+    // Populate the separate fast UI memo before testing the strict path.
+    assert_eq!(Game::ask(&program), game(HERE));
+    assert_eq!(
+        snapshot.ready_fits_for_game(&PickerGame::ask_current(&program)),
+        Ok(true)
+    );
+
+    fs::write(&program, fixture(2, "0.2")).unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&program)
+        .unwrap()
+        .set_modified(before.modified().unwrap())
+        .unwrap();
+    let after = fs::metadata(&program).unwrap();
+    assert_eq!(after.len(), before.len());
+    assert_eq!(after.modified().unwrap(), before.modified().unwrap());
+    let current = PickerGame::ask_current(&program);
+    assert_eq!(
+        current.game,
+        Game::Opens(Support {
+            bridge: vec![2],
+            target: HERE.into(),
+        })
+    );
+    assert_eq!(
+        current.content_api.as_deref(),
+        Some(&["0.2".to_owned()][..])
+    );
+    assert_eq!(snapshot.ready_fits_for_game(&current), Ok(false));
+
+    // Same bridge and platform now, but the game's content manifest API differs.
+    fs::write(&program, fixture(1, "9.9")).unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&program)
+        .unwrap()
+        .set_modified(before.modified().unwrap())
+        .unwrap();
+    let after = fs::metadata(&program).unwrap();
+    assert_eq!(after.len(), before.len());
+    assert_eq!(after.modified().unwrap(), before.modified().unwrap());
+    let current = PickerGame::ask_current(&program);
+    assert_eq!(current.game, game(HERE));
+    assert_eq!(snapshot.ready_fits_for_game(&current), Ok(false));
+
+    fs::remove_file(&program).unwrap();
+    assert_eq!(PickerGame::ask_current(&program), PickerGame::unknown());
+    assert!(snapshot
+        .ready_fits_for_game(&PickerGame::unknown())
+        .is_err());
+}
+
+#[test]
 fn a_mod_can_be_allowed_again_from_its_installed_file() {
     let mut home = Home::new();
     home.add("hello", "1.0.0", "");

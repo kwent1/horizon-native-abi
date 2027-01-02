@@ -62,6 +62,7 @@ fn nested_calls_keep_their_buffers() {
             invoke: guest,
             revision: wire::REVISION,
             linked,
+            packet_filters: OnceLock::new(),
             left_out: Mutex::default(),
             stopped: AtomicBool::new(false),
             clipboard: AtomicBool::new(false),

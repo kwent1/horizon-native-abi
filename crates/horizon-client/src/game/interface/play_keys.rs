@@ -56,6 +56,11 @@ impl Game<'_> {
         // `CreativeModeInventoryScreen.keyPressed` clears `ignoreTextInput` on
         // every key, before it decides anything.
         self.creative_ignore_text = false;
+        // Vanilla's screen is the loading screen here, so the key is that
+        // screen's: no mapping clicks, and it does not close on Escape.
+        if self.loading_screen_up() && key != KeyCode::F11 {
+            return Ok(false);
+        }
         if self.sleeping.is_some()
             && self.screen == Screen::Playing
             && !matches!(
@@ -131,6 +136,7 @@ impl Game<'_> {
                 Screen::DebugOptions => self.close_debug_options(),
                 Screen::Mod => self.close_mod_screen(),
                 Screen::HudEditor => self.close_hud_editor(),
+                Screen::TouchEditor => self.close_touch_editor(),
             },
             // `checkHotbarKeyPressed`: the keys the controls bind to the off
             // hand and the hotbar slots, so a rebound key swaps instead of
@@ -204,11 +210,11 @@ impl Game<'_> {
                 // an active use in the same tick.
                 self.release_use_for_keybind_screen();
             }
-            // key.socialInteractions (Gui.handleKeybinds): only on a server; in single player
+            // key.otherPlayers (Gui.handleKeybinds): only on a server; in single player
             // the action bar says so, and the narrator.
             KeyCode::KeyP if self.screen == Screen::Playing && !self.is_multiplayer_server() => {
                 let message = horizon_client::text::Text::translate(
-                    "multiplayer.socialInteractions.not_available",
+                    "multiplayer.other_players.not_available",
                     &[],
                 );
                 self.titles.set_overlay(message.clone(), false);
@@ -348,8 +354,8 @@ impl Game<'_> {
     }
 
     /// Handle a hotbar number key (`0..9`) while playing. Physical/gamepad presses queue into
-    /// `physical_hotbar_presses` (ascending `0..9`, once per key per tick), while a mod's
-    /// `ClientHost::click_mapping` (`mod_hotbar_click`) queues into `hotbar_presses` (FIFO,
+    /// the physical queue (ascending `0..9`, once per key per tick), while a mod's
+    /// `ClientHost::click_mapping` queues mod presses (FIFO,
     /// 64/drain, 1,024 max).
     fn press_hotbar_slot(&mut self, slot: usize) {
         // Minecraft.handleKeybinds: a spectator's number keys drive
@@ -361,16 +367,8 @@ impl Game<'_> {
             self.spectator_hotbar_key(slot as i32);
         } else if self.creative && (load || self.mapped_key_down("key.saveToolbarActivator")) {
             self.hotbar_load_or_save(slot, load);
-        } else if self.mod_hotbar_click {
-            self.hotbar_presses.push((self.hotbar_seq, slot));
-            self.hotbar_seq += 1;
         } else {
-            let before = self.physical_hotbar_presses.count(slot);
-            self.physical_hotbar_presses.push(slot);
-            if self.physical_hotbar_presses.count(slot) > before {
-                self.physical_hotbar_stamps[slot].push_back(self.hotbar_seq);
-                self.hotbar_seq += 1;
-            }
+            self.hand_input.hotbar.press(slot);
         }
     }
     /// handlePlayerAction SWAP_ITEM_WITH_OFFHAND for the window's own player

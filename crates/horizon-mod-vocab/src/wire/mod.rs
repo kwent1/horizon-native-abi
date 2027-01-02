@@ -116,7 +116,7 @@ protocol! {
 ///
 /// 1. `11cd4438` (2026-12-06), 2. `7ec3f5b4` (2026-12-13), 3. `c666da0c` (2026-12-19),
 /// 4. `fe2aeab5` (2026-12-23), 5. `0342a42b` (2026-12-25), 6. `050b3041` (2026-12-27),
-/// 7. `a397caea` (2026-12-28), 8. the next one
+/// 7. `a397caea` (2026-12-28), 8. `fbf1ec3b` (2026-12-29), 9. the next one
 ///
 /// Native libraries (`horizon-mod-native-bridge`) were compiled with 8 already and name their
 /// revision, so a mark added now takes 9.
@@ -125,7 +125,7 @@ protocol! {
 /// mod's own (`horizon-mod-wasm`'s `calls`), so a wrong mark refuses a mod instead of misreading it.
 // hidden: transport plumbing used by the Wire derive.
 #[doc(hidden)]
-pub const REVISION: u32 = 8;
+pub const REVISION: u32 = 9;
 
 /// [`INIT`]'s input.
 // hidden: transport plumbing used by generated boundary code.

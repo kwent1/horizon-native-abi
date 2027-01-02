@@ -1,6 +1,13 @@
 //! Horizon's mod files (`docs/modding/src/how-to/content-mods.md`): content mods (`.hmod`: blocks, items, data and
 //! assets, no code), modpacks and, with `index`, the mod registry's index. Code mods are
 //! native (docs/modding/src/how-to/native-mods.md).
+/// Per-mod limits shared by the config file service and modpack defaults.
+pub const CONFIG_BYTES_MAX: u64 = 32 << 20;
+/// Files and directories combined, including the mod's own directory. Bulk data
+/// (`horizon-mod-data/<id>/`) has the same limit, counted on its own.
+pub const CONFIG_ENTRIES_MAX: usize = 4096;
+pub const DATA_ENTRIES_MAX: usize = 4096;
+
 #[cfg(not(target_arch = "wasm32"))]
 pub mod abi;
 pub mod content;

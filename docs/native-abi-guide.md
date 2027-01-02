@@ -32,8 +32,11 @@ others are. Your source can also be built in more than one way: the hooks are th
 mod.
 
 `side` in the manifest is where the mod runs: `client` on the player's side, `server` on a dedicated server and in
-singleplayer worlds, `both` on the two, and then players need it to join. The launcher installs only client mods so far.
-Start the others by hand, as in [Test it](#test-it).
+singleplayer worlds, and `both` on both installations when players need the mod to join. SDK revision 9 also
+supports `both_optional`: it may run on either installation without requiring the peer to install it. It cannot
+declare registry content that every client must have or require a typed payload in either direction. Existing
+mods need not be rebuilt to keep their existing side. The launcher installs only client mods so far. Start the
+other sides by hand, as in [Test it](#test-it).
 
 There is no silent fallback. If a ready-made mod doesn't load, the game says why and starts without it. It doesn't
 compile your source or look for another version.

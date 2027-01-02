@@ -334,3 +334,121 @@ fn macos_takes_one_processor_and_apple_silicon_needs_a_signature() {
     let error = pack(APPLE, stuck).unwrap_err();
     assert!(error.contains("no code signature"), "{error}");
 }
+
+fn sided_manifest(side: &str) -> String {
+    MANIFEST_TEXT.replace(
+        "side = 'client'",
+        &format!("side = '{side}'\nnamespaces = ['extra']"),
+    )
+}
+
+fn content_file(project: &Project, path: &str, data: &[u8]) {
+    let path = project.0.path().join(path);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, data).unwrap();
+}
+
+#[test]
+fn compatible_sides_keep_the_exact_manifest_library_and_vanilla_data() {
+    let image = so();
+    let libraries = BTreeMap::from([(LINUX.into(), image.clone())]);
+    for side in ["client", "server", "both", "both_optional"] {
+        let project = Project::new();
+        let text = sided_manifest(side);
+        let recipe = "data/extra/recipe/gem.json";
+        content_file(
+            &project,
+            recipe,
+            br#"{"type":"minecraft:crafting_shapeless"}"#,
+        );
+        // Server and optional peers can't rely on a client having this item. The other
+        // sides retain the ordinary registry-content behavior of the package format.
+        let item = "data/extra/horizon/item/gem.json";
+        if matches!(side, "client" | "both") {
+            content_file(&project, item, br#"{"template":"minecraft:diamond"}"#);
+        }
+        pack_to(
+            project.0.path(),
+            &text,
+            &libraries,
+            false,
+            &project.output(),
+        )
+        .unwrap();
+        let mut package = AbiPackage::open(&project.output()).unwrap();
+        assert_eq!(package.manifest_text(), text);
+        assert_eq!(package.digest(LINUX).unwrap(), sha256(&image));
+        assert_eq!(package.library(LINUX).unwrap(), image);
+        let names = names_in(&mut package);
+        assert!(names.iter().any(|name| name == recipe));
+        assert!(
+            names
+                .iter()
+                .any(|name| name == "assets/probe/lang/en_us.json")
+        );
+        assert_eq!(
+            names.iter().any(|name| name == item),
+            matches!(side, "client" | "both")
+        );
+    }
+}
+
+#[test]
+fn registry_files_refuse_server_and_optional_abi_on_both_author_and_player() {
+    let libraries = BTreeMap::from([(LINUX.into(), so())]);
+    for side in ["server", "both_optional"] {
+        let text = sided_manifest(side);
+        for member in [
+            "data/probe/horizon/item/gem.json",
+            "data/extra/horizon/future/new.json",
+        ] {
+            let project = Project::new();
+            pack_to(
+                project.0.path(),
+                &text,
+                &libraries,
+                false,
+                &project.output(),
+            )
+            .unwrap();
+            let expected = format!(
+                "probe: a side = \"{side}\" mod carries {member}, which every client must have; declare side = \"both\""
+            );
+            // Neither side needs to parse the declared content; even a new kind must refuse.
+            let bytes = b"not JSON";
+            content_file(&project, member, bytes);
+            assert_eq!(
+                pack(project.0.path(), &text, &libraries, false)
+                    .unwrap_err()
+                    .to_string(),
+                expected
+            );
+            let unpublished = project.0.path().join("refused.hmod");
+            assert_eq!(
+                pack_to(project.0.path(), &text, &libraries, false, &unpublished)
+                    .unwrap_err()
+                    .to_string(),
+                expected
+            );
+            assert!(!unpublished.exists());
+            // A package supplied independently of our writer must get the same refusal,
+            // before its library can be extracted, much less attached to the game.
+            let archive = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(project.output())
+                .unwrap();
+            let mut zip = zip::ZipWriter::new_append(archive).unwrap();
+            zip.start_file(member, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(bytes).unwrap();
+            drop(zip.finish().unwrap());
+            let cache = project.0.path().join("cache");
+            let error = AbiPackage::open(&project.output())
+                .and_then(|mut package| package.extract(LINUX, &cache))
+                .unwrap_err();
+            assert_eq!(error.to_string(), expected);
+            assert!(!cache.exists());
+        }
+    }
+}

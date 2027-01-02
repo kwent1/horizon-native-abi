@@ -817,10 +817,17 @@ fn dedicated_binding() -> Option<ServerBinding> {
 }
 
 fn compiled_for_server(name: &str) -> (PathBuf, Vec<PathBuf>, BTreeSet<std::ffi::OsString>) {
+    compiled_for_server_side(name, "both")
+}
+
+fn compiled_for_server_side(
+    name: &str,
+    side: &str,
+) -> (PathBuf, Vec<PathBuf>, BTreeSet<std::ffi::OsString>) {
     let (folder, libraries, game) = compiled(name);
     let manifest = folder.join(super::super::NATIVE_MANIFEST);
     let text = fs::read_to_string(&manifest).unwrap();
-    fs::write(&manifest, format!("side='both'\n{text}")).unwrap();
+    fs::write(&manifest, format!("side='{side}'\n{text}")).unwrap();
     (folder, libraries, game)
 }
 
@@ -858,7 +865,9 @@ fn new_server_and_legacy_client_slots_coexist_without_cross_role_fallback() {
     let Some(binding) = dedicated_binding() else {
         return;
     };
-    let (folder, compiled, game) = compiled_for_server("ready-server-coexist");
+    // An optional-both package may ship both roles, never use one in place of the other.
+    let (folder, compiled, game) =
+        compiled_for_server_side("ready-server-coexist", "both_optional");
     let bundle = super::super::bundle_in(&folder).unwrap().unwrap();
     let root = folder.parent().unwrap();
     let client = packed(&folder, &compiled, &game, false);

@@ -51,8 +51,12 @@ bridge = 1
 `bridge` is the revision of the native bridge, which is 1 today. A mod with `[abi]` uses the mod API only, so it has no
 `[native]`, `[wasm]`, `[[internals]]`, `[[jar]]` or `builtin`. Its side follows the ordinary manifest:
 `client` is local to the player's game, `server` runs on a dedicated or integrated server without requiring joining
-clients to carry it, and `both` is required on both installations. The normal restrictions on a server-only mod's
-client hooks and registrations still apply.
+clients to carry it, and `both` is required on both installations. To declare `both_optional`, use SDK v9 or later:
+the mod can run on either installation without requiring the other to have it. Existing packages using the original
+sides do not need rebuilding for this change. Neither `server` nor `both_optional` may declare registry content
+that every client needs. A `server` mod must not listen to client-only hooks or send required payloads to clients;
+a `both_optional` mod may use client hooks, but its typed payloads must be optional in both directions.
+See [mod sides and joining](modding/src/how-to/content-mods.md) for the full rules.
 
 A mod that reads or writes the player's clipboard adds `clipboard = true` under `[abi]`. Without it a read answers
 `None` and a write `false`. With it the game's own rule stays: only while a key, mouse or typed-text event is handled.

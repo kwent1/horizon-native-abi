@@ -99,7 +99,7 @@ horizon-launcher native-build server-dist --version TAG --server-output /path/to
 
 The dedicated server accepts only the matching `-server` records. An integrated
 client/server installation still uses the client slot, independently of whether the
-manifest says `side = "both"` or `side = "server"`. A client-only native package
+manifest says `side = "both"`, `side = "server"`, or (since SDK revision 9) `side = "both_optional"`. A client-only native package
 is refused on a dedicated server. No missing image, stale compiler/SDK/profile,
 wrong role, mismatched dependency or unsupported combination is retried through
 Rust, a linker, or source tools in strict mode. Even without the explicit flag,

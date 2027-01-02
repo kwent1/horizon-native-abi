@@ -240,3 +240,107 @@ fn mods_of_other_revisions_or_transports_are_refused_with_the_reason() {
     let transport = connect(transport).err().unwrap();
     assert!(transport.contains("transport"), "{transport}");
 }
+
+/// Simulates an independently compiled guest's load calls, not the game-side selection decoder.
+/// In particular the v8 guest will refuse if a newer host ever asks it the new query.
+#[test]
+fn packet_selection_query_is_required_only_for_subscribed_v9_guests() {
+    #[derive(Clone, Copy)]
+    struct Behavior {
+        revision: u32,
+        subscribed: bool,
+        reply: Option<&'static [u8]>,
+    }
+    thread_local! {
+        static BEHAVIOR: Cell<Behavior> = const { Cell::new(Behavior { revision: 8, subscribed: false, reply: None }) };
+        static QUERIES: Cell<u32> = const { Cell::new(0) };
+        static REPLY: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+    }
+    unsafe extern "C" fn answer(
+        _: u64,
+        _: Option<Serve>,
+        id: u32,
+        input: Bytes,
+        out: *mut Bytes,
+    ) -> i32 {
+        contain(|| {
+            let Behavior {
+                revision,
+                subscribed,
+                reply,
+            } = BEHAVIOR.get();
+            if input.len != 0 || out.is_null() {
+                return Err(BAD_CALL);
+            }
+            let mut encoded = Writer::for_revision(revision);
+            if id == wire::CALLS {
+                let calls = table(&wire::layouts_of(revision, mod_api::native_call_layouts));
+                encoded.put(&calls);
+            } else if id == boundary::SUBSCRIBED {
+                let names: wire::SubscribedAnswer = if subscribed {
+                    vec![
+                        ("client_packet_body".to_owned(), 0, false),
+                        ("serverbound_packet_body".to_owned(), 7, false),
+                    ]
+                } else {
+                    Vec::new()
+                };
+                encoded.put(&names);
+            } else if id == packet_filters::QUERY {
+                QUERIES.set(QUERIES.get() + 1);
+                encoded.put_bytes(reply.ok_or(REFUSED)?);
+            } else {
+                return Err(REFUSED);
+            }
+            REPLY.with_borrow_mut(|bytes| {
+                *bytes = encoded.into_bytes();
+                // SAFETY: the host lends the checked output slot; the fixture keeps the reply.
+                unsafe { out.write_unaligned(Bytes::new(bytes)?) };
+                Ok(())
+            })
+        })
+    }
+    let load = |revision, subscribed, reply| {
+        QUERIES.set(0);
+        BEHAVIOR.set(Behavior {
+            revision,
+            subscribed,
+            reply,
+        });
+        let descriptor = Descriptor {
+            invoke: Some(answer),
+            ..descriptor(revision)
+        };
+        Module::connect(descriptor, b"old", "packet_peer")
+    };
+    for (revision, subscribed) in [(8, true), (9, false)] {
+        let module = load(revision, subscribed, None).unwrap();
+        assert_eq!(QUERIES.get(), 0);
+        assert!(module.client_packet_body_packets().is_none());
+        assert!(module.serverbound_packet_body_packets().is_none());
+    }
+    // None and empty are distinct, independently in either direction.
+    for (reply, client_empty, server_empty) in [
+        (&[0, 0][..], false, false),
+        (&[1, 0, 0, 0, 0, 0][..], true, false),
+        (&[0, 1, 0, 0, 0, 0][..], false, true),
+    ] {
+        let module = load(9, true, Some(reply)).unwrap();
+        assert_eq!(QUERIES.get(), 1);
+        assert_eq!(
+            module.client_packet_body_packets().map(<[_]>::len),
+            client_empty.then_some(0)
+        );
+        assert_eq!(
+            module.serverbound_packet_body_packets().map(<[_]>::len),
+            server_empty.then_some(0)
+        );
+    }
+    for bad in [None, Some(&[][..]), Some(&[0, 2][..]), Some(&[0, 0, 1][..])] {
+        let error = load(9, true, bad)
+            .err()
+            .expect("no silent wildcard fallback");
+        assert!(error.contains("packet-body selection"), "{error}");
+        assert_eq!(QUERIES.get(), 1);
+    }
+}

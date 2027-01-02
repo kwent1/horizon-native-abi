@@ -1,5 +1,6 @@
 //! Structure templates, processors and placement shared by template features
 //! and structure pieces.
+pub mod corner_constraint;
 pub mod end_city;
 pub mod enhanced_terrain;
 pub mod features;
@@ -270,7 +271,7 @@ fn template_path(dir: &Path, id: &str) -> Option<PathBuf> {
 /// The template files and the ones loaded so far, shared by the resources and
 /// their lazy templates.
 struct TemplateStore {
-    registry: &'static BlockRegistry,
+    registry: BlockRegistry,
     transforms: Arc<StateTransforms>,
     dir: PathBuf,
     loaded: RwLock<HashMap<String, Arc<StructureTemplate>>>,
@@ -290,7 +291,7 @@ impl TemplateStore {
             },
         };
         let loaded = file
-            .and_then(|file| file.template(self.registry, &self.transforms))
+            .and_then(|file| file.template(&self.registry, &self.transforms))
             .inspect_err(|e| template_file::log_refusal(id, e))
             .ok();
         // StructureTemplateManager.getOrCreate: missing templates are empty.
@@ -349,7 +350,7 @@ impl std::fmt::Debug for LazyTemplate {
 /// Lazily loaded templates (`structure/<namespace>/<path>.nbt`, gzip NBT) and
 /// processor lists, shared by all generators of one resource bundle.
 pub struct StructureResources {
-    pub registry: &'static BlockRegistry,
+    pub registry: BlockRegistry,
     pub transforms: Arc<StateTransforms>,
     templates: Arc<TemplateStore>,
     pub processor_lists: BTreeMap<String, String>,
@@ -360,6 +361,7 @@ pub struct StructureResources {
     pub block_tags: BTreeMap<String, BTreeSet<String>>,
     /// The pool elements of saved jigsaw pieces, by their saved JSON ([`Self::saved_element`]).
     saved_elements: RwLock<HashMap<String, Arc<jigsaw::PoolElement>>>,
+    pool_element_types: Option<Arc<jigsaw::PoolElementTypes>>,
 }
 impl std::fmt::Debug for StructureResources {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -368,7 +370,7 @@ impl std::fmt::Debug for StructureResources {
 }
 impl StructureResources {
     pub fn new(
-        registry: &'static BlockRegistry,
+        registry: &BlockRegistry,
         transforms: StateTransforms,
         dir: &Path,
         processor_lists: BTreeMap<String, String>,
@@ -405,6 +407,10 @@ impl StructureResources {
             {
                 let mut wet = state.clone();
                 wet.properties.insert("waterlogged".into(), "true".into());
+                // CandleBlock and CampfireBlock.placeLiquid put the flame out.
+                if state.name.ends_with("candle") || state.name.ends_with("campfire") {
+                    wet.properties.insert("lit".into(), "false".into());
+                }
                 if let Some(wet) = registry.id(&wet) {
                     waterlogged.insert(id, wet);
                 }
@@ -412,10 +418,10 @@ impl StructureResources {
         }
         let transforms = Arc::new(transforms);
         Self {
-            registry,
+            registry: registry.clone(),
             transforms: transforms.clone(),
             templates: Arc::new(TemplateStore {
-                registry,
+                registry: registry.clone(),
                 transforms,
                 dir: dir.to_owned(),
                 loaded: RwLock::new(HashMap::new()),
@@ -430,7 +436,14 @@ impl StructureResources {
                 .map(|(k, v)| (k.clone(), v.iter().cloned().collect()))
                 .collect(),
             saved_elements: RwLock::default(),
+            pool_element_types: jigsaw::POOL_ELEMENT_TYPES.get().cloned(),
         }
+    }
+    /// Bind an explicit immutable codec snapshot when building a resource bundle.
+    pub fn with_pool_element_types(mut self, types: Arc<jigsaw::PoolElementTypes>) -> Self {
+        self.pool_element_types = Some(types);
+        self.saved_elements = RwLock::default();
+        self
     }
     /// The pool element a saved jigsaw piece names (`pool_element`), decoded once and shared by
     /// every piece that saved the same one. A village's houses all save the same few elements,
@@ -454,7 +467,7 @@ impl StructureResources {
         resources: BTreeMap<String, horizon_assets::resource_source::Resource>,
     ) -> Self {
         self.templates = Arc::new(TemplateStore {
-            registry: self.registry,
+            registry: self.registry.clone(),
             transforms: self.transforms.clone(),
             dir: self.templates.dir.clone(),
             loaded: RwLock::new(HashMap::new()),
@@ -501,7 +514,7 @@ impl StructureResources {
     pub fn processor_list(
         &self,
         json: &str,
-        bindings: &super::block_feature::FeatureBlockBindings<'_>,
+        bindings: &super::block_feature::FeatureBlockBindings,
     ) -> Result<ProcessorList, super::DecodeError> {
         ProcessorList::decode(json, self, bindings)
     }
@@ -512,8 +525,31 @@ impl StructureResources {
 
 #[cfg(test)]
 mod tests {
-    use super::template_path;
+    use super::{StateTransforms, StructureResources, template_path};
+    use crate::registry::{BlockRegistry, BlockStateId};
     use std::path::{Path, PathBuf};
+
+    #[test]
+    fn a_flooded_candle_goes_out() {
+        let (mut tag, _) = horizon_core::nbt::parse_snbt(
+            r#"{DataVersion:0,states:[
+            {id:"minecraft:candle",properties:{lit:"true",waterlogged:"false"}},
+            {id:"minecraft:candle",properties:{lit:"true",waterlogged:"true"}},
+            {id:"minecraft:candle",properties:{lit:"false",waterlogged:"true"}}],
+            defaults:{"minecraft:candle":0}}"#,
+        )
+        .unwrap();
+        *tag.get_mut("DataVersion").unwrap() = horizon_core::nbt::Tag::Int(crate::DATA_VERSION);
+        let registry = BlockRegistry::from_nbt(&tag).unwrap();
+        let resources = StructureResources::new(
+            &registry,
+            StateTransforms::default(),
+            Path::new("unused"),
+            Default::default(),
+            &Default::default(),
+        );
+        assert_eq!(resources.waterlogged[&BlockStateId(0)], BlockStateId(2));
+    }
 
     #[test]
     fn template_paths_stay_inside_the_template_root() {

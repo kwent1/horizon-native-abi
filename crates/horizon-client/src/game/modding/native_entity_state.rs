@@ -93,6 +93,14 @@ impl Game<'_> {
         }
     }
 
+    /// A player's pose and `getScale`, on either side. None for any other entity.
+    pub(super) fn native_player_pose_and_scale(&self, entity: EntityRef) -> Option<(Pose, f32)> {
+        match self.native_own_state_body(entity)? {
+            Body::Player(p) => Some((p.pose, p.scale)),
+            _ => None,
+        }
+    }
+
     fn native_target_body(&self, target: Target) -> Option<Body<'_>> {
         Some(match target {
             Target::Player => Body::Player(self.player.as_ref()?),
@@ -283,7 +291,13 @@ impl Game<'_> {
             | Target::Trident(id) => id,
             _ => return None,
         };
-        Some(self.portals.entities.get(&id).map_or(0, |p| p.cooldown))
+        Some(
+            self.portals
+                .level
+                .entities
+                .get(&id)
+                .map_or(0, |p| p.cooldown),
+        )
     }
     /// `Entity.setPortalCooldown`: writes the value `entity_portal_cooldown`
     /// reads, where that read keeps it — the level's portal state for the
@@ -316,7 +330,7 @@ impl Game<'_> {
                 {
                     return false;
                 }
-                self.portals.entities.entry(id).or_default().cooldown = ticks;
+                self.portals.level.entities.entry(id).or_default().cooldown = ticks;
                 true
             }
             Some(Target::Mob(id))
@@ -327,7 +341,7 @@ impl Game<'_> {
             | Some(Target::Tnt(id))
             | Some(Target::Rocket(id))
             | Some(Target::Trident(id)) => {
-                self.portals.entities.entry(id).or_default().cooldown = ticks;
+                self.portals.level.entities.entry(id).or_default().cooldown = ticks;
                 true
             }
             _ => false,
@@ -832,7 +846,7 @@ impl Game<'_> {
     }
     /// Locates a live mob by id without scanning `self.mobs` when the resident
     /// table or client mob index already points to its row.
-    fn native_mob_by_id(&self, id: u32) -> Option<&Mob> {
+    pub(super) fn native_mob_by_id(&self, id: u32) -> Option<&Mob> {
         use horizon_client::join_seq::residency::Kind;
         if let Some(at) = self
             .resident_entities
@@ -1372,6 +1386,7 @@ mod tests {
             assert_eq!(item.tick_count(game), Some(77));
 
             game.orbs.push(ExperienceOrb {
+                stuck: horizon_core::geometry::Vec3::ZERO,
                 attachment_lifetime: Default::default(),
                 fall_distance: 0.0,
                 rotation: [0.0, 0.0],
@@ -1457,6 +1472,7 @@ mod tests {
             game.spawn_item(ItemStack::new("minecraft:stone", 1), [0.0; 3], [0.0; 3], 0);
             let item = game.dropped[0].id;
             game.orbs.push(ExperienceOrb {
+                stuck: horizon_core::geometry::Vec3::ZERO,
                 attachment_lifetime: Default::default(),
                 fall_distance: 0.0,
                 rotation: [0.0, 0.0],
@@ -1593,7 +1609,7 @@ mod tests {
                 .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
             game.settings.simulation_distance = 4;
             game.settings.render_distance = 12;
-            let registry = game.pack.assets.registry;
+            let registry = &game.pack.assets.registry;
             let stone = registry.default_state("minecraft:stone").unwrap();
             let portal = registry.default_state("minecraft:nether_portal").unwrap();
             let zombie = game
@@ -2795,6 +2811,15 @@ mod pose_tests {
             );
             assert!((host_ref.eye_height(game).unwrap() - 0.4).abs() < 1e-5);
             assert!(game.player.as_ref().unwrap().held_pose);
+            // `Avatar.POSES` gives the swimming pose no vehicle attachment, at any scale.
+            let p = game.player.as_mut().unwrap();
+            assert_eq!(p.vehicle_attachment(), 0.0);
+            p.held_pose = false;
+            p.scale = 3.0;
+            assert!((p.vehicle_attachment() - 1.8).abs() < 1e-12);
+            p.held_pose = true;
+            assert_eq!(p.vehicle_attachment(), 0.0);
+            p.scale = 1.0;
 
             // Mob-only poses are refused on players without disturbing state.
             assert!(!host_ref.set_pose(game, Pose::Roaring, true));

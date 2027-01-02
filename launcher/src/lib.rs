@@ -2,6 +2,8 @@
 pub mod abi_mods;
 pub mod account;
 pub mod agents;
+#[cfg(target_os = "android")]
+pub mod android;
 pub mod backend;
 pub mod browser;
 pub mod build_import;
@@ -79,8 +81,6 @@ pub mod worlds;
 
 pub mod jars;
 
-#[cfg(target_os = "linux")]
-pub mod steam;
 pub mod storage;
 
 pub mod cache_cleanup;

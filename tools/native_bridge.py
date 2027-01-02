@@ -19,7 +19,7 @@ def manifest_bytes(path: Path) -> bytes:
     # It asks for the clipboard in its [abi] table.
     packaged = "abi" in manifest
     allowed = [["registries"]] if packaged else [[], ["clipboard"]]
-    sides = ("client", "server", "both") if packaged else ("client",)
+    sides = ("client", "server", "both", "both_optional") if packaged else ("client",)
     if (manifest.get("side") not in sides or manifest.get("capabilities") not in allowed
             or any(field in manifest for field in ("native", "wasm", "internals", "jar"))
             or manifest.get("builtin")):
