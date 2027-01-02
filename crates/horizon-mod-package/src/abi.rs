@@ -322,6 +322,14 @@ impl AbiPackage {
             return Err(AbiError::ManifestChanged);
         }
         check_names(&names, &manifest, &record)?;
+        // Decide from validated archive paths. An unrecognised or malformed registry file
+        // still requires every client; refuse before reading content or exposing a library.
+        if let Some(why) = crate::content::registry_side_refusal(
+            &manifest,
+            names.iter().map(|(name, _)| name.as_str()),
+        ) {
+            return Err(why.into());
+        }
         let icon = if names.iter().any(|(name, _)| name == "icon.png") {
             Some(Icon::parse(member(&mut zip, "icon.png", MAX_ICON as u64)?)?)
         } else {
@@ -588,6 +596,9 @@ pub fn pack(
         files.insert(path, bytes.clone());
     }
     let content = crate::Content::read(project, &manifest)?;
+    if let Some(why) = content.server_only_refusal(&manifest) {
+        return Err(why.into());
+    }
     let mut reader = content.reader()?;
     for name in &content.files {
         files.insert(name.clone(), reader.read(name)?);

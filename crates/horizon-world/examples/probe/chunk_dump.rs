@@ -2,7 +2,7 @@
 //!
 //! chunk_dump <client resource dir> <seed> <dimension> <x0,z0,x1,z1>...
 //! With HORIZON_SCAN set, one rectangle lists the structure starts in it.
-//! HORIZON_DATAPACKS names a world's datapacks folder of folder packs, each
+//! HORIZON_DATAPACKS names a world's datapacks folder, each folder or `.zip` pack
 //! enabled after vanilla in name order (tools/test_datapack_worldgen_parity.py).
 //! HORIZON_PRESET selects a world preset for noise generation (default
 //! minecraft:normal); HORIZON_FLAT still takes precedence.
@@ -162,7 +162,7 @@ fn datapacks(
     let mut packs: Vec<_> = fs::read_dir(dir)?
         .flatten()
         .map(|e| e.path())
-        .filter(|p| p.join("pack.mcmeta").exists())
+        .filter(|p| p.extension().is_some_and(|e| e == "zip") || p.join("pack.mcmeta").exists())
         .collect();
     packs.sort();
     let preset_file = preset.map(|id| {
@@ -217,9 +217,9 @@ impl OldChunk for OldView<'_> {
                 | "minecraft:lava"
         )
     }
-    fn noise_biome(&self, qx: i32, qy: i32, qz: i32) -> BiomeId {
+    fn column_biome(&self, x: i32, qy: i32, z: i32) -> BiomeId {
         self.0
-            .biome_id_at(self.1.x * 16 + qx * 4, qy * 4, self.1.z * 16 + qz * 4)
+            .biome_id_at(self.1.x * 16 + (x & !3), qy * 4, self.1.z * 16 + (z & !3))
     }
 }
 impl OldWorld for OldChunks {

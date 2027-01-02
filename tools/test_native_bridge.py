@@ -50,9 +50,13 @@ class PackageTests(unittest.TestCase):
             self.manifest.write_bytes(b'side="client"\ncapabilities=[]\n' + data)
             with self.assertRaises(ValueError):
                 native_bridge.wrap(self.mod, self.manifest, self.output)
-        self.manifest.write_bytes(b'side="server"\ncapabilities=[]\n')
-        with self.assertRaises(ValueError):
-            native_bridge.wrap(self.mod, self.manifest, self.output)
+        for side in ("server", "both", "both_optional"):
+            with self.subTest(side=side):
+                self.manifest.write_bytes(f'side="{side}"\ncapabilities=[]\n'.encode())
+                with self.assertRaisesRegex(ValueError, "side: client"):
+                    native_bridge.wrap(self.mod, self.manifest, self.output)
+                with self.assertRaisesRegex(ValueError, "side: client"):
+                    native_bridge.stage(self.manifest, self.manifest, self.output)
         self.assertFalse(self.output.exists())
 
     def test_a_package_manifest_is_wrapped_but_not_staged(self):
@@ -66,7 +70,7 @@ class PackageTests(unittest.TestCase):
             native_bridge.wrap(self.mod, self.manifest, self.root / "bare")
 
     def test_sided_abi_manifests_only_go_into_packages(self):
-        for side in ("server", "both"):
+        for side in ("client", "server", "both", "both_optional"):
             self.manifest.write_bytes(
                 f'side="{side}"\ncapabilities=["registries"]\n[abi]\nbridge=1\n'.encode()
             )
@@ -75,6 +79,16 @@ class PackageTests(unittest.TestCase):
             self.assertEqual((output / "native-c.toml").read_bytes(), self.manifest.read_bytes())
             with self.assertRaisesRegex(ValueError, "pack-abi"):
                 native_bridge.stage(self.manifest, self.manifest, self.root / "staged")
+
+    def test_both_optional_does_not_add_other_permissions_or_sides(self):
+        for side, capability in (("both_optional", "clipboard"), ("optional", "registries")):
+            with self.subTest(side=side, capability=capability):
+                self.manifest.write_bytes(
+                    f'side="{side}"\ncapabilities=["{capability}"]\n[abi]\nbridge=1\n'.encode()
+                )
+                with self.assertRaisesRegex(ValueError, "API-only manifest"):
+                    native_bridge.wrap(self.mod, self.manifest, self.output)
+                self.assertFalse(self.output.exists())
 
     def test_staging_validates_header_and_binds_digest(self):
         dll = self.root / "probe.dll"

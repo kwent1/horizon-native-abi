@@ -1519,10 +1519,10 @@ pub(super) fn registered_worldgen_trace() -> Vec<String> {
         }
     }
 
-    let placement = mod_api::__private::structure_placement_type_declarations()
-        .iter()
-        .find(|p| p.id.as_ref() == "shape_probe:shape_config_placement")
+    let (id, placement) = mod_api::__private::structure_placement_type_declarations()
+        .find(|(_, declaration)| declaration.id.as_ref() == "shape_probe:shape_config_placement")
         .unwrap();
+    assert_eq!(id, placement.id.as_ref());
     assert_eq!(
         placement.config.as_ref(),
         &[DatapackField::required(

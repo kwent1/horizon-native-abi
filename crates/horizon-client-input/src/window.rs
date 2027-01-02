@@ -642,6 +642,28 @@ pub fn settle_created_fullscreen(window: &winit::window::Window, fullscreen: boo
     }
 }
 
+/// Whether losing the focus minimizes the window, as vanilla's does: it leaves SDL's
+/// `SDL_HINT_VIDEO_MINIMIZE_ON_FOCUS_LOSS` at "auto", which minimizes an exclusive fullscreen
+/// window. Only Windows needs it: winit makes the exclusive window topmost there, so it kept
+/// covering the window Alt+Tab went to (#29249).
+fn minimizes_on_focus_loss(exclusive: bool, windows: bool) -> bool {
+    exclusive && windows
+}
+
+/// Minimizes a window that lost the focus if it is one that would stay over the others
+/// ([`minimizes_on_focus_loss`]). A hidden window (`--offscreen`) is left alone.
+pub fn minimize_on_focus_lost(window: &winit::window::Window) {
+    let exclusive = matches!(
+        window.fullscreen(),
+        Some(winit::window::Fullscreen::Exclusive(_))
+    );
+    if minimizes_on_focus_loss(exclusive, cfg!(target_os = "windows"))
+        && window.is_visible() != Some(false)
+    {
+        window.set_minimized(true);
+    }
+}
+
 /// Whether exclusive fullscreen can be asked for: winit ignores `Fullscreen::Exclusive` on
 /// Wayland, so a Wayland window asks for borderless on its monitor instead (#22192).
 fn exclusive_fullscreen_askable(exclusive: bool, wayland: bool) -> bool {
@@ -809,6 +831,16 @@ pub fn with_icon(attributes: winit::window::WindowAttributes) -> winit::window::
     #[cfg(target_os = "windows")]
     let attributes =
         winit::platform::windows::WindowAttributesExtWindows::with_taskbar_icon(attributes, icon);
+    // The game is played sideways, without the clock over it, also in an app that turns (the
+    // launcher, which loads the game into its own process).
+    #[cfg(target_os = "ios")]
+    let attributes = {
+        use winit::platform::ios::{ValidOrientations, WindowAttributesExtIOS};
+        attributes
+            .with_valid_orientations(ValidOrientations::Landscape)
+            .with_prefers_status_bar_hidden(true)
+            .with_prefers_home_indicator_hidden(true)
+    };
     attributes
 }
 
@@ -974,6 +1006,23 @@ mod tests {
         assert!(!exclusive_fullscreen_askable(true, true));
         assert!(!exclusive_fullscreen_askable(false, false));
         assert!(!exclusive_fullscreen_askable(false, true));
+    }
+
+    #[test]
+    fn only_exclusive_fullscreen_on_windows_minimizes_when_focus_is_lost() {
+        assert!(
+            minimizes_on_focus_loss(true, true),
+            "Windows exclusive fullscreen stays on top without it"
+        );
+        assert!(
+            !minimizes_on_focus_loss(false, true),
+            "borderless already lets the other window show"
+        );
+        assert!(
+            !minimizes_on_focus_loss(true, false),
+            "other systems switch away from exclusive fullscreen"
+        );
+        assert!(!minimizes_on_focus_loss(false, false));
     }
 
     #[test]

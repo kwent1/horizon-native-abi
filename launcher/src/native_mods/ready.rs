@@ -343,6 +343,7 @@ pub(crate) fn in_files_for(
             return Err(tr("author-combined ready-made groups are client-only; dedicated-server groups are not supported").into());
         }
     }
+    super::package::check_side_content(manifest, files)?;
     let Some(host) = rust_toolchain::host() else {
         return Ok(None);
     };

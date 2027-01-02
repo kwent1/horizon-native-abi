@@ -9,16 +9,13 @@ pub(super) fn native_permission(trust: bool) -> Result<(), String> {
 
 pub(super) fn github_native(
     home: &Path,
-    java: bool,
     found: &github_mods::Resolved,
     only: Option<&str>,
     all: bool,
     trust: bool,
+    approved: &[String],
     game: &abi_mods::Game,
 ) -> Result<(), String> {
-    if java {
-        return Err("Native mods from GitHub are for Horizon instances.".into());
-    }
     println!("{}", found.label());
     println!("Source, to read: {}", found.source_url());
     eprintln!("{}", github_mods::WARNING);
@@ -28,6 +25,9 @@ pub(super) fn github_native(
     let mods = match github_mods::fetch(found, only, github_mods::Want::of(home, only))? {
         github_mods::Fetched::Mods(mods) => mods,
         github_mods::Fetched::Ready(ready) => {
+            // This path installs only the named package. Never consume dependency approval
+            // pins for a different selection or for an update which changed package kind.
+            approve_dependencies(&github_mods::Plan::default(), approved)?;
             let settings = backend::Settings::load();
             let offer = abi_mods::offer_github(home, found, &ready, game, &settings)?;
             return ready_native(offer, settings, trust, false);
@@ -37,6 +37,7 @@ pub(super) fn github_native(
     let chosen = github_mods::choose(&mods, only, all)?;
     let chosen: Vec<github_mods::Packed> = chosen.into_iter().cloned().collect();
     let plan = github_mods::plan_for(home, &chosen)?;
+    approve_dependencies(&plan, approved)?;
     for dep in &plan.install {
         println!(
             "Also installing {} {} from the Horizon registry (required), sha256 {}.",
@@ -122,6 +123,56 @@ pub(super) fn registry_consent(inventory: &native_mods::RegistryInventory) -> bo
     true
 }
 
+fn approve_dependencies(plan: &github_mods::Plan, approved: &[String]) -> Result<(), String> {
+    // Versions come from packages. Keep copyable CLI arguments unambiguous even
+    // when a version contains whitespace, a delimiter or shell punctuation.
+    fn token(value: &str) -> String {
+        let mut result = String::new();
+        for byte in value.bytes() {
+            if byte.is_ascii_alphanumeric() || b"._+-".contains(&byte) {
+                result.push(char::from(byte));
+            } else {
+                result.push_str(&format!("%{byte:02X}"));
+            }
+        }
+        result
+    }
+    let mut required: Vec<_> = plan
+        .install
+        .iter()
+        .map(|dep| {
+            format!(
+                "{}@{}:{}",
+                token(&dep.id),
+                token(&dep.version),
+                token(&dep.sha256)
+            )
+        })
+        .chain(
+            plan.enable
+                .iter()
+                .map(|dep| format!("{}@{}:enable", token(&dep.id), token(&dep.version))),
+        )
+        .collect();
+    required.sort_unstable();
+    let mut approved = approved.to_vec();
+    approved.sort_unstable();
+    if required == approved {
+        return Ok(());
+    }
+    if required.is_empty() {
+        return Err(tr(
+            "No additional mods are required. Remove the --approve-dependency options.",
+        )
+        .to_owned());
+    }
+    let mut error = tr("Review the required mods and repeat with the listed --approve-dependency options. For update-github, specify one mod ID.").to_owned();
+    for pin in required {
+        error.push_str(&format!("\n  --approve-dependency {pin}"));
+    }
+    Err(error)
+}
+
 /// Compiles and packs the mods of `manifests`, each with `[abi]`, for `native-pack`.
 pub(super) fn pack_abi(
     manifests: &[PathBuf],
@@ -150,4 +201,33 @@ pub(super) fn pack_abi(
         }
     }
     Ok(())
+}
+
+#[test]
+fn github_approval_must_match_every_download_and_turn_on() {
+    let mut plan = github_mods::Plan {
+        install: vec![github_mods::ResolvedDep {
+            id: "lib".into(),
+            version: "1".into(),
+            sha256: "a".repeat(64),
+        }],
+        enable: vec![github_mods::TurnOn {
+            id: "base".into(),
+            version: "2; beta".into(),
+        }],
+        ..Default::default()
+    };
+    let approved = [
+        format!("lib@1:{}", "a".repeat(64)),
+        "base@2%3B%20beta:enable".into(),
+    ];
+    let error = approve_dependencies(&plan, &[]).unwrap_err();
+    for pin in &approved {
+        assert!(error.contains(pin));
+    }
+    assert!(approve_dependencies(&plan, &approved[..1]).is_err());
+    approve_dependencies(&plan, &approved).unwrap();
+    plan.install[0].sha256 = "b".repeat(64);
+    assert!(approve_dependencies(&plan, &approved).is_err());
+    assert!(approve_dependencies(&github_mods::Plan::default(), &approved).is_err());
 }

@@ -240,3 +240,219 @@ fn mods_of_other_revisions_or_transports_are_refused_with_the_reason() {
     let transport = connect(transport).err().unwrap();
     assert!(transport.contains("transport"), "{transport}");
 }
+
+/// Simulates an independently compiled guest's load calls, not the game-side selection decoder.
+/// In particular the v8 guest will refuse if a newer host ever asks it the new query.
+#[test]
+fn packet_selection_query_is_required_only_for_subscribed_v9_guests() {
+    #[derive(Clone, Copy)]
+    struct Behavior {
+        revision: u32,
+        subscribed: bool,
+        reply: Option<&'static [u8]>,
+        priority: i32,
+        receive_cancelled: bool,
+        reverse: bool,
+    }
+    thread_local! {
+        static BEHAVIOR: Cell<Behavior> = const { Cell::new(Behavior { revision: 8, subscribed: false, reply: None, priority: 7, receive_cancelled: false, reverse: false }) };
+        static QUERIES: Cell<u32> = const { Cell::new(0) };
+        static REPLY: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+    }
+    unsafe extern "C" fn answer(
+        _: u64,
+        _: Option<Serve>,
+        id: u32,
+        input: Bytes,
+        out: *mut Bytes,
+    ) -> i32 {
+        contain(|| {
+            let Behavior {
+                revision,
+                subscribed,
+                reply,
+                priority,
+                receive_cancelled,
+                reverse,
+            } = BEHAVIOR.get();
+            if input.len != 0 || out.is_null() {
+                return Err(BAD_CALL);
+            }
+            let mut encoded = Writer::for_revision(revision);
+            if id == wire::CALLS {
+                let calls = table(&wire::layouts_of(revision, mod_api::native_call_layouts));
+                encoded.put(&calls);
+            } else if id == boundary::SUBSCRIBED {
+                let mut names: wire::SubscribedAnswer = if subscribed {
+                    vec![
+                        ("client_packet_body".to_owned(), 0, false),
+                        (
+                            "serverbound_packet_body".to_owned(),
+                            priority,
+                            receive_cancelled,
+                        ),
+                    ]
+                } else {
+                    Vec::new()
+                };
+                if reverse {
+                    names.reverse();
+                }
+                encoded.put(&names);
+            } else if id == packet_filters::QUERY {
+                QUERIES.set(QUERIES.get() + 1);
+                encoded.put_bytes(reply.ok_or(REFUSED)?);
+            } else {
+                return Err(REFUSED);
+            }
+            REPLY.with_borrow_mut(|bytes| {
+                *bytes = encoded.into_bytes();
+                // SAFETY: the host lends the checked output slot; the fixture keeps the reply.
+                unsafe { out.write_unaligned(Bytes::new(bytes)?) };
+                Ok(())
+            })
+        })
+    }
+    let load_with = |revision, subscribed, reply, priority, receive_cancelled, reverse| {
+        QUERIES.set(0);
+        BEHAVIOR.set(Behavior {
+            revision,
+            subscribed,
+            reply,
+            priority,
+            receive_cancelled,
+            reverse,
+        });
+        let descriptor = Descriptor {
+            invoke: Some(answer),
+            ..descriptor(revision)
+        };
+        Module::connect(descriptor, b"old", "packet_peer")
+    };
+    let load =
+        |revision, subscribed, reply| load_with(revision, subscribed, reply, 7, false, false);
+    for (revision, subscribed) in [(8, true), (9, false)] {
+        let module = load(revision, subscribed, None).unwrap();
+        assert_eq!(QUERIES.get(), 0);
+        assert!(module.client_packet_body_packets().is_none());
+        assert!(module.serverbound_packet_body_packets().is_none());
+    }
+    // None and empty are distinct, independently in either direction.
+    for (reply, client_empty, server_empty) in [
+        (&[0, 0][..], false, false),
+        (&[1, 0, 0, 0, 0, 0][..], true, false),
+        (&[0, 1, 0, 0, 0, 0][..], false, true),
+    ] {
+        let module = load(9, true, Some(reply)).unwrap();
+        assert_eq!(QUERIES.get(), 1);
+        assert_eq!(
+            module.client_packet_body_packets().map(<[_]>::len),
+            client_empty.then_some(0)
+        );
+        assert_eq!(
+            module.serverbound_packet_body_packets().map(<[_]>::len),
+            server_empty.then_some(0)
+        );
+    }
+    // True nonempty selectors, including order and repeated ids. Build an exact wire
+    // reply (not a pointer to the guest's strings), which the C callback lends once.
+    let filters = (
+        Some(vec!["ping".to_owned(), "custom:ack".to_owned()]),
+        Some(vec![
+            "minecraft:sign_update".to_owned(),
+            "other:ack".to_owned(),
+            "other:ack".to_owned(),
+        ]),
+    );
+    let mut reply = Writer::new();
+    reply.put(&filters);
+    let reply: &'static [u8] = {
+        // The C fixture retains its bytes for the invocation. Don't leak test inputs:
+        // they are kept in an owned static cell just like the guest's response storage.
+        static FIXTURE: OnceLock<Vec<u8>> = OnceLock::new();
+        FIXTURE.get_or_init(|| reply.into_bytes()).as_slice()
+    };
+    let (subscribed, listeners, server) = {
+        let module = load(9, true, Some(reply)).unwrap();
+        assert_eq!(
+            module.client_packet_body_packets().unwrap(),
+            ["ping", "custom:ack"]
+        );
+        assert_eq!(
+            module.serverbound_packet_body_packets(),
+            Some(&["minecraft:sign_update", "other:ack", "other:ack"][..])
+        );
+        (
+            module.subscribed(),
+            module.listeners(),
+            module.serverbound_packet_body_packets().unwrap(),
+        )
+    };
+    // All references advertised as 'static remain valid after dropping the Module.
+    assert_eq!(listeners.len(), 2);
+    assert_eq!(listeners[1].priority, 7);
+    assert!(!listeners[1].receive_cancelled);
+    assert_eq!(server[2], "other:ack");
+    for _ in 0..32 {
+        let again = load(9, true, Some(reply)).unwrap();
+        assert!(std::ptr::eq(subscribed, again.subscribed()));
+        assert!(std::ptr::eq(listeners, again.listeners()));
+        assert!(std::ptr::eq(
+            server,
+            again.serverbound_packet_body_packets().unwrap()
+        ));
+    }
+    // Same names with changed dispatch metadata must not accidentally share the old table.
+    for (priority, receive_cancelled, reverse) in
+        [(8, false, false), (7, true, false), (7, false, true)]
+    {
+        let changed =
+            load_with(9, true, Some(reply), priority, receive_cancelled, reverse).unwrap();
+        assert!(!std::ptr::eq(listeners, changed.listeners()));
+        let at = if reverse { 0 } else { 1 };
+        assert_eq!(changed.listeners()[at].priority, priority);
+        assert_eq!(changed.listeners()[at].receive_cancelled, receive_cancelled);
+        assert_eq!(
+            changed.subscribed()[at].map(|h| h as usize),
+            Some(HookId::ServerboundPacketBody as usize)
+        );
+        assert!(std::ptr::eq(
+            server,
+            changed.serverbound_packet_body_packets().unwrap()
+        ));
+    }
+    // A different ordered server selection must not replace or alias the retained table.
+    static REORDERED: OnceLock<Vec<u8>> = OnceLock::new();
+    let next = REORDERED.get_or_init(|| {
+        let mut encoded = Writer::new();
+        encoded.put(&(
+            Some(vec!["new:client".to_owned()]),
+            Some(vec![
+                "other:ack".to_owned(),
+                "minecraft:sign_update".to_owned(),
+                "other:ack".to_owned(),
+            ]),
+        ));
+        encoded.into_bytes()
+    });
+    let changed = load(9, true, Some(next)).unwrap();
+    assert!(std::ptr::eq(listeners, changed.listeners()));
+    assert_eq!(
+        changed.client_packet_body_packets().unwrap(),
+        ["new:client"]
+    );
+    let changed_server = changed.serverbound_packet_body_packets().unwrap();
+    assert!(!std::ptr::eq(server, changed_server));
+    assert_eq!(
+        changed_server,
+        ["other:ack", "minecraft:sign_update", "other:ack"]
+    );
+    assert_eq!(server, ["minecraft:sign_update", "other:ack", "other:ack"]);
+    for bad in [None, Some(&[][..]), Some(&[0, 2][..]), Some(&[0, 0, 1][..])] {
+        let error = load(9, true, bad)
+            .err()
+            .expect("no silent wildcard fallback");
+        assert!(error.contains("packet-body selection"), "{error}");
+        assert_eq!(QUERIES.get(), 1);
+    }
+}

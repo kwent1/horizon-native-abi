@@ -135,6 +135,23 @@ const ENTRY: &[(BrainMemory, MemoryStatus)] = &[(BrainMemory::WalkTarget, Memory
 struct Probe;
 #[mod_api::__subscriptions]
 impl Hooks for Probe {
+    #[listener(packets = ["ping", "example:notice"])]
+    fn client_packet_body(&self, _: &mut dyn ClientHost, event: &mut ClientPacketBodyEvent<'_>) {
+        saw((
+            "client packet",
+            event.packet.id.to_string(),
+            event.body.clone(),
+        ));
+    }
+    #[listener(priority = 7, packets = ["minecraft:sign_update"])]
+    fn serverbound_packet_body(
+        &self,
+        _: &mut dyn ServerHost,
+        event: &mut ServerboundPacketBodyEvent<'_>,
+    ) -> Flow {
+        event.body.push(9);
+        Flow::Cancel
+    }
     fn register(&self, r: &mut dyn Registrar, _: &RegistrationContext) {
         r.register_density_function_type("tilt", TiltType);
         r.register_chunk_generator("bands", Bands);
@@ -690,6 +707,16 @@ fn on_worker<R: Send>(f: impl FnOnce() -> R + Send) -> R {
 fn a_native_module_has_the_calls_webassembly_does_not() {
     let module = module();
     let _world = PhaseOwner::scope(ModPhase::World);
+    assert_eq!(
+        module.client_packet_body_packets().unwrap(),
+        ["ping", "example:notice"]
+    );
+    assert_eq!(
+        module.serverbound_packet_body_packets(),
+        Some(&["minecraft:sign_update"][..])
+    );
+    #[cfg(feature = "shape-fixtures")]
+    packet_filter_dispatch(&module);
 
     // A mirror: copied out, edited and applied through the editor's limits.
     let mut stars = vec![[1.0, 2.0, 3.0]; 3];
@@ -787,6 +814,34 @@ fn a_native_module_has_the_calls_webassembly_does_not() {
     assert!(!module.is_stopped());
     held_calls::stop(&module);
     lifecycle::after(&module, left);
+}
+
+// Real generated guest functions and normal dispatch, not a simulated matching implementation.
+#[cfg(feature = "shape-fixtures")]
+fn packet_filter_dispatch(module: &Module) {
+    let mods = Arc::from([ModEntry::new("probe", Box::new(module.clone()))]);
+    mod_api::testing::with_dispatch(mods, || {
+        let mut host = World(Mutex::default());
+        let packet = |id| ClientPacket::new(Identifier::parse(id).unwrap(), None);
+        let sign = packet("minecraft:sign_update");
+        let ping = packet("minecraft:ping");
+        assert!(!mod_api::__private::client_packet_body_listened(&sign.id));
+        assert!(mod_api::__private::client_packet_body_listened(&ping.id));
+        assert_eq!(
+            mod_api::__private::serverbound_packet_body_filters(),
+            (false, vec!["minecraft:sign_update"])
+        );
+        let mut body = vec![3];
+        let mut canceled = false;
+        mod_api::dispatch_serverbound_packet_body(&mut host, 7, &ping, &mut body, &mut canceled);
+        assert_eq!((&body[..], canceled), (&[3][..], false));
+        mod_api::dispatch_serverbound_packet_body(&mut host, 7, &sign, &mut body, &mut canceled);
+        assert_eq!((&body[..], canceled), (&[3, 9][..], true));
+        mod_api::dispatch_client_packet_body(&mut host, &sign, &mut body);
+        assert!(seen().is_empty());
+        mod_api::dispatch_client_packet_body(&mut host, &ping, &mut body);
+        assert_eq!(seen(), [r#"("client packet", "minecraft:ping", [3, 9])"#]);
+    });
 }
 
 fn registered_handlers(module: &Module) {

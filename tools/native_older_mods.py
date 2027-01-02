@@ -32,6 +32,8 @@ KEPT = [
     "edc3980e080e43b6ba0738ff600024287ce7833a",
     # The first with the whole mod API, and the last before the prepared layouts left the core.
     "91dabf819e3b51868a61d7396e105ffc4a97fcc0",
+    # Last downstream main with wire revision 8, before syncing the revision 9 API.
+    "7729713396defefa96ad71c7ca5f7ed5a6ba352e",
 ]
 
 # What the next game changed: a file, what is there now and what replaces it. The probe reads

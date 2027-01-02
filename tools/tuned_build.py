@@ -82,7 +82,7 @@ SETTINGS = (
     {"simpleDistantChunks": "8", "simpleDistantMobs": "16", "simpleDistantDecorations": "8"},
 )
 # A `shaders/` folder pack, then Horizon's own: OpenGL refuses those, as its shaders can't load from a depth texture.
-PACKS = ("classic_passes", "golden_hour", "clear_view", "traced_lights", "traced_shadows", "traced_water")
+PACKS = ("classic_passes", "golden_hour", "traced_lights", "traced_shadows", "traced_water")
 # A session's play counts this often beside one of the SESSIONS' in the merged recording: rare settings must be in it, and
 # not take the place of what most players run.
 MAIN_WEIGHT = 8
@@ -242,7 +242,7 @@ def sessions() -> list[Session]:
         found += [
             Session("settings", api, MESH, changes=PRESETS + SETTINGS),
             # Cards without mesh shaders, and what `software` adapters get. Mesh shaders leave no work for GPU culling.
-            Session("indirect", api, {**CARD, "HORIZON_MESH_SHADER": "0"}, changes=({"gpuCulling": "true"},)),
+            Session("indirect", api, {**CARD, "HORIZON_MESH_SHADER": "0"}, changes=({"forceGpuCulling": "true"},)),
             Session("plain", api),
             Session("flat", api, {**CARD, "HORIZON_FLAT_DRAWS": "1"}, "terrainPipeline:flat\n"),
             Session("hdr", api, {**CARD, "HORIZON_HDR_OUTPUT": "pq"}, "hdr:true\n"),
@@ -339,7 +339,7 @@ def play_game(programs: Path, raw: Path, session: Session, main: bool = False) -
 
 def check_pack(label: str, pack: str, log: str) -> None:
     """A pack that the game refuses or turns off leaves it drawing without one, which only the log says."""
-    # Once it draws: "shader pack classic_passes: 5 programs (...) in 80 ms", "shader pack clear_view 1.0.0: Grade in 12 ms".
+    # Once it draws: "shader pack classic_passes: 5 programs (...) in 80 ms", "shader pack golden_hour 1.0.0: Colour grade in 12 ms".
     runs = re.search(rf"shader pack {pack}(: \d+ programs| \d\S*:) .* in \d+ ms", log)
     if not runs or f"shader pack {pack} refused" in log or f"shader pack {pack}: turned off" in log:
         raise SystemExit(f"{label}: the game doesn't draw with the shader pack {pack}. Its log says why")

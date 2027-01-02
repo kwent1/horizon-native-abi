@@ -27,6 +27,7 @@ Host::config_files	local	scoped service accessor
 Host::data_files	local	scoped service accessor
 Host::dimension	generated	typed call
 Host::server_has_time	generated	typed call
+Host::instance_dir	generated	typed call
 Host::block_state_registry_size	generated	typed call
 Host::biome_registry_size	generated	typed call
 Host::entity	generated	typed call
@@ -137,7 +138,9 @@ ServerHost::server_set_view_distance	generated	typed call
 ServerHost::server_set_simulation_distance	generated	typed call
 ServerHost::set_tick_rate	generated	typed call
 ServerHost::tick_rate_is_frozen	generated	typed call
+ServerHost::world_dir	generated	typed call
 ServerHost::world_gen_dimensions	generated	typed call
+ServerHost::log_file	generated	typed call
 ServerHost::world_data_files	local	scoped service accessor
 ServerHost::game_rules	generated	typed call
 ServerHost::game_rule	generated	typed call
@@ -170,13 +173,14 @@ ServerHost::open_menu	generated	typed call
 ServerHost::open_hopper_menu	generated	typed call
 ServerHost::open_dispenser_menu	generated	typed call
 ServerHost::menu	generated	typed call
+ServerHost::closed_menu_contents	generated	typed call
 ServerHost::close_menu	generated	typed call
 ServerHost::menu_set_items	generated	typed call
 ServerHost::merchant	generated	typed call
 ServerHost::minecart	generated	typed call
 ServerHost::kill_mob	generated	typed call
 ServerHost::dragon	generated	typed call
-ServerHost::enchantment_level_for	unsupported	borrow or resource shape
+ServerHost::enchantment_level_for	generated	typed call
 ServerHost::scoped_server_state	generated	typed call
 ServerHost::resolve_mod_service	generated	typed call
 ServerHost::invoke_mod_service	generated	typed call
@@ -301,8 +305,8 @@ ClientHost::set_mapping_down	generated	typed call
 ClientHost::click_mapping	generated	typed call
 ClientHost::millis	generated	typed call
 ClientHost::modifiers	generated	typed call
-ClientHost::clipboard_text	denied	restricted on shared transport
-ClientHost::set_clipboard_text	denied	restricted on shared transport
+ClientHost::clipboard_text	generated	typed call, needs capability clipboard
+ClientHost::set_clipboard_text	generated	typed call, needs capability clipboard
 ClientHost::move_local_player_by	generated	typed call
 ClientHost::local_fall_distance	generated	typed call
 ClientHost::reset_local_fall_distance	generated	typed call
@@ -313,11 +317,16 @@ ClientHost::gui_options	generated	typed call
 ClientHost::gui_scale	generated	typed call
 ClientHost::window_size	generated	typed call
 ClientHost::damage_tilt_strength	generated	typed call
+ClientHost::cloud_status	generated	typed call
+ClientHost::set_cloud_status	generated	typed call
+ClientHost::texture_filtering	generated	typed call
+ClientHost::set_texture_filtering	generated	typed call
 ClientHost::dark_mojang_studios_background	generated	typed call
 ClientHost::toggle_attack	generated	typed call
 ClientHost::toggle_use	generated	typed call
 ClientHost::chat_options	generated	typed call
 ClientHost::audio_options	generated	typed call
+ClientHost::resource_packs	generated	typed call
 ClientHost::set_client_option	generated	typed call
 ClientHost::input_glyph	generated	typed call
 ClientHost::mod_input_glyph	generated	typed call
@@ -361,6 +370,10 @@ ClientHost::text_width	generated	typed call
 ClientHost::text_split	generated	typed call
 ClientHost::language_right_to_left	generated	typed call
 ClientHost::hud_mode	generated	typed call
+ClientHost::debug_entry_status	generated	typed call
+ClientHost::set_debug_entry_status	generated	typed call
+ClientHost::debug_chart_visible	generated	typed call
+ClientHost::set_debug_chart_visible	generated	typed call
 ClientHost::native_corner_shown	generated	typed call
 ClientHost::debug_overlay_visible	generated	typed call
 ClientHost::set_hud_mode	generated	typed call
@@ -373,6 +386,8 @@ ClientHost::set_title_times	generated	typed call
 ClientHost::clear_titles	generated	typed call
 ClientHost::camera_type	generated	typed call
 ClientHost::set_camera_type	generated	typed call
+ClientHost::camera_placement	generated	typed call
+ClientHost::set_hand_follows_camera	generated	typed call
 ClientHost::is_paused	generated	typed call
 ClientHost::clock	generated	typed call
 ClientHost::tick_rate	generated	typed call
@@ -395,6 +410,8 @@ ClientHost::local_item_in_use	generated	typed call
 ClientHost::set_local_rotation	generated	typed call
 ClientHost::set_local_rotation_previous	generated	typed call
 ClientHost::local_body_yaw	generated	typed call
+ClientHost::local_head_yaw	generated	typed call
+ClientHost::local_head_pitch	generated	typed call
 ClientHost::camera_entity	generated	typed call
 ClientHost::client_surface_heights	generated	typed call
 ClientHost::client_surface_columns	generated	typed call
@@ -427,6 +444,7 @@ ClientHost::official_extra_settings	generated	typed call
 ClientHost::fluid_name	generated	typed call
 ClientHost::bake_layer	generated	typed call
 ClientHost::keep_model	generated	typed call
+ClientHost::keep_model_parts	generated	typed call
 ClientHost::free_model	generated	typed call
 ClientHost::local_player_arm_skin	generated	typed call
 ClientHost::muffle_sounds	generated	typed call
@@ -467,14 +485,19 @@ ClientHost::local_player	generated	typed call
 ClientHost::screen_menu	generated	typed call
 ClientHost::client_merchant	generated	typed call
 ClientHost::open_chat	generated	typed call
+ClientHost::set_chat_scroll	generated	typed call
+ClientHost::set_chat_peek	generated	typed call
 ClientHost::chat_line	generated	typed call
 ClientHost::chat_line_tagged	generated	typed call
 ClientHost::chat_remove_tagged	generated	typed call
 ClientHost::clear_chat	generated	typed call
+ClientHost::refresh_chat_display	generated	typed call
 ClientHost::send_chat	generated	typed call
 ClientHost::send_packet	generated	typed call
 ClientHost::disconnect	generated	typed call
 ClientHost::open_udp_socket	generated	typed call
+ClientHost::ping_server	generated	typed call
+ClientHost::server_ping	generated	typed call
 ClientHost::send_payload_to_server	generated	typed call
 ClientHost::queue_payload_to_server	generated	typed call
 ClientHost::has_channel	generated	typed call
@@ -495,6 +518,8 @@ ClientHost::local_rotation	generated	typed call
 ClientHost::local_selected_slot	generated	typed call
 ClientHost::set_local_head_yaw	generated	typed call
 ClientHost::set_local_head_yaw_previous	generated	typed call
+ClientHost::set_local_head_pitch	generated	typed call
+ClientHost::set_local_head_pitch_previous	generated	typed call
 ClientHost::set_local_body_yaw	generated	typed call
 ClientHost::set_local_body_yaw_previous	generated	typed call
 ClientHost::local_inventory	generated	typed call
@@ -533,6 +558,9 @@ ClientHost::replay_add_marker	generated	typed call
 ClientHost::replay_replace_markers	generated	typed call
 ClientHost::replay_read_mod_data	generated	typed call
 ClientHost::replay_write_mod_data	generated	typed call
+ClientHost::saved_servers	generated	typed call
+ClientHost::add_saved_server	generated	typed call
+ClientHost::remove_saved_server	generated	typed call
 ClientHost::client_scoreboard	generated	typed call
 ClientHost::entity_team	generated	typed call
 ClientHost::team_see_friendly_invisibles	generated	typed call
@@ -556,6 +584,8 @@ ClientHost::mod_screen_close	generated	typed call
 ClientHost::mod_screen_grab_pointer	generated	typed call
 ClientHost::mod_screen_mouse_motion	generated	typed call
 ClientHost::close_screen	generated	typed call
+ClientHost::request_client_quit	generated	typed call
+ClientHost::preview_loading_overlay	generated	typed call
 ClientHost::open_inventory	generated	typed call
 ClientHost::open_pause_screen	generated	typed call
 ClientHost::sign_editor	generated	typed call
@@ -576,6 +606,7 @@ ClientHost::title_splash	generated	typed call
 ClientHost::set_toasts_held	generated	typed call
 ClientHost::open_url	generated	typed call
 ClientHost::open_folder	generated	typed call
+ClientHost::session_join	generated	typed call
 ClientHost::request_title	generated	typed call
 ClientHost::request_title_options_page	generated	typed call
 ClientHost::add_toast	generated	typed call
@@ -584,6 +615,7 @@ ClientHost::websocket_send	generated	typed call
 ClientHost::websocket_close	generated	typed call
 ClientHost::set_window_icon	generated	typed call
 ClientHost::set_window_title	generated	typed call
+ClientHost::request_world	generated	typed call
 Backend::block_entity_kind	generated	typed call
 Backend::block_entity_position	generated	typed call
 Backend::block_entity_level	generated	typed call
@@ -718,6 +750,7 @@ Backend::entity_fall_distance	generated	typed call
 Backend::entity_bounding_box	generated	typed call
 Backend::entity_eye_height	generated	typed call
 Backend::entity_eye_position	generated	typed call
+Backend::entity_attachment_point	generated	typed call
 Backend::entity_view_vector	generated	typed call
 Backend::entity_up_vector	generated	typed call
 Backend::entity_on_block	generated	typed call
@@ -837,8 +870,10 @@ Backend::entity_type_key_id	generated	typed call
 Backend::entity_type_category	generated	typed call
 Backend::menu_key_id	generated	typed call
 Backend::enchantment_key_id	generated	typed call
+Backend::level_carrier_mass	generated	typed call
 Backend::level_region_occupied	generated	typed call
 Backend::level_has_water_ticket	generated	typed call
+Backend::level_end_gateway_target	generated	typed call
 Backend::level_portal_destination	generated	typed call
 Backend::level_find_closest_biome	generated	typed call
 Backend::level_find_nearest_structure	generated	typed call
@@ -889,6 +924,7 @@ Backend::level_item_entities	generated	typed call
 Backend::level_entities_in	generated	typed call
 Backend::level_online_players	generated	typed call
 Backend::level_block_state	generated	typed call
+Backend::level_is_valid_bonemeal_target	generated	typed call
 Backend::level_block_transform	generated	typed call
 Backend::level_block	generated	typed call
 Backend::level_block_property	generated	typed call
@@ -1171,6 +1207,7 @@ Backend::projectile_pickup	generated	typed call
 Backend::projectile_pierce_level	generated	typed call
 Backend::projectile_base_damage	generated	typed call
 Backend::projectile_critical	generated	typed call
+Backend::player_fishing_hook	generated	typed call
 Backend::fishing_hook_player_owner	generated	typed call
 Backend::fishing_hook_hooked_in	generated	typed call
 Backend::fishing_hook_open_water	generated	typed call
@@ -1210,6 +1247,7 @@ BackendMut::block_entity_set_name	generated	typed call
 BackendMut::block_entity_set_data_slot	generated	typed call
 BackendMut::block_entity_set_data_slots	generated	typed call
 BackendMut::block_entity_set_item_slot	generated	typed call
+BackendMut::commit_block_item_transfer	generated	typed call
 BackendMut::boss_bar_set_name	generated	typed call
 BackendMut::boss_bar_set_color	generated	typed call
 BackendMut::boss_bar_set_overlay	generated	typed call
@@ -1294,6 +1332,7 @@ BackendMut::entity_start_riding	generated	typed call
 BackendMut::entity_stop_riding	generated	typed call
 BackendMut::entity_eject_passengers	generated	typed call
 BackendMut::entity_leash_to	generated	typed call
+BackendMut::entity_set_leash_distance	generated	typed call
 BackendMut::entity_leash_to_knot	generated	typed call
 BackendMut::entity_detach_leash	generated	typed call
 BackendMut::entity_play_sound	generated	typed call
@@ -1481,6 +1520,7 @@ BackendMut::living_remove_attribute_modifier	generated	typed call
 BackendMut::living_set_attribute_base	generated	typed call
 BackendMut::living_set_equipment	generated	typed call
 BackendMut::living_set_hand_item	generated	typed call
+BackendMut::living_post_attack_effects	generated	typed call
 BackendMut::living_hurt_and_break	generated	typed call
 BackendMut::living_drop	generated	typed call
 BackendMut::living_swing	generated	typed call
@@ -1574,6 +1614,7 @@ BackendMut::player_hide_messages	generated	typed call
 BackendMut::player_set_sidebar	generated	typed call
 BackendMut::player_send_sidebar	generated	typed call
 BackendMut::player_set_list_name	generated	typed call
+BackendMut::player_set_list_name_for	generated	typed call
 BackendMut::player_set_display_score	generated	typed call
 BackendMut::viewer_entity_spawn	generated	typed call
 BackendMut::viewer_entity_move	generated	typed call
@@ -1626,6 +1667,7 @@ BackendMut::player_swap_hands	generated	typed call
 BackendMut::player_drop_selected	generated	typed call
 BackendMut::player_drop_stack	generated	typed call
 BackendMut::player_remove_fake	generated	typed call
+BackendMut::player_set_fake_presence	generated	typed call
 BackendMut::player_award_stat	generated	typed call
 BackendMut::player_reset_stat	generated	typed call
 BackendMut::player_award_recipes	generated	typed call
@@ -1634,6 +1676,7 @@ BackendMut::player_give_experience_points	generated	typed call
 BackendMut::player_give_levels	generated	typed call
 BackendMut::player_stop_sound	generated	typed call
 BackendMut::player_play_sound	generated	typed call
+BackendMut::player_play_sound_at	generated	typed call
 BackendMut::player_apply_skin	generated	typed call
 BackendMut::player_set_chunk_areas	generated	typed call
 BackendMut::player_set_view_center	generated	typed call
@@ -1692,6 +1735,7 @@ ClientBackendMut::entity_sprint_particles	generated	typed call
 ClientBackendMut::level_set_client_break_progress	generated	typed call
 ClientBackendMut::menu_click	generated	typed call
 ClientBackendMut::menu_close	generated	typed call
+ClientBackendMut::menu_middle_click	generated	typed call
 ClientBackendMut::menu_click_button	generated	typed call
 ClientBackendMut::menu_quick_move_landing	generated	typed call
 ClientBackendMut::menu_cancel_quick_craft	generated	typed call
@@ -1735,6 +1779,10 @@ DrawContext::gui_draw_item_tinted	generated	typed call
 DrawContext::widget_button	generated	typed call
 DrawContext::widget_button_with_sprites	generated	typed call
 DrawContext::widget_text_field	generated	typed call
+DrawContext::widget_label	generated	typed call
+DrawContext::widget_control	generated	typed call
+DrawContext::widget_button_with_state	generated	typed call
+DrawContext::widget_text_field_with_state	generated	typed call
 DrawContext::input_glyph	generated	typed call
 DrawContext::focus_target	generated	typed call
 DrawContext::scroll_area	generated	typed call
@@ -1747,6 +1795,8 @@ DrawContext::hotbar_origin	generated	typed call
 DrawContext::gui_draw_item_decorations_with	generated	typed call
 DrawContext::player_skin	generated	typed call
 DrawContext::player_profile	generated	typed call
+DrawContext::player_skin_equipped	generated	typed call
+DrawContext::player_profile_equipped	generated	typed call
 BlockEntityDrawContext::push	generated	typed call
 BlockEntityDrawContext::pop	generated	typed call
 BlockEntityDrawContext::translate	generated	typed call
@@ -1782,6 +1832,7 @@ BlockEntityDrawContext::kept_model	generated	typed call
 BlockEntityDrawContext::model_part_with_hurt_overlay	generated	typed call
 BlockEntityDrawContext::kept_model_with_hurt_overlay	generated	typed call
 BlockEntityDrawContext::fluid_box	generated	typed call
+BlockEntityDrawContext::draw_living	generated	typed call
 BlockEntityDrawContext::entity_transform	generated	typed call
 WorldDrawContext::draw_instance_group	generated	typed call
 WorldDrawContext::lines	generated	typed call
@@ -1794,6 +1845,7 @@ WorldDrawContext::pipeline_screen	generated	typed call
 WorldDrawContext::write_pipeline_buffer	generated	typed call
 WorldDrawContext::usage	generated	typed call
 WorldDrawContext::draw_model_instances	generated	typed call
+WorldDrawContext::draw_living	generated	typed call
 WorldDrawContext::set_pack_uniform	generated	typed call
 WorldDrawContext::pack_override_state	generated	typed call
 CameraDrawContext::quad	generated	typed call
@@ -1828,6 +1880,8 @@ LevelHost::try_best_neighbor_signal	generated	typed call
 LevelHost::try_has_neighbor_signal	generated	typed call
 LevelHost::collision_shape	generated	typed call
 LevelHost::can_see_sky	generated	typed call
+LevelRandomHost::hit_host	generated	typed call
+LevelRandomHost::hit_host_mut	generated	typed call
 LevelRandomHost::is_client_side	generated	typed call
 LevelRandomHost::swept_entity	generated	typed call
 LevelRandomHost::hit_entity	generated	typed call
@@ -1889,12 +1943,18 @@ ClientSession::client_command_invocation	generated	typed call
 ClientSession::client_language	generated	typed call
 ClientSession::client_latency	generated	typed call
 ClientSession::client_server_brand	generated	typed call
+ClientSession::should_hide_messages_from	generated	typed call
 ClientSession::client_tab_list	generated	typed call
+ClientSession::client_chat_messages	generated	typed call
+ClientSession::client_player_infos	generated	typed call
+ClientSession::client_player_info	generated	typed call
 ClientSession::client_sidebar	generated	typed call
 ClientSession::client_waypoints	generated	typed call
 ClientSession::client_player_skins	generated	typed call
 ClientSession::client_titles	generated	typed call
 ClientSession::client_boss_bars	generated	typed call
+ClientSession::client_chat_scroll	generated	typed call
+ClientSession::client_sent_movement	generated	typed call
 ClientSession::client_fishing_hook	generated	typed call
 ClientSession::client_lectern	generated	typed call
 ClientSession::client_dialog_view	generated	typed call
@@ -1902,6 +1962,7 @@ ClientSession::client_last_disconnect	generated	typed call
 ClientSession::client_frame_stats	generated	typed call
 RenderAssets::model	generated	typed call
 RenderAssets::block_state_model	generated	typed call
+RenderAssets::block_state_model_keys	generated	typed call
 RenderAssets::render_pipeline	generated	typed call
 RenderAssets::animation	generated	typed call
 RenderAssets::entity_solid	generated	typed call
@@ -1976,9 +2037,17 @@ Registrar::block_container_keeps_contents	generated	typed call
 Registrar::block_container_facing	generated	typed call
 Registrar::block_energy_facing	generated	typed call
 Registrar::register_item_container	generated	typed call
+Registrar::add_preset_spawn_center	generated	typed call
 Registrar::add_dimension	generated	typed call
 Registrar::dimension_fixed_time	generated	typed call
+Registrar::add_chunk_generator	generated	typed call
+Registrar::add_level_generator	generated	typed call
+Registrar::add_biome_source	generated	typed call
+Registrar::add_density_function_type	generated	typed call
+Registrar::add_biome_mapper_type	generated	typed call
 Registrar::effect_key	generated	typed call
+Registrar::attach_entity_part	generated	typed call
+Registrar::declare_entity_part_state	generated	typed call
 Registrar::provide_entity_capability	generated	typed call
 Registrar::request_entity_tick_each	generated	typed call
 Registrar::request_entity_tick_each_entity	generated	typed call
@@ -1988,6 +2057,8 @@ Registrar::add_entity_selector	generated	typed call
 Registrar::declare_general_entity	generated	typed call
 Registrar::set_general_entity_pickable	generated	typed call
 Registrar::set_general_entity_collidable	generated	typed call
+Registrar::add_feature_type	generated	typed call
+Registrar::add_placement_modifier_type	generated	typed call
 Registrar::fluid_key	generated	typed call
 Registrar::declare_fluid	generated	typed call
 Registrar::declare_world_fluid	generated	typed call
@@ -1995,6 +2066,7 @@ Registrar::attach_fluid_part	generated	typed call
 Registrar::game_rule_category	generated	typed call
 Registrar::game_rule_bool	generated	typed call
 Registrar::game_rule_int	generated	typed call
+Registrar::add_holder_set_type	generated	typed call
 Registrar::item_key	generated	typed call
 Registrar::attach_item_part	generated	typed call
 Registrar::attach_item_part_tag	generated	typed call
@@ -2002,6 +2074,7 @@ Registrar::provide_item_capability	generated	typed call
 Registrar::place_provider	generated	typed call
 Registrar::register_tooltip_appender	generated	typed call
 Registrar::register_key_mapping	generated	typed call
+Registrar::inventory_slot	generated	typed call
 Registrar::menu_recipe_book	generated	typed call
 Registrar::menu_screen_extras	generated	typed call
 Registrar::attach_menu_part	generated	typed call
@@ -2029,6 +2102,9 @@ Registrar::categorize_setting	generated	typed call
 Registrar::show_setting_when_choice	generated	typed call
 Registrar::declare_spawn_placement	generated	typed call
 Registrar::add_structure_type	generated	typed call
+Registrar::add_pool_element_type	generated	typed call
+Registrar::add_structure_candidate_selector	generated	typed call
+Registrar::add_structure_placement_type	generated	typed call
 Registrar::register_ticket_controller	generated	typed call
 Registrar::register_ticket_controller_with_footprint	generated	typed call
 Registrar::register_touch_button	generated	typed call
@@ -2101,6 +2177,9 @@ GenerationContext::noise_column	generated	typed call
 GenerationContext::noise_biome	generated	typed call
 GenerationContext::column_has_valid_biome	generated	typed call
 GenerationContext::config	generated	typed call
+GenerationContext::assemble_jigsaw	generated	typed call
+GenerationContext::template_pool	generated	typed call
+GenerationContext::add_pool_piece	generated	typed call
 PieceContext::metadata	local	scoped service accessor
 PieceContext::chunk	generated	typed call
 PieceContext::chunk_box	generated	typed call
@@ -2114,6 +2193,7 @@ PieceContext::height	generated	typed call
 PieceContext::solid_render	generated	typed call
 PieceContext::entity	generated	typed call
 PieceContext::block_entity	generated	typed call
+PieceContext::place_feature	generated	typed call
 StructureRandom::next_int_bound	generated	typed call
 StructureRandom::next_long	generated	typed call
 StructureRandom::next_float	generated	typed call
@@ -2190,6 +2270,125 @@ UnspawnedMobEdits::remove_attribute_modifier	generated	typed call
 UnspawnedMobEdits::add_tag	generated	typed call
 UnspawnedMobEdits::remove_tag	generated	typed call
 UnspawnedMobEdits::set_custom_name	generated	typed call
+feature::RandomSource::next_int	generated	typed call
+feature::RandomSource::next_int_bound	generated	typed call
+feature::RandomSource::next_long	generated	typed call
+feature::RandomSource::next_boolean	generated	typed call
+feature::RandomSource::next_float	generated	typed call
+feature::RandomSource::next_double	generated	typed call
+feature::RandomSource::next_gaussian	generated	typed call
+feature::RandomSource::next_int_between_inclusive	generated	typed call
+feature::RandomSource::next_int_range	generated	typed call
+ChunkAccess::metadata	local	scoped service accessor
+ChunkAccess::pos	generated	typed call
+ChunkAccess::level	generated	typed call
+ChunkAccess::seed	generated	typed call
+ChunkAccess::min_y	generated	typed call
+ChunkAccess::height	generated	typed call
+ChunkAccess::state	generated	typed call
+ChunkAccess::state_with	generated	typed call
+ChunkAccess::set_block	generated	typed call
+ChunkAccess::set_block_entity_nbt	generated	typed call
+ChunkAccess::biome_at	generated	typed call
+ChunkBiomes::pos	generated	typed call
+ChunkBiomes::level	generated	typed call
+ChunkBiomes::seed	generated	typed call
+ChunkBiomes::min_y	generated	typed call
+ChunkBiomes::height	generated	typed call
+ChunkBiomes::__native_fill	generated	typed call
+FeatureContext::metadata	local	scoped service accessor
+FeatureContext::config	generated	typed call
+FeatureContext::random	local	scoped service accessor
+FeatureContext::min_y	generated	typed call
+FeatureContext::max_y	generated	typed call
+FeatureContext::seed	generated	typed call
+FeatureContext::dimension	generated	typed call
+FeatureContext::state	generated	typed call
+FeatureContext::state_with	generated	typed call
+FeatureContext::is_air	generated	typed call
+FeatureContext::block	generated	typed call
+FeatureContext::block_in_tag	generated	typed call
+FeatureContext::biome	generated	typed call
+FeatureContext::noise_biome_is	generated	typed call
+FeatureContext::sea_level	generated	typed call
+FeatureContext::ensure_can_write	generated	typed call
+FeatureContext::set_block	generated	typed call
+FeatureContext::height	generated	typed call
+FeatureContext::block_entity	generated	typed call
+FeatureContext::is_face_sturdy	generated	typed call
+FeatureContext::can_attach_to	generated	typed call
+FeatureContext::can_occlude	generated	typed call
+PlacementModifierContext::metadata	local	scoped service accessor
+PlacementModifierContext::config	generated	typed call
+PlacementModifierContext::random	local	scoped service accessor
+PlacementModifierContext::min_y	generated	typed call
+PlacementModifierContext::max_y	generated	typed call
+PlacementModifierContext::seed	generated	typed call
+PlacementModifierContext::dimension	generated	typed call
+PlacementModifierContext::is_air	generated	typed call
+PlacementModifierContext::block	generated	typed call
+PlacementModifierContext::block_in_tag	generated	typed call
+PlacementModifierContext::biome	generated	typed call
+PlacementModifierContext::height	generated	typed call
+StructurePlacementBiomes::noise_biome	generated	typed call
+HolderSetLookup::registry	generated	typed call
+HolderSetLookup::all	generated	typed call
+HolderSetLookup::tag	generated	typed call
+HolderSetLookup::resolve_nested	generated	typed call
+FaceSpritePickers::register	generated	typed call
+GoalRegistrarBackend::add_goal	generated	typed call
+GoalRegistrarBackend::add_target_goal	generated	typed call
+GoalRegistrarBackend::mob_id	generated	typed call
+GoalCxCalls::host	local	scoped service accessor
+GoalCxCalls::mob	generated	typed call
+GoalCxCalls::take_random	generated	typed call
+GoalCxCalls::put_random	generated	typed call
+GoalCxCalls::random_pos	generated	typed call
+GoalCxCalls::move_to	generated	typed call
+GoalCxCalls::move_to_path	generated	typed call
+GoalCxCalls::stop_navigation	generated	typed call
+GoalCxCalls::look_at	generated	typed call
+GoalCxCalls::set_target	generated	typed call
+GoalCxCalls::attack	generated	typed call
+GoalCxCalls::jump	generated	typed call
+GoalCxCalls::delta_movement	generated	typed call
+GoalCxCalls::set_delta_movement	generated	typed call
+GoalCxCalls::add_delta_movement	generated	typed call
+BehaviorRegistrarBackend::add_behavior	generated	typed call
+BehaviorRegistrarBackend::mob_id	generated	typed call
+BehaviorCxCalls::host	local	scoped service accessor
+BehaviorCxCalls::mob	generated	typed call
+BehaviorCxCalls::walk_target	generated	typed call
+BehaviorCxCalls::look_target	generated	typed call
+BehaviorCxCalls::attack_target	generated	typed call
+BehaviorCxCalls::set_brain_target	generated	typed call
+BehaviorCxCalls::set_walk_target	generated	typed call
+BakedModelCalls::copy_model	generated	typed call
+BakedModelCalls::block_state_models	generated	typed call
+BakedModelCalls::change_quads	generated	typed call
+HitHost::__native_party	generated	typed call
+HitHost::entity_push	generated	typed call
+HitHost::entity_set_velocity	generated	typed call
+HitHost::entity_set_invulnerable_time	generated	typed call
+HitHost::living_add_effect	generated	typed call
+HitHost::living_remove_effect	generated	typed call
+HitHost::level_play_sound	generated	typed call
+HitHost::level_send_particles	generated	typed call
+LivingReads::living_view_entity	generated	typed call
+LivingReads::living_view_id	generated	typed call
+LivingReads::living_view_kind	generated	typed call
+LivingReads::living_view_holder	generated	typed call
+LivingReads::living_view_health	generated	typed call
+LivingReads::living_view_absorption	generated	typed call
+LivingReads::living_view_max_health	generated	typed call
+LivingReads::living_view_effect	generated	typed call
+LivingReads::living_view_effects	generated	typed call
+LivingReads::living_view_potion_affected	generated	typed call
+LivingReads::living_view_attribute_value	generated	typed call
+LivingReads::living_view_no_ai	generated	typed call
+LivingReads::__native_hand_item	generated	typed call
+ProfilerCalls::open_scope	generated	typed call
+ProfilerCalls::close_scope	generated	typed call
 ClientItemExtensionsRegistrar::register_model	generated	typed call
 ClientItemExtensionsRegistrar::register_texture	generated	typed call
 ClientItemExtensionsRegistrar::client_item_extensions	generated	typed call
@@ -2438,7 +2637,9 @@ Hooks::player_insert_lectern_book	generated	typed call
 Hooks::player_item_frame_change	generated	typed call
 Hooks::player_item_mend	generated	typed call
 Hooks::player_lectern_page_change	generated	typed call
+Hooks::player_load_from_file	generated	typed call
 Hooks::player_login	generated	typed call
+Hooks::player_save_to_file	generated	typed call
 Hooks::player_sprint	generated	typed call
 Hooks::player_swap_hands	generated	typed call
 Hooks::player_take_lectern_book	generated	typed call
@@ -2568,6 +2769,7 @@ Hooks::block_screen_effect_draw	generated	typed call
 Hooks::block_tool_modification	generated	typed call
 Hooks::bonemeal	generated	typed call
 Hooks::build_creative_mode_tab_contents	generated	typed call
+Hooks::build_stars	generated	typed call
 Hooks::calculate_player_turn	generated	typed call
 Hooks::camera_detached	generated	typed call
 Hooks::camera_overlay_pre	generated	typed call
@@ -2592,12 +2794,15 @@ Hooks::client_block_changed	generated	typed call
 Hooks::client_break_progress	generated	typed call
 Hooks::client_chat	generated	typed call
 Hooks::client_chat_clear	generated	typed call
+Hooks::client_chat_display	generated	typed call
 Hooks::client_chat_received	generated	typed call
 Hooks::client_chunk_load	generated	typed call
 Hooks::client_chunk_unload	generated	typed call
 Hooks::client_click_input	generated	typed call
 Hooks::client_connect_pre	generated	typed call
 Hooks::client_connection_init	generated	typed call
+Hooks::client_crosshair	generated	typed call
+Hooks::client_entity_leave	generated	typed call
 Hooks::client_http_response	generated	typed call
 Hooks::client_information_updated	generated	typed call
 Hooks::client_level_event	generated	typed call
@@ -2621,7 +2826,9 @@ Hooks::client_player_logging_in	generated	typed call
 Hooks::client_player_logging_out	generated	typed call
 Hooks::client_disconnecting	generated	typed call
 Hooks::menu_background	generated	typed call
+Hooks::client_session_joined	generated	typed call
 Hooks::client_setup	generated	typed call
+Hooks::client_sign_submit	generated	typed call
 Hooks::client_stopped	generated	typed call
 Hooks::client_stopping	generated	typed call
 Hooks::client_take_item_entity	generated	typed call
@@ -2630,6 +2837,7 @@ Hooks::client_tick_post	generated	typed call
 Hooks::client_tick_pre	generated	typed call
 Hooks::closing_save_screen_draw	generated	typed call
 Hooks::command_block_modification_limit	generated	typed call
+Hooks::command_suggestions	generated	typed call
 Hooks::component_hover	generated	typed call
 Hooks::compute_cloud_color	generated	typed call
 Hooks::compute_fov_modifier	generated	typed call
@@ -2641,6 +2849,8 @@ Hooks::console_line_v2	generated	typed call
 Hooks::container_click	generated	typed call
 Hooks::container_click_sent	generated	typed call
 Hooks::container_opening	generated	typed call
+Hooks::controller_look	generated	typed call
+Hooks::controller_move	generated	typed call
 Hooks::crafting_recipe_choice	generated	typed call
 Hooks::create_fluid_source	generated	typed call
 Hooks::create_skull_models	generated	typed call
@@ -2657,6 +2867,7 @@ Hooks::darkness_scale	generated	typed call
 Hooks::data_maps_updated	generated	typed call
 Hooks::debug_entry_lines	generated	typed call
 Hooks::debug_renderer_draw	generated	typed call
+Hooks::debug_renderer_view	generated	typed call
 Hooks::default_components_bound	generated	typed call
 Hooks::dimension_transition_screen_draw	generated	typed call
 Hooks::dispenser_acts	generated	typed call
@@ -2681,6 +2892,7 @@ Hooks::entity_enter_love_mode_pre	generated	typed call
 Hooks::entity_entering_section	generated	typed call
 Hooks::entity_event_received	generated	typed call
 Hooks::entity_footstep	generated	typed call
+Hooks::entity_gravity	generated	typed call
 Hooks::entity_interact_specific	generated	typed call
 Hooks::entity_invulnerability_check	generated	typed call
 Hooks::entity_mob_griefing	generated	typed call
@@ -2699,8 +2911,11 @@ Hooks::extend_poi_types	generated	typed call
 Hooks::extract_block_screen_effect	generated	typed call
 Hooks::farmland_trample	generated	typed call
 Hooks::finalize_spawn	generated	typed call
+Hooks::first_person_swing_duration	generated	typed call
+Hooks::fishing_medium	generated	typed call
 Hooks::flip_frame	generated	typed call
 Hooks::fluid_flow	generated	typed call
+Hooks::fluid_gravity	generated	typed call
 Hooks::fluid_place_block	generated	typed call
 Hooks::fluid_tick	generated	typed call
 Hooks::fluid_tooltip	generated	typed call
@@ -2721,8 +2936,10 @@ Hooks::ingredient_test	generated	typed call
 Hooks::instantiate_block_state_definition	generated	typed call
 Hooks::item_activation	generated	typed call
 Hooks::item_attribute_modifier	generated	typed call
+Hooks::item_despawn_pre	generated	typed call
 Hooks::item_fished	generated	typed call
 Hooks::item_icon_draw	generated	typed call
+Hooks::item_look	generated	typed call
 Hooks::item_model_property	generated	typed call
 Hooks::item_model_range_property	generated	typed call
 Hooks::item_model_select_property	generated	typed call
@@ -2737,6 +2954,7 @@ Hooks::item_tooltip	generated	typed call
 Hooks::item_toss	generated	typed call
 Hooks::key_mapping_pre	generated	typed call
 Hooks::left_click_empty	generated	typed call
+Hooks::level_loading_screen	generated	typed call
 Hooks::level_loading_style	generated	typed call
 Hooks::level_save	generated	typed call
 Hooks::play_level_sound_at_position	generated	typed call
@@ -2763,12 +2981,14 @@ Hooks::living_flying_speed	generated	typed call
 Hooks::living_shield_block	generated	typed call
 Hooks::living_use_totem	generated	typed call
 Hooks::living_visibility	generated	typed call
+Hooks::loading_overlay_style	generated	typed call
 Hooks::local_player_moved	generated	typed call
 Hooks::loot_tables_all_loaded	generated	typed call
 Hooks::map_decoration_types	generated	typed call
 Hooks::menu_extra_data	generated	typed call
 Hooks::menu_links	generated	typed call
 Hooks::menu_slot_take	generated	typed call
+Hooks::merchant_offers_rolled	generated	typed call
 Hooks::mob_despawn	generated	typed call
 Hooks::mob_effect_added_detail	generated	typed call
 Hooks::mob_effect_applicable	generated	typed call
@@ -2786,8 +3006,10 @@ Hooks::mod_post_effects	generated	typed call
 Hooks::mod_slot_changed	generated	typed call
 Hooks::mod_slot_will_change	generated	typed call
 Hooks::model_baking_completed	generated	typed call
+Hooks::modify_baking_result	generated	typed call
 Hooks::mouse_grab_pre	generated	typed call
 Hooks::movement_input	generated	typed call
+Hooks::movement_input_v2	generated	typed call
 Hooks::note_block_change	generated	typed call
 Hooks::potential_spawns	generated	typed call
 Hooks::village_siege	generated	typed call
@@ -2799,6 +3021,7 @@ Hooks::permission_gather_handler	generated	typed call
 Hooks::permission_gather_nodes	generated	typed call
 Hooks::permission_handler_query	generated	typed call
 Hooks::permissions_changed	generated	typed call
+Hooks::player_advancement_effects	generated	typed call
 Hooks::player_air_right_click	generated	typed call
 Hooks::player_break_speed	generated	typed call
 Hooks::player_brewed_potion	generated	typed call
@@ -2822,6 +3045,7 @@ Hooks::player_move	generated	typed call
 Hooks::player_move_check	generated	typed call
 Hooks::player_move_packet	generated	typed call
 Hooks::player_name_format	generated	typed call
+Hooks::player_open_sign_pre	generated	typed call
 Hooks::player_passage_cross	generated	typed call
 Hooks::player_pong	generated	typed call
 Hooks::player_set_spawn	generated	typed call
@@ -2831,6 +3055,7 @@ Hooks::player_spawn_phantoms	generated	typed call
 Hooks::player_start_spectating_entity	generated	typed call
 Hooks::player_stays_on_ground_surface	generated	typed call
 Hooks::player_tab_list_name_format	generated	typed call
+Hooks::player_take_lectern_book_pre	generated	typed call
 Hooks::player_teleport_cause	generated	typed call
 Hooks::player_turn	generated	typed call
 Hooks::player_xp_change	generated	typed call
@@ -2861,6 +3086,7 @@ Hooks::register_entity_layers	generated	typed call
 Hooks::register_entity_render_state_modifiers	generated	typed call
 Hooks::register_entity_renderers	generated	typed call
 Hooks::register_entity_spectator_shaders	generated	typed call
+Hooks::register_face_sprite_pickers	generated	typed call
 Hooks::register_fluid_models	generated	typed call
 Hooks::register_game_tests	generated	typed call
 Hooks::register_gui_layers	generated	typed call
@@ -2886,6 +3112,7 @@ Hooks::register_villager_professions	generated	typed call
 Hooks::register_villager_types	generated	typed call
 Hooks::registered_player_command	generated	typed call
 Hooks::reload_overlay	generated	typed call
+Hooks::reload_overlay_v2	generated	typed call
 Hooks::render_arm	generated	typed call
 Hooks::render_entity_flames_pre	generated	typed call
 Hooks::render_first_person_body	generated	typed call
@@ -2912,6 +3139,7 @@ Hooks::render_tooltip_pre	generated	typed call
 Hooks::render_tooltip_texture	generated	typed call
 Hooks::render_tooltip_transform	generated	typed call
 Hooks::render_weather	generated	typed call
+Hooks::render_worn_appearance	generated	typed call
 Hooks::render_worn_equipment	generated	typed call
 Hooks::replace_vanilla_commands	generated	typed call
 Hooks::replay_advanced	generated	typed call
@@ -2924,7 +3152,9 @@ Hooks::right_click_item	generated	typed call
 Hooks::scheduled_task	generated	typed call
 Hooks::screen_action_pre	generated	typed call
 Hooks::screen_closing	generated	typed call
+Hooks::screen_controls	generated	typed call
 Hooks::screen_exclusion_areas	generated	typed call
+Hooks::screen_files_dropped	generated	typed call
 Hooks::screen_init_post	generated	typed call
 Hooks::screen_init_post_v2	generated	typed call
 Hooks::screen_init_pre	generated	typed call
@@ -2955,6 +3185,8 @@ Hooks::server_chat	generated	typed call
 Hooks::server_list_ping	generated	typed call
 Hooks::server_list_row_decorations	generated	typed call
 Hooks::server_packet	generated	typed call
+Hooks::server_resource_pack_pop	generated	typed call
+Hooks::server_resource_pack_push	generated	typed call
 Hooks::server_tick_rate_changed	generated	typed call
 Hooks::serverbound_packet	generated	typed call
 Hooks::set_player_pose	generated	typed call
@@ -2990,6 +3222,7 @@ Hooks::validate_tickets	generated	typed call
 Hooks::vanilla_block_shapes	generated	typed call
 Hooks::vanilla_game_event	generated	typed call
 Hooks::viewed_level_sound	generated	typed call
+Hooks::villager_restock	generated	typed call
 Hooks::websocket_event	generated	typed call
 Hooks::whisper_recipient	generated	typed call
 Hooks::wind_burst	generated	typed call
@@ -2999,6 +3232,7 @@ Hooks::xp_orb_targeting	generated	typed call
 Hooks::hud_status_layout	generated	typed call
 Hooks::item_entity_merge	generated	typed call
 Hooks::register_hud_elements	generated	typed call
+Hooks::ridden_travel	generated	typed call
 Hooks::minimap_markers	generated	typed call
 ReloadApply::apply	generated	typed call
 BlockEntityTransform::transform	generated	typed call
@@ -3034,6 +3268,7 @@ BlockPart::add_hit_effects	generated	typed call
 BlockPart::adjacent_block_path_type	generated	typed call
 BlockPart::affect_neighbors_after_removal	generated	typed call
 BlockPart::beacon_color_multiplier	generated	typed call
+BlockPart::block_event	generated	typed call
 BlockPart::block_jump_factor	generated	typed call
 BlockPart::block_speed_factor	generated	typed call
 BlockPart::fall_on	generated	typed call
@@ -3124,7 +3359,9 @@ BlockEntityPart::menu_quick_move	generated	typed call
 BlockEntityPart::block_entity_client_tick	generated	typed call
 BlockEntityPart::block_entity_client_ticks	generated	typed call
 BlockEntityPart::block_entity_data_received	generated	typed call
+BlockEntityPart::block_entity_event	generated	typed call
 BlockEntityPart::block_entity_on_load	generated	typed call
+BlockEntityPart::block_entity_scene_tick	generated	typed call
 BlockEntityPart::block_entity_tick_post	generated	typed call
 BlockEntityPart::block_entity_view_distance	generated	typed call
 BlockEntityPart::can_place_item	generated	typed call
@@ -3235,6 +3472,57 @@ CraftingRecipeHandlerV2::write	generated	typed call
 CraftingRecipeHandlerV2::matches	generated	typed call
 CraftingRecipeHandlerV2::assemble	generated	typed call
 CraftingRecipeHandlerV2::remaining_items	generated	typed call
+EntityPart::entity_subscribed	generated	typed call
+EntityPart::general_entity_tick	generated	typed call
+EntityPart::register_goals	generated	typed call
+EntityPart::register_behaviors	generated	typed call
+EntityPart::spawn_cluster_size	generated	typed call
+EntityPart::is_shearable	generated	typed call
+EntityPart::on_sheared	generated	typed call
+GoalCalls::can_use	generated	typed call
+GoalCalls::can_continue	generated	typed call
+GoalCalls::start	generated	typed call
+GoalCalls::stop	generated	typed call
+GoalCalls::tick	generated	typed call
+GoalCalls::flags	generated	typed call
+GoalCalls::requires_update_every_tick	generated	typed call
+GoalCalls::is_interruptable	generated	typed call
+GoalCalls::name	generated	typed call
+BehaviorCalls::check_extra_start_conditions	generated	typed call
+BehaviorCalls::start	generated	typed call
+BehaviorCalls::can_still_use	generated	typed call
+BehaviorCalls::tick	generated	typed call
+BehaviorCalls::stop	generated	typed call
+BehaviorCalls::name	generated	typed call
+PresetSpawnCenter::center	generated	typed call
+BiomeSource::possible_biomes	generated	typed call
+BiomeSource::noise_biome	generated	typed call
+DensityFunctionType::decode	generated	typed call
+DensityFunction::range	generated	typed call
+DensityFunction::varies_with_y	generated	typed call
+DensityFunction::sample	generated	typed call
+DensityFunction::fill	generated	typed call
+StructureCandidateSelector::candidate	generated	typed call
+StructurePlacementType::chunks	generated	typed call
+StructurePlacementType::is_placement_chunk	generated	typed call
+ChunkGenerator::for_settings	generated	typed call
+ChunkGenerator::build_terrain	generated	typed call
+ChunkGenerator::create_biomes	generated	typed call
+ChunkGenerator::vanilla_stages	generated	typed call
+ChunkGenerator::declines_chunks	generated	typed call
+ChunkGenerator::stages_at	generated	typed call
+ChunkGenerator::owns_chunk	generated	typed call
+ChunkGenerator::vanilla_mobs_at	generated	typed call
+FeatureType::place	generated	typed call
+PlacementModifierType::positions	generated	typed call
+__private::ErasedHolderSetKind::resolve_value	generated	typed call
+FaceSpritePicker::pick	generated	typed call
+InventorySlot::place	generated	typed call
+InventorySlot::provenance_place	generated	typed call
+InventorySlot::may_place	generated	typed call
+BiomeMapperType::decode	generated	typed call
+BiomeMapper::additional_biomes	generated	typed call
+BiomeMapper::map	generated	typed call
 AudioStreamSource::push	generated	typed call
 AudioStreamSource::set_placement	generated	typed call
 AudioStreamSource::set_volume	generated	typed call
@@ -3243,10 +3531,10 @@ AudioStreamSource::buffered_ms	generated	typed call
 AudioStreamSource::stop	generated	typed call
 BlockCapabilityDiscovery::offers	generated	typed call
 BlockExtensionProvider::provide	generated	typed call
-ClientItemExtensions::armor_layer_model	partial	export only, calling a held handler is unsupported
+ClientItemExtensions::armor_layer_model	generated	typed call
 ClientItemExtensions::default_dye_color	generated	typed call
-ClientItemExtensions::armor_layer_tint_color	partial	export only, calling a held handler is unsupported
-ClientItemExtensions::armor_texture	partial	export only, calling a held handler is unsupported
+ClientItemExtensions::armor_layer_tint_color	generated	typed call
+ClientItemExtensions::armor_texture	generated	typed call
 CraftingRecipeHandler::decode	generated	typed call
 CraftingRecipeHandler::write	generated	typed call
 CraftingRecipeHandler::matches	generated	typed call
@@ -3255,7 +3543,7 @@ CraftingRecipeHandler::remaining_items	generated	typed call
 CrashSection::value	generated	typed call
 EntityExtensionProvider::provide	generated	typed call
 EntityRenderLayer::submit	generated	typed call
-EntityRenderStateModifier::modify	partial	export only, calling a held handler is unsupported
+EntityRenderStateModifier::modify	generated	typed call
 EntityRenderer::submit	generated	typed call
 ExtensionHandler::call	generated	typed call
 IPayloadHandler::handle	generated	typed call
@@ -3269,6 +3557,7 @@ ModHookCall::client	generated	typed call
 ModRegistrySink::stage_entries	generated	typed call
 ModRegistrySink::publish_entries	generated	typed call
 PayloadWork::run	generated	typed call
+PoolElementType::decode	generated	typed call
 ScopedStateFactory::open	generated	typed call
 ServerServiceFactory::create	generated	typed call
 SpecialModelRenderer::extract	generated	typed call
@@ -3344,37 +3633,7 @@ ServerHost::messages	local	scoped service accessor
 ServerHost::players	local	scoped service accessor
 ServerHost::profiles	local	scoped service accessor
 ServerHost::runtime_levels	local	scoped service accessor
-ClientHost::request_client_quit	excluded	no shared encoding for this native method
-ClientHost::preview_loading_overlay	excluded	no shared encoding for this native method
 ClientHost::instance_groups	local	scoped service accessor
 ClientHost::client_session	local	scoped service accessor
 ClientHost::render_assets	local	scoped service accessor
-ClientHost::request_world	excluded	no shared encoding for this native method
 LevelHost::tags	local	scoped service accessor
-Registrar::add_preset_spawn_center	excluded	no shared encoding for this native method
-Registrar::add_chunk_generator	excluded	no shared encoding for this native method
-Registrar::add_level_generator	excluded	no shared encoding for this native method
-Registrar::add_biome_source	excluded	no shared encoding for this native method
-Registrar::add_density_function_type	excluded	no shared encoding for this native method
-Registrar::attach_entity_part	excluded	no shared encoding for this native method
-Registrar::declare_entity_part_state	excluded	no shared encoding for this native method
-Registrar::add_feature_type	excluded	no shared encoding for this native method
-Registrar::add_placement_modifier_type	excluded	no shared encoding for this native method
-Registrar::add_holder_set_type	excluded	no shared encoding for this native method
-Registrar::inventory_slot	excluded	no shared encoding for this native method
-Registrar::add_structure_candidate_selector	excluded	no shared encoding for this native method
-Registrar::add_structure_placement_type	excluded	no shared encoding for this native method
-Hooks::build_stars	excluded	no shared encoding for this native method
-Hooks::controller_look	excluded	no shared encoding for this native method
-Hooks::controller_move	excluded	no shared encoding for this native method
-Hooks::debug_renderer_view	excluded	no shared encoding for this native method
-Hooks::loading_overlay_style	excluded	no shared encoding for this native method
-Hooks::modify_baking_result	excluded	no shared encoding for this native method
-Hooks::register_face_sprite_pickers	excluded	no shared encoding for this native method
-BlockEntityPart::block_entity_scene_tick	excluded	no shared encoding for this native method
-Host::instance_dir	unsupported	unsupported type PathBuf
-ServerHost::world_dir	unsupported	unsupported type PathBuf
-ServerHost::log_file	unsupported	unsupported type PathBuf
-Hooks::player_load_from_file	unsupported	unsupported type std::path::Path
-Hooks::player_save_to_file	unsupported	unsupported type std::path::Path
-Hooks::screen_files_dropped	unsupported	unsupported type std::path::PathBuf

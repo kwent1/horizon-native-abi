@@ -6,6 +6,22 @@ use std::{fs, path::Path};
 
 type Files = std::collections::BTreeMap<String, Vec<u8>>;
 
+/// Apply the game's static side rule to the bytes actually being staged, before
+/// fallback, compilation or loading. Runtime hook/payload declarations are
+/// still checked by the game after registration.
+pub(super) fn check_side_content(
+    manifest: &manifest::Manifest,
+    files: &Files,
+) -> Result<(), String> {
+    match horizon_platform::mod_package::content::registry_side_refusal(
+        manifest,
+        files.keys().map(String::as_str),
+    ) {
+        Some(why) => Err(why),
+        None => Ok(()),
+    }
+}
+
 pub(super) fn read(dir: &Path) -> Result<Option<Bundle>, String> {
     Ok(read_files(dir)?.map(|(bundle, _)| bundle))
 }
@@ -35,6 +51,7 @@ fn read_files(dir: &Path) -> Result<Option<(Bundle, Files)>, String> {
         ));
     }
     let files = package.directory_files(dir)?;
+    check_side_content(&package.manifest, &files)?;
     let bundle = Bundle {
         manifest: package.manifest,
         dir: dir.to_owned(),
@@ -84,7 +101,9 @@ pub(super) fn tool_manifest(bundle: &Bundle) -> Result<(), String> {
 
 /// The copied package and its compatibility metadata must identify the same installed build.
 pub(super) fn checked_files(bundle: &Bundle) -> Result<Files, String> {
-    let files = Package::read(&bundle.dir)?.directory_files(&bundle.dir)?;
+    let package = Package::read(&bundle.dir)?;
+    let files = package.directory_files(&bundle.dir)?;
+    check_side_content(&package.manifest, &files)?;
     Ok(with_uses(&bundle.dir, files))
 }
 
@@ -95,8 +114,7 @@ fn with_uses(dir: &Path, mut files: Files) -> Files {
     files
 }
 
-/// Consent and the build record cover precisely the source bytes written here. Compatibility
-/// metadata belongs to the installed version key, but not the Mods page's source digest.
+/// The Mods page identifies sources independently of the compatibility table.
 pub(super) fn source_digest(files: &Files) -> String {
     super::digest(
         files
@@ -111,10 +129,12 @@ pub(super) fn snapshot(
     dir: &Path,
     copy_to: Option<&Path>,
     digests: &mut std::collections::HashMap<String, String>,
+    admit: impl FnOnce(&manifest::Manifest) -> Result<(), String>,
 ) -> Result<Option<Bundle>, String> {
     let Some((mut bundle, files)) = read_files(dir)? else {
         return Ok(None);
     };
+    admit(&bundle.manifest)?;
     let id = &bundle.manifest.id;
     if digests.contains_key(id) {
         return Err(format!("Duplicate native mod id {id:?}."));
@@ -140,6 +160,23 @@ pub(super) fn copy(bundle: &Bundle, to: &Path) -> Result<(), String> {
             .filter(|(name, _)| !horizon_platform::mod_package::prebuilt::holds(name)),
     )?;
     fs::create_dir_all(to.join("src")).map_err(|e| e.to_string())
+}
+
+/// Rust can embed any staged file, including the uses table omitted from the Mods page digest.
+pub(super) fn stage_crate(bundle: &Bundle, to: &Path) -> Result<String, String> {
+    let files = checked_files(bundle).map_err(|e| {
+        format!(
+            "{}: {e}",
+            crate::i18n::tr("Could not hash native mod inputs")
+        )
+    })?;
+    let digest = super::digest(
+        files
+            .iter()
+            .map(|(name, bytes)| (name.as_str(), bytes.as_slice())),
+    );
+    copy_files(to, files)?;
+    Ok(digest)
 }
 
 /// Only code enters the tool; runtime resource packs stay with the package.

@@ -3,11 +3,32 @@ use super::*;
 #[cfg(panic = "abort")]
 compile_error!("a native mod must be built with panic = \"unwind\": its panics stop at the bridge");
 
-use std::cell::Cell;
+use std::{cell::Cell, sync::OnceLock};
 use wire::guest as sdk;
 
 thread_local! {
     static ACTIVE: Cell<Option<(u64,Serve)>> = const { Cell::new(None) };
+}
+
+// The owning SDK installed these exact hooks, including its macro-generated listener filters.
+// Query the metadata only when the host found a subscribed packet-body listener.
+static HOOKS: OnceLock<&'static dyn mod_api::Hooks> = OnceLock::new();
+
+#[cold]
+fn packet_selections(input: &[u8]) -> Result<Bytes, i32> {
+    if !input.is_empty() {
+        return Err(BAD_CALL);
+    }
+    static ANSWER: OnceLock<Result<Vec<u8>, i32>> = OnceLock::new();
+    let bytes = ANSWER.get_or_init(|| {
+        let hooks = HOOKS.get().ok_or(REFUSED)?;
+        packet_filters::encode(
+            hooks.client_packet_body_packets(),
+            hooks.serverbound_packet_body_packets(),
+        )
+        .map_err(|_| REFUSED)
+    });
+    Bytes::new(bytes.as_ref().map_err(|&code| code)?)
 }
 
 /// The call this one is nested in, when the game asks a handler something while it serves the
@@ -50,6 +71,12 @@ unsafe extern "C" fn invoke(
         let _outer = Outer(ACTIVE.replace(Some((token, serve.ok_or(BAD_CALL)?))));
         // SAFETY: input is lent for this call, also while the module calls the game.
         let bytes = unsafe { input.read()? };
+        if id == packet_filters::QUERY {
+            let selections = packet_selections(bytes)?;
+            // SAFETY: the checked output slot is writable; the immutable bytes live in this guest.
+            unsafe { out.write_unaligned(selections) };
+            return Ok(());
+        }
         let (data, len) = sdk::run_on(id, bytes);
         if len == wire::REFUSED || len as usize > MAX_BYTES {
             return Err(REFUSED);
@@ -75,7 +102,9 @@ pub unsafe fn entry(
         if out.is_null() || capacity < size_of::<Descriptor>() as u32 {
             return Err(BAD_CALL);
         }
-        sdk::install_native(Box::leak(hooks()), call, || ACTIVE.get().is_some());
+        let hooks: &'static dyn mod_api::Hooks = Box::leak(hooks());
+        sdk::install_native(hooks, call, || ACTIVE.get().is_some());
+        HOOKS.set(hooks).map_err(|_| BAD_CALL)?;
         // SAFETY: the loader supplies descriptor storage of the checked size.
         unsafe { out.write_unaligned(Descriptor::new(manifest, Some(invoke))) };
         Ok(())

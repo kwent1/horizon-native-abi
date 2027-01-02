@@ -1,5 +1,6 @@
 use super::*;
 mod link;
+mod metadata;
 #[cfg(all(test, feature = "guest"))]
 mod native_calls_tests;
 #[cfg(test)]
@@ -78,6 +79,8 @@ struct Instance {
     /// The revision of the wire form the module was compiled with, in which the game speaks to it.
     revision: u32,
     linked: OnceLock<Linked>,
+    /// Loaded once for v9+ packet listeners. No guest pointers escape the call.
+    packet_filters: OnceLock<packet_filters::Selections>,
     /// What came after the module and was left out of a call, each logged once.
     left_out: Mutex<HashSet<&'static str>>,
     stopped: AtomicBool,
@@ -273,6 +276,7 @@ impl Module {
                 invoke: accepted.invoke,
                 revision: d.revision,
                 linked: OnceLock::new(),
+                packet_filters: OnceLock::new(),
                 left_out: Mutex::default(),
                 stopped: AtomicBool::new(false),
                 clipboard: AtomicBool::new(false),
@@ -292,6 +296,13 @@ impl Module {
             .map_err(|_| "module already linked")?;
         let names: wire::SubscribedAnswer =
             module.load(boundary::SUBSCRIBED, |_| {}, |r| r.take())?;
+        let needs_filters = d.revision >= packet_filters::SINCE
+            && names.iter().any(|(name, ..)| {
+                matches!(
+                    name.as_str(),
+                    "client_packet_body" | "serverbound_packet_body"
+                )
+            });
         let mut listeners = Vec::new();
         for (name, priority, receive_cancelled) in names {
             let hook = checked_hook(&module, "Hooks", &name)?;
@@ -301,9 +312,37 @@ impl Module {
                 receive_cancelled,
             });
         }
-        module.subscribed = listeners.iter().map(|l| l.hook).collect::<Vec<_>>().leak();
-        module.listeners = listeners.leak();
+        // Complete every fallible guest read before publishing any static metadata.
+        let filters = if needs_filters {
+            // A malformed/refused answer must never broaden a selected listener to all packets.
+            Some(
+                module
+                    .load(packet_filters::QUERY, |_| {}, packet_filters::read)
+                    .map_err(|why| format!("invalid native packet-body selection: {why}"))?,
+            )
+        } else {
+            None
+        };
+        let (hooks, selections) = metadata::retain(listeners, filters)?;
+        if let Some(selections) = selections {
+            // The private instance is new, and this is its only metadata installation.
+            module
+                .inner
+                .packet_filters
+                .set(selections)
+                .map_err(|_| "native packet-body selections already linked")?;
+        }
+        module.subscribed = hooks.subscribed;
+        module.listeners = hooks.listeners;
         Ok(module)
+    }
+
+    pub(crate) fn selected_client_packets(&self) -> Option<&[String]> {
+        self.inner.packet_filters.get()?.client.as_deref()
+    }
+
+    pub(crate) fn selected_serverbound_packets(&self) -> Option<&'static [&'static str]> {
+        self.inner.packet_filters.get()?.serverbound
     }
 
     /// Gives the module the game's packages in dispatch order, which its `mods()` answers with.

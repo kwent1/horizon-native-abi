@@ -71,6 +71,7 @@ fn row(name: &str, kind: ModKind, error: Option<&str>) -> ModRow {
         required_by: Vec::new(),
         missing_deps: Vec::new(),
         ready: None,
+        stamp: None,
     }
 }
 
@@ -105,8 +106,13 @@ fn error(key: &str) -> Option<String> {
         "offline-size" => sdk(Sdk::Offline {
             build,
             bytes: Some(212_000_000),
+            why: None,
         }),
-        "offline" => sdk(Sdk::Offline { build, bytes: None }),
+        "offline" => sdk(Sdk::Offline {
+            build,
+            bytes: None,
+            why: None,
+        }),
         "unsigned" => sdk(Sdk::Unsigned {
             build,
             why: "checksum mismatch".into(),

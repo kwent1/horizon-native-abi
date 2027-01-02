@@ -2,6 +2,7 @@
 //! ones the launcher has, each named in itself. A list rather than a segment per language: nine
 //! segments took the row's whole width and left the row's own sentence a character wide.
 use super::*;
+use crate::a11y::A11yName;
 use crate::glass_ui as ui;
 use horizon_launcher::i18n::Language;
 
@@ -20,6 +21,7 @@ impl Launcher {
         self.settings.language = choice;
         self.save_settings();
         i18n::set(self.settings.language());
+        self.mods.refresh_language();
         self.language_menu = false;
         cx.notify();
     }
@@ -48,6 +50,7 @@ impl Launcher {
                 ),
             );
         }
+        let rows = crate::a11y::list("language-list", rows, tr("Language"));
         // A solid backing under the glass: the plate's backdrop doesn't paint under a popover
         // whose rows scroll (seen on the desktop run), and the rows must stay legible.
         let backing = if ui::light() {
@@ -111,6 +114,8 @@ impl Launcher {
                 )
                 .child(blocks::icon("chevron-down", 16., t.muted))
         };
+        let picker = crate::a11y::disclosure("language-picker", picker, self.language_menu)
+            .a11y_name(trf("Language: {language}", &[("language", name)]));
         let mut wrap = div().relative().child(picker.on_click(cx.listener(
             |this, event: &ClickEvent, _, cx| {
                 if this.closed_by_this_press(event) {

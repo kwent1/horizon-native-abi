@@ -880,7 +880,8 @@ fn generation() {
         [("minecraft:the_end".to_owned(), "probe:bands".to_owned())]
     );
 
-    let shift = &game::placement_modifier_type_declarations()[0];
+    let (id, shift) = game::placement_modifier_type_declarations().next().unwrap();
+    assert_eq!(id, shift.id.as_ref());
     assert_eq!((&*shift.id, shift.mod_id), ("probe:shift", "probe"));
     on_worker(|| {
         let config = |value| DatapackEntry {
@@ -942,7 +943,10 @@ fn generation() {
     let chunk = StructureCandidate::Chunk(ChunkPos::new(-68, -34));
     assert_eq!(candidate(-2), chunk);
 
-    let once = &game::structure_placement_type_declarations()[0];
+    let (id, once) = game::structure_placement_type_declarations()
+        .next()
+        .unwrap();
+    assert_eq!(id, once.id.as_ref());
     assert_eq!(
         (&*once.id, once.config[0].name.as_str()),
         ("probe:once", "near")
@@ -981,7 +985,7 @@ fn parts() {
     );
 
     let states = mod_api::__private::entity_part_state_declarations();
-    let [charge] = states else {
+    let [charge] = &*states else {
         panic!("{}", states.len());
     };
     assert_eq!((&*charge.mod_id, charge.kind), ("probe", "minecraft:pig"));

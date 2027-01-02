@@ -130,6 +130,52 @@ impl Game {
     }
 }
 
+/// Positive admission evidence for a version choice, distinct from the
+/// display/offer memo. Both answers come from one current executable probe.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct PickerGame {
+    pub(crate) game: Game,
+    pub(crate) content_api: Option<Vec<String>>,
+}
+
+impl PickerGame {
+    fn unknown() -> Self {
+        Self {
+            game: Game::Unknown,
+            content_api: None,
+        }
+    }
+
+    fn from_reply(reply: &serde_json::Value) -> Self {
+        Self {
+            game: Game::from_reply(reply),
+            content_api: reply
+                .pointer("/content/mod/api")
+                .and_then(|api| serde_json::from_value(api.clone()).ok()),
+        }
+    }
+
+    /// Evidence for a version choice, not a redraw hint. Always ask anew:
+    /// another executable can have the old file's length and timestamp. A
+    /// replacement during the bounded probe invalidates its answer as well.
+    pub(crate) fn ask_current(program: &Path) -> Self {
+        let regular = || fs::symlink_metadata(program).is_ok_and(|meta| meta.is_file());
+        if !regular() {
+            return Self::unknown();
+        }
+        let Ok(before) = digest(program) else {
+            return Self::unknown();
+        };
+        let Some(reply) = crate::game_shader_api::launch_api(program) else {
+            return Self::unknown();
+        };
+        if !regular() || !digest(program).is_ok_and(|after| after == before) {
+            return Self::unknown();
+        }
+        Self::from_reply(&reply)
+    }
+}
+
 /// The end of this system's platform names.
 fn here() -> &'static str {
     match std::env::consts::OS {
@@ -497,6 +543,67 @@ pub fn list(home: &Path) -> Vec<Installed> {
         .collect();
     out.sort_by(|a, b| a.id.cmp(&b.id));
     out
+}
+
+/// A read-only snapshot for an explicit version choice. Keep the opened
+/// archive used for admission; the picker checks its exact digest and permission
+/// again before committing a choice, just as it rechecks ordinary mods.
+pub(crate) struct PickerReady {
+    pub(crate) manifest: Manifest,
+    pub(crate) path: PathBuf,
+    pub(crate) sha256: String,
+    package: std::cell::RefCell<AbiPackage>,
+}
+
+impl PickerReady {
+    /// Check the candidate's reported bridge and target, and the actual library,
+    /// without loading guest code. The caller must have a known game response;
+    /// the permissive Unknown case is only for offers, not a version fit.
+    pub(crate) fn fits(&self, game: &Game) -> bool {
+        matches!(game, Game::Opens(_)) && check(&mut self.package.borrow_mut(), game).is_ok()
+    }
+}
+
+/// Ready packages named by the picker's immutable on/off snapshot. Unlike
+/// [`list`], a broken record or unavailable/untrusted package is an error:
+/// omitting one must not turn an incompatible choice into a match.
+pub(crate) fn picker_packages<'a>(
+    home: &Path,
+    enabled: impl IntoIterator<Item = &'a str>,
+    settings: impl FnOnce() -> Result<Settings, String>,
+) -> Result<Vec<PickerReady>, String> {
+    let mut installed = Vec::new();
+    for id in enabled {
+        if is_id(id) {
+            if let Some(found) = read(home, id)? {
+                installed.push(found);
+            }
+        }
+    }
+    if installed.is_empty() {
+        return Ok(Vec::new());
+    }
+    let settings = settings()?;
+    installed
+        .into_iter()
+        .map(|found| {
+            if !found.enabled || !trusted(&settings, &found.id, &found.current.sha256) {
+                return Err(Held::Permission.reason().into());
+            }
+            let path = intact(home, &found.id, &found.current)?;
+            let package = AbiPackage::open(&path).map_err(|e| e.to_string())?;
+            if package.manifest.id != found.id || package.manifest.version != found.current.version
+            {
+                return Err(tr("The mod's file is of another mod. Install it again.").into());
+            }
+            Ok(PickerReady {
+                manifest: package.manifest.clone(),
+                path,
+                sha256: found.current.sha256,
+                package: std::cell::RefCell::new(package),
+            })
+        })
+        .collect()
 }
 
 /// The files that change with these mods, for [`crate::native_status::files_fingerprint`].

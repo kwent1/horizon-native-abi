@@ -75,6 +75,8 @@ fn archive(
             &[("mod", &manifest.id), ("state", &state.id)],
         ));
     }
+    super::server_ready::check_manifest_side(&manifest)?;
+    package::check_side_content(&manifest, &files)?;
     let id = &manifest.id;
     if digests.contains_key(id) {
         return Err(format!("Duplicate native mod id {id:?}."));
@@ -129,7 +131,12 @@ pub(super) fn snapshot(
 
     let directory = |dir: &Path, digests: &mut HashMap<String, String>| {
         let has_server = ready::has_server_slot(dir);
-        let bundle = package::snapshot(dir, copy_to, digests)?;
+        let bundle = package::snapshot(
+            dir,
+            copy_to,
+            digests,
+            super::server_ready::check_manifest_side,
+        )?;
         Ok::<_, String>((bundle, has_server))
     };
     if let (Some(bundle), has_server) = directory(folder, digests)? {
@@ -210,6 +217,59 @@ mod tests {
             .unwrap(),
         )
         .unwrap();
+    }
+
+    #[test]
+    fn optional_native_packages_obey_the_same_side_rule_before_folder_or_archive_staging() {
+        let registry = "data/fixture/horizon/item/local.json";
+        let recipe = "data/fixture/recipe/local.json";
+        for (side, name, refused) in [
+            ("both_optional", recipe, false),
+            ("both_optional", registry, true),
+            ("server", registry, true),
+            ("client", recipe, true),
+        ] {
+            let scratch = tempfile::tempdir().unwrap();
+            let flat = scratch.path().join("source");
+            let archive = scratch.path().join("native.hmod");
+            project(&flat, "fixture");
+            let text = manifest("fixture", side, "");
+            fs::write(flat.join(MANIFEST), &text).unwrap();
+            fs::create_dir_all(flat.join(name).parent().unwrap()).unwrap();
+            fs::write(flat.join(name), b"{}").unwrap();
+            fs::write(
+                &archive,
+                Package::write_files(
+                    &text,
+                    &[("Cargo.toml", CARGO), ("src/lib.rs", SOURCE), (name, b"{}")],
+                )
+                .unwrap(),
+            )
+            .unwrap();
+            for (source, stage) in [(&archive, "zip-stage"), (&flat, "dir-stage")] {
+                let stage = scratch.path().join(stage);
+                let mut digests = HashMap::new();
+                let result = snapshot(source, Some(&stage), &mut digests);
+                if refused {
+                    let why = result.unwrap_err();
+                    assert!(why.contains("fixture"), "{why}");
+                    assert!(
+                        if side == "client" {
+                            why.contains("client-only")
+                        } else {
+                            why.contains(name) && why.contains("every client")
+                        },
+                        "{why}"
+                    );
+                    assert!(digests.is_empty() && !stage.join("fixture").exists());
+                } else {
+                    let (bundles, server_intent) = result.unwrap();
+                    assert!(!server_intent);
+                    assert_eq!(bundles[0].manifest.side, Side::BothOptional);
+                    assert_eq!(fs::read(stage.join("fixture").join(name)).unwrap(), b"{}");
+                }
+            }
+        }
     }
 
     #[test]

@@ -386,11 +386,11 @@ impl Session {
                 server_command_needs_confirm(args)?;
                 let command = server_command_line(args)?;
                 let server = self.running_server()?;
-                let before = server.log.lock().unwrap_or_else(|e| e.into_inner()).len();
+                let before = server.log.lock().unwrap_or_else(|e| e.into_inner()).seen();
                 server.running.send(&command);
                 std::thread::sleep(Duration::from_millis(700));
                 let log = server.log.lock().unwrap_or_else(|e| e.into_inner());
-                let reply: Vec<_> = log.iter().skip(before.min(log.len())).cloned().collect();
+                let reply = log.since(before);
                 Ok(if reply.is_empty() {
                     "(no output yet)".into()
                 } else {
@@ -806,6 +806,29 @@ mod tests {
             assert_eq!(reply["isError"], true, "{name}");
             assert_eq!(reply["content"].as_array().unwrap().len(), 1, "{name}");
         }
+    }
+
+    #[test]
+    fn native_pack_is_terminal_only() {
+        let mut session = Session {
+            server: None,
+            client: None,
+            sign_in: None,
+            game: None,
+            isolated: true,
+        };
+        let list = session.handle("tools/list", &json!({})).unwrap();
+        let offered = list["tools"].as_array().unwrap();
+        assert!(offered.iter().any(|tool| tool["name"] == "versions"));
+        assert!(!offered.iter().any(|tool| tool["name"] == "native_pack"));
+        // A direct call by name must also refuse before a tool can run.
+        let error = session
+            .handle(
+                "tools/call",
+                &json!({ "name": "native_pack", "arguments": {} }),
+            )
+            .unwrap_err();
+        assert_eq!(error, (-32602, "Unknown tool native_pack".to_owned()));
     }
 
     #[test]
