@@ -93,3 +93,50 @@ workflows. Keep the fork's workflow exclusions explicit. Verify the
 resolved tree, keep its commit parent on the fork, and update all three
 trailers and this record. A prior release's CI, PC bundle, FPS result or
 checked box is not evidence for a different tree.
+
+## Non-ABI API contract after the sync
+
+The mixed-mods workflow's historical WASM import check still builds
+`202df2e3a77b51d2a4ed6101929deb29993e5cbf` and requires every original
+hashed import in the current generated guest. The rebuilt historical
+import inventory and complete historical hook catalog also have their
+own semantic SHA-256 fingerprints in the reviewed contract. The independent actual
+WebAssembly mod compiled from that commit is still replayed unchanged.
+The original exact hook-catalog comparison was only appropriate until
+the upstream source itself changed. All 984 historical hook rows, labels
+and their relative order are retained and now checked directly. The
+canonical upstream adds 27 hook rows and 58 import IDs; none of the 2,311
+old import IDs were removed. The fork retains exactly one additional
+import, the existing bounded `client_entity_batch` signature. The full current import set and
+ordered hook catalog are now checked against the separately generated
+[pinned upstream contract](../tools/ci/mod-api-upstream-contract.json),
+not a lower-bound check for arbitrary new imports or a baseline taken
+from the ABI branch. Any reviewed fork-only import is explicitly named
+by its full signature hash. The contract pin and its SHA-256 are checked
+before building; the existing mixed-mods workflow runs negative tests
+as well. No foreign checkout, mutable upstream ref, or external fetch
+is needed by this check in CI.
+
+To independently reproduce the upstream contract, use a clean, separately
+obtained public Horizon checkout (not this repository or its integrated
+tree), verify its commit and tree against the table above, and run the
+same generator under Rust 1.101.0:
+
+```sh
+# Run in the clean upstream checkout, after verifying its exact HEAD
+# and tree. OUT and TARGET must be separate from the fork's output.
+git rev-parse HEAD HEAD^{tree}
+CARGO_TARGET_DIR="$TARGET" cargo +1.101.0 run --locked --quiet \
+    -p horizon-mod-api-gen --example hook_snapshot -- "$OUT" "$PWD"
+```
+
+The contract contains the sorted unique full import IDs from
+`wire_guest_generated.rs` (the `host_…!("name#signature_hash")` imports)
+and the entire JSON value from `catalog.json`, keeping array ordering.
+Its provenance records the original generated file hashes and exact
+compiler. The hook catalog lists the names/NeoForge labels emitted by
+the upstream generator; equality is not proof of game hook behavior.
+Future upstream syncs must independently reproduce and review the new
+canonical inventory, update the immutable commit/tree/digest pin and
+any explicit fork-only exceptions, and rerun both the original-mod
+compatibility test and the mixed-mods native/WASM runtime checks.

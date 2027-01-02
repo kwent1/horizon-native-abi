@@ -1,5 +1,6 @@
 use super::*;
 mod link;
+mod metadata;
 #[cfg(all(test, feature = "guest"))]
 mod native_calls_tests;
 #[cfg(test)]
@@ -311,19 +312,28 @@ impl Module {
                 receive_cancelled,
             });
         }
-        if needs_filters {
+        // Complete every fallible guest read before publishing any static metadata.
+        let filters = if needs_filters {
             // A malformed/refused answer must never broaden a selected listener to all packets.
-            let filters = module
-                .load(packet_filters::QUERY, |_| {}, packet_filters::read)
-                .map_err(|why| format!("invalid native packet-body selection: {why}"))?;
+            Some(
+                module
+                    .load(packet_filters::QUERY, |_| {}, packet_filters::read)
+                    .map_err(|why| format!("invalid native packet-body selection: {why}"))?,
+            )
+        } else {
+            None
+        };
+        let (hooks, selections) = metadata::retain(listeners, filters)?;
+        if let Some(selections) = selections {
+            // The private instance is new, and this is its only metadata installation.
             module
                 .inner
                 .packet_filters
-                .set(packet_filters::Selections::new(filters))
+                .set(selections)
                 .map_err(|_| "native packet-body selections already linked")?;
         }
-        module.subscribed = listeners.iter().map(|l| l.hook).collect::<Vec<_>>().leak();
-        module.listeners = listeners.leak();
+        module.subscribed = hooks.subscribed;
+        module.listeners = hooks.listeners;
         Ok(module)
     }
 

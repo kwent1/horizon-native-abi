@@ -12,6 +12,8 @@ on:
       - crates/cargo-horizon-mod/**
       - crates/horizon-mod-*/**
       - tools/ci/mod_api_before_abi.py
+      - tools/ci/mod-api-upstream-contract.json
+      - tools/ci/test_mod_api_before_abi.py
       - tools/ci/mods-beside-abi/**
       - tools/ci/ready-made-check/**
       - tools/ci/ready_made_check.py
@@ -96,6 +98,7 @@ jobs:
         with:
           python-version: '3.12'
       - run: rustup toolchain install stable --profile minimal --no-self-update && rustup default stable
+      - run: python -m unittest discover -s tools/ci -p test_mod_api_before_abi.py
       - run: python tools/ci/mod_api_before_abi.py "$BEFORE_ABI"
   exact-build:
     name: compiled for one game build (${{ matrix.target }})

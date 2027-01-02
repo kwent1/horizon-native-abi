@@ -27,7 +27,7 @@ pub(super) fn encode(
 }
 
 #[cfg(feature = "host")]
-type Owned = (Option<Vec<String>>, Option<Vec<String>>);
+pub(super) type Owned = (Option<Vec<String>>, Option<Vec<String>>);
 
 #[cfg(feature = "host")]
 pub(super) fn read(reader: &mut wire::Reader<'_>) -> Result<Owned, wire::WireError> {
@@ -45,25 +45,6 @@ pub(super) fn read(reader: &mut wire::Reader<'_>) -> Result<Owned, wire::WireErr
 pub(super) struct Selections {
     pub(super) client: Option<Box<[String]>>,
     pub(super) serverbound: Option<&'static [&'static str]>,
-}
-
-#[cfg(feature = "host")]
-impl Selections {
-    /// The server Hooks contract returns static names. Pin only the byte-checked metadata of an
-    /// accepted process-lifetime native module, never a guest pointer or an unvalidated reply.
-    pub(super) fn new((client, server): Owned) -> Self {
-        let serverbound = server.map(|names| {
-            let names: Vec<&'static str> = names
-                .into_iter()
-                .map(|name| &*Box::leak(name.into_boxed_str()))
-                .collect();
-            &*Box::leak(names.into_boxed_slice())
-        });
-        Self {
-            client: client.map(Vec::into_boxed_slice),
-            serverbound,
-        }
-    }
 }
 
 #[cfg(all(test, feature = "host", feature = "guest"))]
